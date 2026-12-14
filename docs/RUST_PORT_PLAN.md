@@ -36,7 +36,7 @@ viewer_rs/                      (becomes a cargo workspace)
 
 Rules for every stage:
 
-1. **Parity first.** `tools/parity.py <tool>` (dev-only, Python) runs the Python tool and the Rust
+1. **Parity first.** `tools/parity.py <tool>` (dev-only, Python; archived 2026-12-14 once the port was done) runs the Python tool and the Rust
    subcommand on the full game into two folders and compares: game formats byte-identical;
    PNG by decoded RGBA; WAV by samples; JSON parsed-equal; glTF by accessor data + material
    JSON. A task is done only with a full-game parity report of 0 differences (or each

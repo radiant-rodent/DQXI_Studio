@@ -1,6 +1,6 @@
 # Level map, music, battle stage, cutscenes, triggers and conditions in the editor (2026-11-26)
 
-Seven editor features, each a flow in DQXI Studio (`viewer_rs`) with a Python tool behind it, like `tools/level_settings.py`
+Seven editor features, each a flow in DQXI Studio (`viewer_rs`) with a built-in tool behind it, like `dqxi tool level_settings`
 and `tools/event_actions.py`.
 
 Ground rules are the ones in `docs/EDITOR_HANDOFF_2026-11-23.md`: one fast measured emulator proof per flow, never touch the

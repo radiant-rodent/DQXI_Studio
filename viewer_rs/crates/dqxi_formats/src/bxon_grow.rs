@@ -491,7 +491,7 @@ pub fn grow_cli(root: &Path, a: &GrowArgs) -> Result<Vec<String>, String> {
         lines.push(format!("  staged {member} in {pack}: {} -> {} bytes", group(info.original_size as usize), group(info.size)));
         let rel = info.mod_file.strip_prefix(root).unwrap_or(&info.mod_file).to_string_lossy().into_owned();
         lines.push(format!("  -> {}", if cfg!(windows) { rel.replace('/', "\\") } else { rel }));
-        lines.push("  export with: python tools/export_mod.py --target 3ds   (a grown pack may not fit its RomFS slot, so Luma only works if it does)".into());
+        lines.push("  export with: dqxi tool export_mod --target 3ds   (a grown pack may not fit its RomFS slot, so Luma only works if it does)".into());
     }
     if a.out.is_none() && !a.save_mod {
         lines.push("  (no --out / --save-mod: nothing written)".into());

@@ -124,7 +124,7 @@ this, so a code cave there runs in the emulator and crashes a console (found in 
   read the table before the growth) and mirrors grown tables to `build/mod_tables/` (+ `index.json` with the mod
   pack's size and mtime), which `viewer_rs/src/data/new_ids.rs::table_path` prefers while it matches the mod pack.
 * Exports: `export_mod --allow-new-files` lets the Luma target carry the new level files for Azahar
-  (Playtest > Play and `tools/azahar_install.py` pass it). Proven by `new_id_probe` again (`new_id_66043`: the stretched
+  (Playtest > Play and `dqxi tool azahar_install` pass it). Proven by `new_id_probe` again (`new_id_66043`: the stretched
   house loads from the exported files). The plain Luma export for a console still refuses them.
 * Tested: `table_extend` editor functions on a scratch mod (item rows 2875 and 2876, monster 1043, level `b002_900a` = map 1454;
   code passes luma_check). The Studio windows were checked by screenshot; the Create buttons were not pressed on the real `mod/`.
@@ -182,7 +182,7 @@ both bit accessors use party +0x5320 (0xF8 bytes = 1,984 bits); old saves' bits 
 
 **In DQXI Studio** (Loot / Contents of a container): the editor first reuses the game's 102 empty rows that no level
 uses; when none is left, "Item / Gold / Coins" and "Use dedicated row" create a new row by themselves. A row is also the
-container's "opened" bit, so the editor never shares one: `tools/drop_row_users.py` lists which levels use each row
+container's "opened" bit, so the editor never shares one: `dqxi drop-row-users` lists which levels use each row
 (`game_assets/maps/drop_row_users.json`); free rows skip used ones (row 162 is empty but is a real chest in Gallopolis,
 b005_101a/b/c), picking contents no longer points the container at another row with the same contents, and a row
 another room uses (an imported chest keeps its donor's row) is moved to a row of its own before it is changed. Variants

@@ -223,7 +223,7 @@ pub fn load_manifest(root: &Path, name: &str) -> Result<Value, String> {
         return Ok(Value::Object(m));
     }
     read_json(&manifest_path(root, name))
-        .ok_or_else(|| format!("version '{name}' is not imported (python -m tools.game_version import {name})"))
+        .ok_or_else(|| format!("version '{name}' is not imported (dqxi tool game_version import {name})"))
 }
 
 pub fn installed(root: &Path) -> Vec<String> {

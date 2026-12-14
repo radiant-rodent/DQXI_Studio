@@ -173,7 +173,7 @@ dqxi anim-compat write     # only the last step, from build/anim_compat/compat_f
 
 ### Rigged models for Blender
 
-`python tools/export_glb.py <model>` (or Models → animation row → **Rigged → Blender**) writes
+`dqxi tool export_glb <model>` (or Models → animation row → **Rigged → Blender**) writes
 `game_assets/blender/<model>.glb`: the game's joints as an armature, one vertex group per joint on every
 mesh (Weight Paint mode), textures, and the working clips as actions named `<set>/<clip>` (own family
 sets, one outfit variant each, by default; `--sets`, `--all`, `--cutscenes`, `--list`). The hero's

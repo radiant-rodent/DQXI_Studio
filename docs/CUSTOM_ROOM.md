@@ -1,9 +1,9 @@
-# Demo: "Cellar below the church" (`tools/custom_room.py`)
+# Demo: "Cellar below the church" (`dqxi tool custom_room`)
 
 The acceptance scenario from `CUSTOM_LEVEL_PLAN.md`, assembled from the proven pieces:
 
 ```
-python tools/custom_room.py build [--mod DIR] [--item N] [--line TEXT]     # default DIR = build/custom_room/mod
+dqxi tool custom_room build [--mod DIR] [--item N] [--line TEXT]     # default DIR = build/custom_room/mod
 ```
 
 | Piece | How | State |
@@ -56,7 +56,7 @@ the house's records, or the slot's `level2d`); next step: dump the actor layer b
 
 ## Bisect of the missing NPC (probes `cr_21924`, `cr_22004`)
 
-`CR_SKIP=monster,dup,text,chest,lm python tools/custom_room.py build` switches each edit off (monster row, duplicate NPC, npc_ie text, chest row, level_map
+`CR_SKIP=monster,dup,text,chest,lm dqxi tool custom_room build` switches each edit off (monster row, duplicate NPC, npc_ie text, chest row, level_map
 row copy). With **every edit off** (a plain clone of the house with only the custom room model and collision) the room still shows no NPC next to the hero
 and A presses give no dialogue, so none of the level / table / text edits is the cause. Possibly the small figure in the wide view (x about 2 to 3, z about -1.5, the
 position of the house's actor 005) is an actor and only the camera strip hides the rest; this is not settled. Next (task CL_cloned_slot_actors): walk to that
@@ -73,7 +73,7 @@ camera follows the hero (the real house has the same problem), or testing in a s
 
 ## Church as the donor: the camera follows the hero, but no actors (probe `cr_22218`)
 
-`CR_DONOR=church python tools/custom_room.py build` clones the Heliodor church instead of the house (its camera follows the hero; draws are counted
+`CR_DONOR=church dqxi tool custom_room build` clones the Heliodor church instead of the house (its camera follows the hero; draws are counted
 automatically, the first texture of the model is replaced). Result (`docs/images/custom_room_church_clone.png`): the hero and his companion are visible the whole
 time, the room is a plain wooden floor with walls, and **neither the priest nor the NPC (id 182) appears** although the church level's actor records were cloned
 unchanged. In the real church they are there. So actors of a cloned slot do not spawn, while props (pot, chest model) of the house clone did; this correction
@@ -100,7 +100,7 @@ inside the donor's footprint (the church: x -4..5, z -5..5), or extend the gener
 
 ## PROVEN: pressing A on an NPC works in the custom room (probe `cr_22574`, `docs/images/custom_room_priest_talk.png`)
 
-`CR_DONOR=church CR_PLAIN=coll python tools/custom_room.py build` (room model generated for the church's footprint by `room_obj`, the donor's collision kept): the church door
+`CR_DONOR=church CR_PLAIN=coll dqxi tool custom_room build` (room model generated for the church's footprint by `room_obj`, the donor's collision kept): the church door
 leads into the wooden room, the hero and his companion walk in it with the camera following, the priest (an actor of the cloned level) stands at the room's south edge and
 **pressing A next to him opens his prayer menu and dialogue** ("頼もしき神のしもべよ..."). So an actor of a cloned slot spawns, is solid and talkable.
 The priest uses the church bank, not `npc_ie`; the custom line of NPC 182 (`--line`) still has to be walked to (position x -3.5, z -1.5 in donor coordinates).
@@ -141,13 +141,13 @@ record. Next probe: duplicate in the REAL church with the same position to confi
 The Heliodor church has two priest records, `0xFAC` and `0x152C`, in different layer containers; only one layer is active in the Player save. Duplicating `0xFAC`, or the NPC `0x1010`,
 produces nothing visible, in the real church as well (`cd_23272`, `cd_23330`, `cd_23389`); duplicating **`0x152C`** puts a second priest next to the first
 (`docs/images/church_duplicate_priest.png`, `cd_23513`). So the earlier "appended actors do not spawn in a clone" was wrong: the records I copied belonged to an inactive layer. The builder now
-duplicates `0x152C` and gives the copy entity id 182 (`tools/custom_room.py`, `CR_DONOR=church`). In the clone the new actor shows its blue talk marker at the hero's right
+duplicates `0x152C` and gives the copy entity id 182 (`dqxi tool custom_room`, `CR_DONOR=church`). In the clone the new actor shows its blue talk marker at the hero's right
 (`cr_23573`); its body sits behind the room's front wall in the camera view, and pressing A after a short step right produced no `npc_ie` text yet (`cr_23649`).
 Editor consequence: the Level Editor's Duplicate should tell the user which layer a record belongs to (the layer-mask byte `+0x5F` and its container) and preferably duplicate into the active layer; add to ED_scene_records.
 
 ## PROVEN (probe `cr_23952`, `docs/images/custom_room_npc_line.png`): an NPC added to the cloned room says the custom line
 
-`CR_DONOR=church CR_PLAIN=coll CR_SKIP=monster python tools/custom_room.py build` + walk `D:1.5 x3` (out of the church), `D:0.25` (into the new NPC, turning to face him), A: the message window types
+`CR_DONOR=church CR_PLAIN=coll CR_SKIP=monster dqxi tool custom_room build` + walk `D:1.5 x3` (out of the church), `D:0.25` (into the new NPC, turning to face him), A: the message window types
 **「ようこそ　ちかしつへ！」**, the line the builder wrote into `param/region/r021/npc_ie` for entity id 182 (log frames 6946-6954, and again at 7083 for the second A press).
 The NPC is a duplicate of the active-layer priest record `0x152C` (entity id 182, position (0, 0.5, -3.0)), standing in front of the hero in the custom wooden room that is reached through the church door.
 Chain proven end to end in the emulator: **entrance (exit re-pointed) -> cloned level slot with a custom model -> an NPC added by the record tools -> A -> a line from the edited NPC dialogue bank**.

@@ -106,6 +106,7 @@ Proof of the drop (this pass):
 * Python run on the same project: stages `2d/bg/b011_105a.pack`, `3d/bg/b011_105a.pack`, `level2d/b011_105a.pack`
   in addition (`build/emu_test/ws_rust_keys_py/romfs/`) and reports 1 shape edit + 1 added mesh, 1 light + 1
   material, 1 grid edit + 1 new grid, 1 added sheet tile.
+* The `tools/parity_*.py` checks quoted below compared Rust with the old Python tools; they were archived on 2026-12-14 after the port, so the results are a record, not a runnable step.
 * Why parity did not catch it: `tools/parity_levels.py::synthetic_project` never generates `lights`, `materials`,
   `collision_meshes`, `vertex_deltas`, `grid_edits`, `new_grids`, `new_anims`, `sheet_tiles`, `effect_sheets` or
   `day_cycle` — the Rust port was only checked for the subset it implements.
@@ -118,7 +119,7 @@ Other wiring issues found while inventorying:
 * **Save All / unsaved count omit Quests, Recipes, Titles** — `ViewerApp::save_all` and `unsaved()`
   (`ui/shell.rs`) cover Editor, Items, Monsters, Tables, Dialogues, Layouts, Scripts only. Their own Save / Ctrl+S
   works; Ctrl+Shift+S and the quit prompt do not see them.
-* **Lighting ▸ "Use 24h" / "Use Fixed"** (`light_edit.rs:1152`) spawns `python tools/level_settings.py set <level>
+* **Lighting ▸ "Use 24h" / "Use Fixed"** (`light_edit.rs:1152`) spawned `python tools/level_settings.py set <level>
   --map-type <t>` directly (no `--mod`, default `mod/`, no ToolJob gate) instead of the in-process `tools.level_settings`.
 * **Export & Play requires `build/DQXI.3ds`** (`playtest.rs:1323`). It is missing on this machine (the Python tools
   resolve the ROM to `..\3DS_Translate\DQXI.3ds` through `local_paths`), so Studio Play stops with
