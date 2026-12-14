@@ -1,0 +1,887 @@
+[
+ {
+  "class": "Ui_AnimQueue",
+  "type": "UiAnimQueue",
+  "summary": "Window animation-step player (named 'queue' by an early pass): both recovered methods drive an embedded animation player at +0xD8C that accumulates a 1/30 s clock and dispatches one of eight 0x18-byte step callbacks through a relocation table. The owning window is not identified, so the class name is only a mechanism description.",
+  "size": 3712,
+  "base": null,
+  "confidence": 0.3,
+  "evidence": "Update 0x003B3EB8 asm: r4 = self + 0xC00 + 0x18C = self+0xD8C; [r4] is the player vtable (slot +0x10 queried, slot +0x14 called by ClearPending 0x003B3E54 with 'is active'); [r4+4]=index < 8, [r4+8] += 1/30f, [r4+0xC]++, [r4+0x10]=delta; entry base r4+0x34+index*0x18, callback resolved through the table at [r4+0x20]. Eight 0x18-byte entries end at +0xE80, so the 3504-byte struct_db size is a lower bound only; no caller names the owner.",
+  "fields": [
+   {
+    "offset": 3468,
+    "name": "animPlayerVtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "player object starts at +0xD8C and its first word is the vtable: ClearPending loads piVar2 = self+0xD8C and calls (**(code**)(*piVar2 + 0x14))(piVar2,0) then slot +0x10 to stop it; Update calls slot +0x10 with r0 = self+0xD8C"
+   },
+   {
+    "offset": 3472,
+    "name": "animPlayerSlotIndex",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "asm ldr r0,[r4,#4]; cmp r0,#8 with r4=self+0xD8C; entry address = r4 + index*0x18 + 0x34"
+   },
+   {
+    "offset": 3476,
+    "name": "animPlayerElapsed",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "asm vldr s0,[r4,#8]; vadd.f32 s0,s0,s16 (s16 = 1/30f); vstr s0,[r4,#8] when the player reports inactive"
+   },
+   {
+    "offset": 3480,
+    "name": "animPlayerTick",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "asm ldr r1,[r4,#0xC]; add r1,r1,#1; str r1,[r4,#0xC] on every update; integer counter, not a float despite the batch type hint"
+   },
+   {
+    "offset": 3484,
+    "name": "animPlayerDelta",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "asm vstr s16,[r4,#0x10] with s16 = 1/30f each update (last frame delta)"
+   },
+   {
+    "offset": 3500,
+    "name": "maybe_callbackCodeBase",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "player adds (entry+0x38 >> 1) to this word and calls the sum as code, i.e. it is the base of the relocation-encoded step-callback table rather than a data object"
+   }
+  ]
+ },
+ {
+  "class": "Ui_BigView",
+  "type": "UiBigView",
+  "summary": "Unidentified model/screen-view work object; the Ui_BigView label is not supported. Its deleting destructor tears down three 10-entry 0xC-byte slot tables, a 2-entry table, an intrusive list node and a pack handle, and its callers are model attach/preview code, not UI widget code.",
+  "size": 3456,
+  "base": null,
+  "confidence": 0.15,
+  "evidence": "0x001C9AE8 asm: str r1,[r0] (vptr); bl 0x001C967C Field_ShutdownSlots; std_destroy_range(self+0x24, 0x006F43A0, 0xC, 10) and the same at +0x9C/+0x128, plus (0xC,2) at +0xD58; unlink of the node at +0xD78/+0xD7C (*(B+4)=A; *(A+8)=B); Pack_ReleaseHandle(self+0x18). Callers: Actor_ApplyModelSetByName 0x00220B20, Model_Preview_ApplyParts 0x00222858, Gfx_ScreenView_ReleaseNamedObjects 0x006223D0. Hence 'Ui_BigView' is a stale name.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.75,
+    "evidence": "the deleting destructor stamps a new vptr: *param_1 = param_2; no vtable literal appears in the function, but the object is polymorphic"
+   },
+   {
+    "offset": 156,
+    "name": "slotListB",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Field_ShutdownSlots 0x001C967C loops i<10 over self+0x9C+i*0xC and releases every entry of each list via vtable+8; Field_SlotOwner_Dtor 0x001C9AE8 destroys the same 10-element 0xC-byte array with std_destroy_range(+0x9C,0x006F43A0,0xC,10)"
+   },
+   {
+    "offset": 296,
+    "name": "slotListC",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Field_ShutdownSlots 0x001C967C walks the ten lists based at self+0x128+i*0xC, releasing each entry through vtable+8; Field_SlotOwner_Dtor 0x001C9AE8 destroys that 10-element 0xC-byte array with std_destroy_range(+0x128,...,0xC,10)"
+   },
+   {
+    "offset": 3416,
+    "name": "maybe_slotTableC",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.35,
+    "evidence": "2-entry 0xC-byte array destroyed by std_destroy_range(self+0xD58, 0x006F43A0, 0xC, 2)"
+   },
+   {
+    "offset": 3448,
+    "name": "listNext",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Field_SlotOwner_Dtor 0x001C9AE8 reads the word at +0xD78 and relinks it as the successor (writes it to prev+4, writes prev to next+8) while unlinking the embedded node; Field_ShutdownSlots 0x001C967C starts walking the +0xD74 list from it"
+   },
+   {
+    "offset": 3452,
+    "name": "listPrev",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "second link of the same embedded node: Field_SlotOwner_Dtor 0x001C9AE8 reads it and stores it into next+8 while unlinking the node at +0xD78/+0xD7C"
+   }
+  ]
+ },
+ {
+  "class": "Ui_CurveAnimator",
+  "type": "UiCurveAnimator",
+  "summary": "Base class of the UI fade/curve animator: 13 channels of {float value, flags} starting at +4 are stepped toward 1.0, 0.5 and 0.0, and three words record which channels reached each threshold. Ui_FadeAnimator derives from it and replaces the vtable.",
+  "size": 128,
+  "base": null,
+  "confidence": 0.55,
+  "evidence": "Ctor 0x005F9CCC stores vtable 0x0077F70C, clears +0x6C/+0x70/+0x74, stores 0.5f (0x3F000000) at +0x78 and 0.1f (0x3DCCCCCD) at +0x7C, then zeroes 0x68 bytes at +4 (=13 eight-byte channels). The step loop after 0x005F9768 reads vldr s2,[entry+4], compares with 1.0f, subtracts [self+0x78], compares with [self+0x7C], and ORs the caller's channel mask into [self+0x6C] / [self+0x70]. Ui_FadeAnimator_InitCurveA/B (0x005F8F20/0x005F9740) call this ctor and overwrite the vtable.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.9,
+    "evidence": "base ctor stores 0x0077F70C; Ui_FadeAnimator_InitCurveA/B overwrite it with 0x0077F6B4 / 0x0077F6FC"
+   },
+   {
+    "offset": 108,
+    "name": "maybe_reachedMaxMask",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "step-loop asm ORs the channel mask into [self+0x6C] when a channel's float value equals 1.0f"
+   },
+   {
+    "offset": 112,
+    "name": "maybe_reachedMidMask",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "step-loop asm ORs the mask into [self+0x70] after snapping a channel to the 0.5f target stored at +0x78"
+   },
+   {
+    "offset": 116,
+    "name": "maybe_reachedMinMask",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.4,
+    "evidence": "third accumulated mask word; the step loop reads [self+0x74] and ORs the channel mask in the 0.0 branch"
+   },
+   {
+    "offset": 120,
+    "name": "midpointValue",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_CurveAnimator_Ctor 0x005F9CCC stores 0x3F000000 (0.5f) here; the channel step loop subtracts it from the channel float and compares the remainder against +0x7C to snap the channel to that halfway value"
+   },
+   {
+    "offset": 124,
+    "name": "midpointTolerance",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_CurveAnimator_Ctor 0x005F9CCC stores 0x3DCCCCCD (0.1f) here, the tolerance the step loop compares (channelValue - 0.5f) against before snapping the channel"
+   }
+  ]
+ },
+ {
+  "class": "Ui_Dialog",
+  "type": "UiDialog",
+  "summary": "Misnamed class: the recovered methods (deleting destructor 0x00395328, UpdateLayout, ResetAnimation, SetVisibleState) act on a large ~0x2080-byte title/message window object whose vtable is 0x00766E14 (Ui_TitleMessageWindow), not on a 508-byte dialog. Fields are named from their individual uses; the class name is not proven.",
+  "size": 8320,
+  "base": null,
+  "confidence": 0.15,
+  "evidence": "Deleting dtor 0x00395328 -> 0x00395338: stores vptr from literal 0x39549C = 0x00766E14, then r4 = self+0x74+0x2000 = self+0x2074 and releases the handle table there (structs.json maps 0x00766E14 to Ui_TitleMessageWindow). 0x00394128 (UpdateLayout) reads self+0xA8 as a pane container and looks up 'frame_green'/'frame_blue'/'frame_red' panes through vtable slot +0x2C. 0x00394B20/0x00394B98 call 0x00123594(self,&self+0x1C8) and reset +0x1F0/+0x1F4/+0x1F8. Object end >= +0x207C, hence the corrected size.",
+  "fields": [
+   {
+    "offset": 12,
+    "name": "callbackObject",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_Dialog_UpdateChildren 0x00395D88 loads it as the target and, when bit0 of +0x10 is set, indexes it as a vtable (*(obj + (fn>>1))) before calling the resulting entry"
+   },
+   {
+    "offset": 16,
+    "name": "callbackFunction",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_Dialog_UpdateChildren 0x00395D88 decodes it as a pointer-to-member-function: bit0 set makes the rest a vtable byte offset into the object at +0xC, otherwise the value is called directly"
+   },
+   {
+    "offset": 168,
+    "name": "paneContainer",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "0x00394128: fa8 = self->f_a8; (**(*fa8 + 0x2C))(fa8,\"frame_green\",1) resolves a pane by name, then toggles bit0 of pane+0x44 - a UI layout/pane container"
+   },
+   {
+    "offset": 456,
+    "name": "maybe_animSequence",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.4,
+    "evidence": "embedded object whose first word is a vtable: ResetAnimation/SetVisibleState call slot +0x14 (query active) and slot +0x10 (stop) on self+0x1C8, and 0x00123594 splices the node at +0x1C8 into the child list at self+0x110"
+   },
+   {
+    "offset": 496,
+    "name": "maybe_currentSpan",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.35,
+    "evidence": "ResetAnimation/SetVisibleState compute a pointer (RTTI/vtable-relative offset + 8, else 0) and store it here, then zero +0x1F4 and +0x1F8"
+   },
+   {
+    "offset": 504,
+    "name": "maybe_spanState",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "reset to 0 together with +0x1F0/+0x1F4 by both animation-state setters; meaning not proven"
+   }
+  ]
+ },
+ {
+  "class": "Ui_DialogRoot",
+  "type": "UiDialogRoot",
+  "summary": "Dialog-root holder: a 0x594-byte UI object with its own vtable at +0, an owner back-pointer at +0x11C and a registered Ui_NodeList at +0x120; its embedded window part at +0x164 contains twelve 0x50-byte animation-reference lists.",
+  "size": 1428,
+  "base": "Ui_Object",
+  "confidence": 0.4,
+  "evidence": "Create 0x006D6F84 allocates 0x594 bytes (Mem_AllocAligned_2) and calls Init 0x0019CBF4; Init asm stores vtable 0x758EA4 at +0, stores the owner at +0x11C, calls 0x0036B45C on the Ui_NodeList at +0x120, then calls Ui_DialogRoot_Ctor 0x00184E38 with self+0x164. Ctor stores the shared Ui_Window vtable 0x0075DC34 and runs std_ConstructArray(+0x4C, 0x003E0454 = Ui_AnimRefList_Ctor, 0x50, 0xC).",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.85,
+    "evidence": "Init 0x0019CBF4 stores 0x758EA4 at +0; the embedded window ctor at +0x164 stores the shared Ui_Window vtable 0x0075DC34"
+   },
+   {
+    "offset": 4,
+    "name": "unknownWord4",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not an object field: the batch evidence reads puVar1[1] after puVar1 was set to the literal-pool global 0x00729C78, so struct_db read a global pair, not self+4"
+   },
+   {
+    "offset": 48,
+    "name": "unknownWord30",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not this class's field: Create 0x006D6F84 passes owner+0x30 (a WidgetHost member) as the second argument of Init; the offset belongs to the WidgetHost"
+   },
+   {
+    "offset": 76,
+    "name": "maybe_animRefLists",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.4,
+    "evidence": "Ui_DialogRoot_Ctor 0x00184E38 runs std_ConstructArray(puVar1+0x13, 0x003E0454 = Ui_AnimRefList_Ctor, 0x50, 0xC) - twelve anim-ref lists. Init calls that ctor on the embedded window at self+0x164, so in the outer object the array really starts at +0x1B0"
+   },
+   {
+    "offset": 284,
+    "name": "owner",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "Init asm: str r4,[r0],#4 immediately after the vtable store, with r4 = the second argument (owner+0x30 passed by Create 0x006D6F84)"
+   },
+   {
+    "offset": 288,
+    "name": "nodeList",
+    "type": "Ui_NodeList",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Init asm: r0 = self+0x120, then bl 0x0036B45C (Ui_NodeList_Register) with (list,1,0x12F); the returned list node is initialised afterwards"
+   }
+  ]
+ },
+ {
+  "class": "Ui_Effect2DOverlay",
+  "type": "UiEffect2DOverlay",
+  "summary": "Short-lived 2D-effect overlay for one UI element: Begin opens the Effect2D frame, resets a 15.0-unit timer, applies the element's stored transform and layer 4 through the element's vtable, and plays SE 0xD3 unless muted; End closes the frame and restores the element position.",
+  "size": 68,
+  "base": null,
+  "confidence": 0.5,
+  "evidence": "Vtable 0x0077D19C slots: 0x004FB814 Begin, 0x004FBBE0 End, 0x004FBD20 deleting dtor. Begin calls the 2D-effect begin pass, element vtable slots +0x84(&self+0x40) and +0x58(4), and Sound_PlaySeById(0xD3) when +0x39==0. End calls Gfx_Effect2D_EndFrame 0x003E49F0, element slots +0x88 and +0x54(4), and copies 12 bytes from 0x007E7000 to element+0x228.",
+  "fields": [
+   {
+    "offset": 40,
+    "name": "element",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "every Begin/End effect call goes through this pointer's vtable (slots +0x54/+0x58 set layer 4, +0x84 writes to self+0x40, +0x88 ends); also read by End to restore element+0x228"
+   },
+   {
+    "offset": 44,
+    "name": "maybe_state",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.4,
+    "evidence": "Begin writes 0 here; a per-overlay state/started flag, not read elsewhere in the recovered methods"
+   },
+   {
+    "offset": 48,
+    "name": "elapsedTime",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_Effect2DOverlay_Begin 0x004FB814 zeroes it at the same moment it stores 15.0f (0x41700000) in the neighbouring word, i.e. it is the elapsed part of the overlay's 15-unit timer"
+   },
+   {
+    "offset": 52,
+    "name": "duration",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_Effect2DOverlay_Begin 0x004FB814 resets this word to 15.0f (0x41700000) together with zeroing elapsed, so it is the overlay timer length the 15.0 countdown runs against"
+   },
+   {
+    "offset": 57,
+    "name": "isSoundSuppressed",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.5,
+    "evidence": "Begin plays SE 0xD3 only when this byte is 0, so a non-zero value mutes the overlay sound"
+   },
+   {
+    "offset": 64,
+    "name": "transform",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_Effect2DOverlay_Begin 0x004FB814 passes &self+0x40 to the element's vtable slot +0x84 (same call that applies the pane transform), i.e. the first word of the transform/position block the overlay stores for the element"
+   }
+  ]
+ },
+ {
+  "class": "Ui_EffectSlot",
+  "type": "UiEffectSlot",
+  "summary": "Reference-counted resource-slot table: 16-byte entries start at +0xA8 (refcount +0xA8, resource handle +0xAC, second id +0xB4). Release decrements the count, frees the resource at zero and erases every keyed container entry for that slot (header/begin pairs at +0x14/+0x18, +0x24/+0x2C and +0x24C/+0x254).",
+  "size": 600,
+  "base": null,
+  "confidence": 0.4,
+  "evidence": "maybe_Ui_EffectSlot_Release 0x003603FC asm: r4 = self + slot*0x10, [r4+0xA8]--; when <=0 call 0x0055DBB0(resource,0) and clear +0xAC/+0xB4; walk the node list beginning at [self+0x18] until [self+0x14]; walk the two map-like containers with headers at [self+0x24] (begin [self+0x2C]) and [self+0x24C] (begin [self+0x254]) erasing nodes whose +0x10 / +0x8C equals the slot; finally Pack_ReleaseHandleEntry-ish 0x005634E0(self+slot*4+0x38).",
+  "fields": [
+   {
+    "offset": 20,
+    "name": "slotListSentinel",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC ends its walk when a node's next word equals the value stored at +0x14 and unlinks matching nodes through func_0010EBE4(&self+0x14), so +0x14 is the list sentinel the iteration compares against"
+   },
+   {
+    "offset": 24,
+    "name": "slotListHead",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC starts the per-slot list walk from the node pointer stored at +0x18 and unlinks nodes whose +0x10 field equals the released slot index"
+   },
+   {
+    "offset": 36,
+    "name": "slotMapAEnd",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC uses the value at +0x24 as the end marker of the red-black-map walk and passes &self+0x24 as the tree header to std_RbTree_EraseNode when a node's +0x8C field equals the slot index"
+   },
+   {
+    "offset": 44,
+    "name": "slotMapABegin",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC starts the map walk from the node at +0x2C and advances with func_00115358/func_00115390 (tree successor) until reaching the +0x24 end"
+   },
+   {
+    "offset": 588,
+    "name": "slotMapBEnd",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC uses the value at +0x24C as the end marker of the second tree walk, which erases nodes whose +0x14 field equals the slot index"
+   },
+   {
+    "offset": 596,
+    "name": "slotMapBBegin",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_EffectSlot_Release 0x003603FC starts the second map walk from the node at +0x254, advancing through tree successors until it reaches the +0x24C end"
+   }
+  ]
+ },
+ {
+  "class": "Ui_GlyphQuadArray",
+  "type": "UiGlyphQuadArray",
+  "summary": "Glyph quad vertex array used by the text renderer: a capacity byte at +0, a used-count byte at +1, a heap buffer of 0x20-byte quads at +4 and four auxiliary words zeroed on reallocation.",
+  "size": 32,
+  "base": null,
+  "confidence": 0.6,
+  "evidence": "Reserve 0x00541B38: if (*self < capacity) free [self+4] (0x0053CEF8), zero +0x10..+0x1C, allocate capacity<<5 bytes via 0x0053CF14 and store at +4. AppendQuads 0x00541BB8 asserts count <= *self, copies four 8-byte templates into buffer + used*0x20 and sets the byte at +1 to count.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "capacity",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.75,
+    "evidence": "compared as the array capacity (*self < capacity in Reserve, count <= *self in AppendQuads) and set to the byte capacity on allocation; the adjacent byte at +1 holds the used count (self[1] = (u8)count in AppendQuads)"
+   },
+   {
+    "offset": 4,
+    "name": "quadBuffer",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.8,
+    "evidence": "allocated capacity*0x20 bytes, freed on growth, and 0x20-byte entries are written at index*0x20 inside it"
+   },
+   {
+    "offset": 16,
+    "name": "unknownWord10",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "zeroed together with the buffer in Reserve; no other access, so probably an auxiliary vertex buffer but the purpose is unproven"
+   },
+   {
+    "offset": 20,
+    "name": "unknownWord14",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "zeroed with the buffer in Reserve; purpose unproven"
+   },
+   {
+    "offset": 24,
+    "name": "unknownWord18",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "zeroed with the buffer in Reserve; purpose unproven"
+   },
+   {
+    "offset": 28,
+    "name": "unknownWord1c",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "zeroed with the buffer in Reserve; purpose unproven"
+   }
+  ]
+ },
+ {
+  "class": "Ui_InLoopOutAnim",
+  "type": "UiInLoopOutAnim",
+  "summary": "Window widget that plays the 'in' -> 'loop' -> 'out' pane animations: three embedded 0x50-byte Ui_AnimRefList objects at +0x70/+0xC0/+0x110 bound by name, a layout-owner pointer at +0x30 and a one-shot released flag at +0x160.",
+  "size": 356,
+  "base": "Ui_AnimRef",
+  "confidence": 0.5,
+  "evidence": "Init 0x004EE730: drN(self) base ctor; Ui_AnimRef_Bind(&self->f_70, self->f_30->f_ac, 0x00006E69 ('in')); &self->f_C0 with 0x706F6F6C ('loop'); &self->f_110 with 0x0074756F ('out'). ReleaseTweens 0x004EE634 destroys the three lists once f_160 is set; dtor 0x004EE7FC stamps vtable 0x0077BEF4, destroys three 0x50-byte members and calls Ui_Object_DtorBase.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.85,
+    "evidence": "deleting dtor 0x004EE7FC stores 0x0077BEF4; slots are Ui_InLoopOutAnim_Init (7) and Ui_InLoopOutAnim_ReleaseTweens (8)"
+   },
+   {
+    "offset": 48,
+    "name": "ownerWindow",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Ui_InLoopOutAnim_Init 0x004EE730 passes field->f_ac as the layout argument of all three Ui_AnimRef_Bind calls for inAnim/loopAnim/outAnim (+0x70/+0xC0/+0x110), so it points at the window whose +0xAC holds the layout those lists bind against"
+   },
+   {
+    "offset": 112,
+    "name": "inAnim",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "Ui_AnimRef_Bind(&self+0x70, layout, 0x00006E69 = 'in', 0); 0x50 bytes, so the next list starts at +0xC0"
+   },
+   {
+    "offset": 192,
+    "name": "loopAnim",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "Ui_AnimRef_Bind(&self+0xC0, layout, 0x706F6F6C = 'loop', 0)"
+   },
+   {
+    "offset": 272,
+    "name": "outAnim",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "Ui_AnimRef_Bind(&self+0x110, layout, 0x0074756F = 'out', 0)"
+   },
+   {
+    "offset": 352,
+    "name": "hasReleasedTweens",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.55,
+    "evidence": "ReleaseTweens gates on this byte being 0 and sets it to 1 after destroying the three lists, so it is a one-shot done flag"
+   }
+  ]
+ },
+ {
+  "class": "Ui_ListItemValue",
+  "type": "UiListItemValue",
+  "summary": "Small list-item value object: stores the caller's value at +4, installs a vtable at +0 and a second one at +0x18, embeds a text-line object at +0xC, and copies a two-word default pair into +0x30/+0x34. The class identity (list item value) is not proven.",
+  "size": 56,
+  "base": null,
+  "confidence": 0.25,
+  "evidence": "Ctor 0x00285474 asm: str r1,[r0,#4]; strb 0,[r0,#8]; str global,[r0] (vtable 0x0075D118); strb 8,[r0,#9]; strh 0,[r0,#0x1C]; str global,[r0,#0x18]; bl 0x003D2E2C with r0=self+0xC (embedded text-line ctor); str 0,[r0,#0x2C]; copy 8 bytes from global 0x0072B808 to +0x30/+0x34.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.85,
+    "evidence": "ctor stores vtable 0x0075D118 at +0 (a second vtable 0x00782638 is installed at +0x18)"
+   },
+   {
+    "offset": 4,
+    "name": "value",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "ctor stores the caller's second argument here (str r1,[r0,#4]) and never changes it"
+   },
+   {
+    "offset": 24,
+    "name": "textLineVtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "maybe_Ui_ListItemValue_Ctor 0x00285474 stores the global 0x00782638 at +0x18, which is offset +0xC inside the text-line object embedded at +0xC, i.e. the vtable pointer of that embedded sub-object"
+   },
+   {
+    "offset": 44,
+    "name": "maybe_flags2c",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "cleared by the ctor after constructing the embedded text line (str r5,[r4,#0x20] with r4=self+0xC); no other access"
+   },
+   {
+    "offset": 48,
+    "name": "maybe_defaultValueA",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.25,
+    "evidence": "first word copied from the 8-byte global block 0x0072B808 by the ctor"
+   },
+   {
+    "offset": 52,
+    "name": "maybe_defaultValueB",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.25,
+    "evidence": "second word of the same copied global pair"
+   }
+  ]
+ },
+ {
+  "class": "Ui_NumberRoll",
+  "type": "UiNumberRoll",
+  "summary": "Slot-machine style digit-roll widget: binds the 'select2'/'select3' animation lists, keeps a page/text id in a u16 at +0x28 and increments a digit string with decimal carry, switching panes when the roll is about to stop.",
+  "size": 244,
+  "base": "Ui_AnimRef",
+  "confidence": 0.5,
+  "evidence": "Update 0x002D01AC: virtual calls through slots +0x34/+0x38 write a digit string and its label; binds Ui_AnimRef at self+0x50 ('select2') and self+0xA0 ('select3') using self+4 as the layout; reads the page/text id from the u16 at self+0x28 (asm ldrh r0,[r4,#0x28]); the carry loop runs on a stack string until three digits are produced.",
+  "fields": [
+   {
+    "offset": 4,
+    "name": "layout",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.75,
+    "evidence": "loaded from self+4 (asm ldr r5,[r4,#4]) and passed as the layout argument of both Ui_AnimRef_Bind calls"
+   },
+   {
+    "offset": 80,
+    "name": "select2Anim",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "Ui_AnimRef_Bind(self+0x50, layout, 'select2', 0); toggled on/off in the roll end branch"
+   },
+   {
+    "offset": 160,
+    "name": "select3Anim",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "Ui_AnimRef_Bind(self+0xA0, layout, 'select3', 0); the alternative pane used when the roll stops"
+   },
+   {
+    "offset": 208,
+    "name": "unknownVtable34",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not a field: the evidence is the virtual call (**(code**)(*self+0x34))(...); struct_db mistook the vtable slot constant 0x34 for a byte offset (0x34*4 = 0xD0)"
+   },
+   {
+    "offset": 224,
+    "name": "unknownVtable38",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not a field: same artefact, vtable slot +0x38 (0x38*4 = 0xE0)"
+   },
+   {
+    "offset": 240,
+    "name": "unknownVtable3c",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not a field: same artefact, vtable slot +0x3C (0x3C*4 = 0xF0)"
+   }
+  ]
+ },
+ {
+  "class": "Ui_PooledRecord",
+  "type": "UiPooledRecord",
+  "summary": "Small UI record with two vtable variants, base-constructed by 0x001E4B98: an index/state word at +0xC, a second word at +0x10, a 0xFFFF sentinel id at +0x16 and flag bytes at +0x15/+0x19.",
+  "size": 28,
+  "base": null,
+  "confidence": 0.35,
+  "evidence": "maybe_Ui_Record_Ctor 0x001C9F9C: bl 0x001E4B98 (base ctor), stores vtable 0x007598C0, clears +0xC/+0x10 and bytes +0x14/+0x15, sets u16 +0x16 = 0xFFFF, byte +0x18 = 0xFF and +0x19 = 0. ResetB 0x001F2BA4 shares the base ctor and stores vtable 0x0075B3EC with +0xC = 0.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.8,
+    "evidence": "both constructors store a vtable here (0x007598C0 / 0x0075B3EC)"
+   },
+   {
+    "offset": 12,
+    "name": "maybe_index",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.4,
+    "evidence": "both constructors clear this word (puVar2[3] = 0); no other access in the recovered code"
+   },
+   {
+    "offset": 16,
+    "name": "maybe_owner",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "cleared by the variant-A constructor only (puVar2[4] = 0)"
+   },
+   {
+    "offset": 21,
+    "name": "maybe_flags15",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.3,
+    "evidence": "cleared by the variant-A constructor (*(u8*)(puVar2+0x15) = 0); purpose unproven"
+   },
+   {
+    "offset": 22,
+    "name": "recordId",
+    "type": "u16",
+    "size": 2,
+    "confidence": 0.5,
+    "evidence": "initialised to 0xFFFF, the invalid-id sentinel used by the game's data records; no reader recovered"
+   },
+   {
+    "offset": 25,
+    "name": "maybe_flags19",
+    "type": "u8",
+    "size": 1,
+    "confidence": 0.3,
+    "evidence": "cleared by the variant-A constructor (*(u8*)(puVar2+0x19) = 0); purpose unproven"
+   }
+  ]
+ },
+ {
+  "class": "Ui_Root",
+  "type": "UiRoot",
+  "summary": "Per-window UI root object: hides two child windows at +0xCC0/+0xD14, owns an animation-reference list at +0x158 and two intrusive child-list nodes, and chooses the close control code (0x2C vs 0x0D) from the mode word at +0x124.",
+  "size": 5656,
+  "base": null,
+  "confidence": 0.4,
+  "evidence": "ReleaseAll 0x0030E4B8 asm: drain the queue, 0x00123594(self,&self+0xD1C) and (self,&self+0x1614), hide [self+0xCC0] with vtable slot +0x18 arg 1 and [self+0xD14] with slot +0x18 arg 0, then 0x0029126C(self+0x158,0) (anim-ref-list set-visible). ReleaseWithCode 0x0030E8E8 picks control byte 0x2C when [self+0x124]==1 else 0x0D; callers are shop/message-window close paths.",
+  "fields": [
+   {
+    "offset": 292,
+    "name": "maybe_mode",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "compared with 1 to select control code 0x2C vs 0x0D in Ui_Root_ReleaseWithCode 0x0030E8E8"
+   },
+   {
+    "offset": 344,
+    "name": "animRefList",
+    "type": "Ui_AnimRefList",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "0x0029126C (the anim-ref-list set-visible slot also used by Ui_AnimRefList) is called on self+0x158 during shutdown"
+   },
+   {
+    "offset": 3264,
+    "name": "maybe_childWindowA",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "pointer whose vtable slot +0x18 is called with argument 1 during ReleaseAll (a window/pane set-visible)"
+   },
+   {
+    "offset": 3348,
+    "name": "maybe_childWindowB",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.45,
+    "evidence": "second window pointer, hidden with argument 0 in the same shutdown path"
+   },
+   {
+    "offset": 3356,
+    "name": "childNodeA",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_Root_ReleaseAll 0x0030E4B8 splices &self+0xD1C into the root's child list with func_00123594(self,node) right after draining the child objects, i.e. it is an embedded child-list node"
+   },
+   {
+    "offset": 5652,
+    "name": "childNodeB",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Ui_Root_ReleaseAll 0x0030E4B8 splices &self+0x1614 into the child list with the second func_00123594(self,node) call, so it is the second embedded child-list node"
+   }
+  ]
+ },
+ {
+  "class": "Ui_SpriteMoveTo",
+  "type": "UiSpriteMoveTo",
+  "summary": "Two-dimensional screen-space movement tween: stores the start point from the target's screen position, the goal point, the derived duration and the elapsed frame counter; Update lerps the target's screen position and reports completion at t >= 1.",
+  "size": 44,
+  "base": null,
+  "confidence": 0.7,
+  "evidence": "Vtable 0x00775584 slots 1/2 are Ui_SpriteMoveTo_Begin 0x004A3B4C and Ui_SpriteMoveTo_Update 0x004A3BD4; Begin reads the target screen point via 0x0029E724 (x,y shorts), stores the start at +0x14/+0x18 and the goal at +0x1C/+0x20, then duration = sqrt(dx^2+dy^2)/speed over the same +0x24 word; Update adds 1.0f to +0x28 and writes lerp(start,goal,t) via 0x0029E740.",
+  "fields": [
+   {
+    "offset": 20,
+    "name": "startX",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Begin stores the target's current screen x (converted from a short) here"
+   },
+   {
+    "offset": 24,
+    "name": "startY",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Begin stores the target's current screen y here"
+   },
+   {
+    "offset": 28,
+    "name": "goalX",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "goal x = stored value + start x; Update computes startX + (goalX-startX)*t"
+   },
+   {
+    "offset": 32,
+    "name": "goalY",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "goal y used symmetrically in the Update lerp"
+   },
+   {
+    "offset": 36,
+    "name": "duration",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "Begin divides the travel distance by the pre-set speed stored here and overwrites it with the duration; Update divides elapsed by it"
+   },
+   {
+    "offset": 40,
+    "name": "elapsed",
+    "type": "f32",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "incremented by 1.0f per Update; t = elapsed/duration and Update returns t < 1.0f"
+   }
+  ]
+ },
+ {
+  "class": "Ui_TextSpan",
+  "type": "UiTextSpan",
+  "summary": "Text-span array owner: rebuilds its span list from an item/glyph source, keeps the span count in a word at +0x4C, an inline byte container at +0x54 and the span array at +0x1F0; the Refresh function that calls it on a +0x198 sub-object suggests the name covers a parent widget too.",
+  "size": 500,
+  "base": null,
+  "confidence": 0.35,
+  "evidence": "Rebuild 0x0032B7D0 (ARM at that address; the asm listing is misaligned as Thumb): Text_ApplyToSpanArray(self+0x1F0), append via 0x005E5380(self+0x1F0,itemId,extra), count = 0x00668C84(self+0x1F0) clamped to >=1 stored at self+0x4C, Container_SetCountFromByteSize(self+0x54,count,1), notify through vtable slot +0x6C with self+0x64. Refresh 0x00398D8C calls the rebuild on self+0x198 (asm add r0,r0,#0x198) and sets that sub-object visible.",
+  "fields": [
+   {
+    "offset": 76,
+    "name": "spanCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Rebuild stores max(1, count) here after rebuilding the span array (self[0x13] with self typed u32* = +0x4C)"
+   },
+   {
+    "offset": 84,
+    "name": "maybe_spanIndexContainer",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.4,
+    "evidence": "Container_SetCountFromByteSize(self+0x54, spanCount, 1) sizes an inline per-span byte array; the container type is unknown"
+   },
+   {
+    "offset": 100,
+    "name": "maybe_notifyArg",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.35,
+    "evidence": "read as self[0x19] and passed to the vtable slot +0x6C notification after the rebuild; meaning unproven"
+   },
+   {
+    "offset": 408,
+    "name": "maybe_embeddedSpanOwner",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.35,
+    "evidence": "Refresh 0x00398D8C calls Ui_TextSpan_Rebuild on self+0x198 and then sets it visible, so it is a separate sub-object belonging to the embedding widget rather than to a 500-byte span array"
+   },
+   {
+    "offset": 432,
+    "name": "unknownVtable6c",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.0,
+    "evidence": "not a field: the evidence is the virtual call through vtable slot +0x6C; struct_db multiplied the slot constant by 4 (0x6C*4 = 0x1B0)"
+   },
+   {
+    "offset": 496,
+    "name": "spanArray",
+    "type": "Ui_TextSpanList",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "maybe_Ui_TextSpan_Rebuild 0x0032B7D0 passes self+0x1F0 to Text_ApplyToSpanArray 0x005E5320/0x005E5380 and to the count getter FUN_00668C84, so +0x1F0 is the embedded TextSpanArray the rebuilt spans are appended to"
+   }
+  ]
+ }
+]

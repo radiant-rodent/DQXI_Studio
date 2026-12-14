@@ -1,0 +1,374 @@
+[
+ {
+  "class": "Pack_HandleTable",
+  "type": "PackHandleTable",
+  "summary": "Per-scene pack-resource handle table owned by Ui_SceneFlow (self+0x60): a PackHandle[26] slot array at +0x38 with a parallel 16-byte status record per slot at +0xa8, the mounted common 2D pack's object/handle pair at +0xa0/+0xa4, and three intrusive lists of objects to destroy or release.",
+  "size": 600,
+  "base": null,
+  "confidence": 0.65,
+  "evidence": "26-slot handle array at +0x38..+0x9f (Acquire writes 'table + index*4 + 0x38', ReleaseAll loops 0x1a handles from +0x38 and calls Pack_FreeHandleEntry); slot records at +0xa8 + index*0x10 (Acquire tests '+0xa8 + index*0x10', Add increments 'iVar6->f_a8' and writes 'iVar6->f_ac'); Ui_SceneFlow_TeardownAll passes the typed 'self->f_60' (Pack_HandleTable*) to Pack_HandleTable_ReleaseAll/ReleaseObjects. Caveat: Pack_HandleTable_Get (0x0010AF94, also listed under this class) actually builds the 0x2C64-byte named-object bucket cache used by Fs_NamedObject_GetOrCreate, so that one function probably belongs to a different class.",
+  "fields": [
+   {
+    "offset": 20,
+    "name": "refListEnd",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Pack_HandleTable_ReleaseObjects (0x003602E8) walks from the node at +0x18 following each node's first word and stops when that word equals the value stored here"
+   },
+   {
+    "offset": 24,
+    "name": "refListFirst",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Pack_HandleTable_ReleaseObjects (0x003602E8) loads this as the first node of the 0xC-object list and destroys each node's +0xC object through its vtable+4"
+   },
+   {
+    "offset": 36,
+    "name": "objectListEnd",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.5,
+    "evidence": "Pack_HandleTable_ReleaseObjects (0x003602E8) second loop compares each node's first word against this value to detect the end of the owned-object list"
+   },
+   {
+    "offset": 44,
+    "name": "objectListFirst",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Pack_HandleTable_ReleaseObjects (0x003602E8) starts the second list loop at this pointer; each element is itself a virtual object destroyed through vtable+4"
+   },
+   {
+    "offset": 60,
+    "name": "slot1PackHandle",
+    "type": "PackHandle",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "Pack_HandleTable_LoadCommon passes '&table->f_3c' to Pack_ObjectTable_FindByClass, which reads it as a generation-tagged PackHandle; it is element 1 of the PackHandle[26] array at +0x38 (0x38 + 1*4), the common 2D pack slot; ReleaseAll releases it when slot 1 goes idle"
+   },
+   {
+    "offset": 160,
+    "name": "commonPackObject",
+    "type": "PackEntry*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Pack_HandleTable_LoadCommon stores the resolved pack object here ('*(undefined4 **)(param_1 + 0xa0) = puVar2;', cleared to 0 on release); the object has the PackEntry layout (part pointer +0x58, data size +0x5c, format id +0x60 == 0x6a1 for the 2D pack)"
+   },
+   {
+    "offset": 164,
+    "name": "commonPackHandle",
+    "type": "PackHandle",
+    "size": 4,
+    "confidence": 0.6,
+    "evidence": "Pack_HandleTable_LoadCommon creates a handle from that object (0x00124F60) and move-assigns it here: Pack_HandlePair_MoveAssign(&table->f_a4, auStack_20); UpdateRelease releases it first with Pack_ReleaseHandleEntry"
+   },
+   {
+    "offset": 184,
+    "name": "slot1RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "slot record 1 (records are 16 bytes at +0xa8 + index*0x10, so index 1 is +0xb8): LoadCommon does 'table->f_b8 = table->f_b8 + 1'; UpdateRelease decrements it and releases the slot when it drops below 1"
+   },
+   {
+    "offset": 188,
+    "name": "slot1PackId",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "the pack id of slot 1 (Add stores the resolved id in the same 16-byte record field 'iVar6->f_ac' and scans slots for it); LoadCommon sets it to the 0xABABABAB 'not resolved' sentinel before the pack is mounted"
+   },
+   {
+    "offset": 192,
+    "name": "maybe_slot1UiHandle",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "LoadCommon/Add pass '&slotRecord->f_b0' plus the slot index to 0x0055DBB0, whose first argument comes from the UI core getter called as func_006F2330 (the call right after 0x006F229C Ui_GetCore); 0x0055DBB0 itself has no readable C, so the meaning of this per-slot word is unknown"
+   },
+   {
+    "offset": 196,
+    "name": "maybe_slot1PackTag",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.35,
+    "evidence": "copied from the pack object at +0x64 when that word is non-zero ('*(int *)(param_1 + 0xc4) = *(int *)(iVar1 + 100);', same store as Add's 'iVar6->f_b4'), cleared on release; +0x64 is not the format id (that is +0x60 == 0x6a1)"
+   },
+   {
+    "offset": 280,
+    "name": "slot7RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x118) == 0) { result = 7; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 7*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 296,
+    "name": "slot8RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x128) == 0) { result = 8; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 8*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 312,
+    "name": "slot9RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x138) == 0) { result = 9; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 9*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 328,
+    "name": "slot10RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x148) == 0) { result = 10; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 10*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 344,
+    "name": "slot11RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x158) == 0) { result = 11; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 11*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 360,
+    "name": "slot12RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x168) == 0) { result = 12; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 12*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 376,
+    "name": "slot13RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x178) == 0) { result = 13; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 13*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 392,
+    "name": "slot14RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x188) == 0) { result = 14; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 14*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 408,
+    "name": "slot15RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x198) == 0) { result = 15; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 15*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 424,
+    "name": "slot16RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1a8) == 0) { result = 16; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 16*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 440,
+    "name": "slot17RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1b8) == 0) { result = 17; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 17*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 456,
+    "name": "slot18RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1c8) == 0) { result = 18; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 18*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 472,
+    "name": "slot19RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1d8) == 0) { result = 19; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 19*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 488,
+    "name": "slot20RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1e8) == 0) { result = 20; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 20*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 504,
+    "name": "slot21RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x1f8) == 0) { result = 21; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 21*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 520,
+    "name": "slot22RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x208) == 0) { result = 22; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 22*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 536,
+    "name": "slot23RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x218) == 0) { result = 23; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 23*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 552,
+    "name": "slot24RefCount",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "Pack_HandleTable_Add free-slot fallback: 'if (*(int *)(param_1 + 0x228) == 0) { result = 24; }' - this is the refcount word (record field +0) of the 16-byte slot record at +0xa8 + 24*0x10; Add increments the same word ('iVar6->f_a8 = iVar6->f_a8 + 1') and skips slots whose refcount is < 1 or whose pack id differs"
+   },
+   {
+    "offset": 588,
+    "name": "releaseTreeEnd",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Pack_HandleTable_ReleaseAll (0x00360720) compares the pending-release walk against this marker and erases entries with std_RbTree_EraseNode"
+   },
+   {
+    "offset": 596,
+    "name": "releaseTreeFirst",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "Pack_HandleTable_ReleaseAll (0x00360720) starts the pending-release tree walk at this node pointer, freeing each entry"
+   }
+  ]
+ },
+ {
+  "class": "Pack_HandleEntry",
+  "type": "PackHandleEntry",
+  "summary": "Head of the multiple-inheritance object built by Pack_HandleEntry_Init: three base-subobject vtable pointers at +0/+4/+0xc/+0x14 with their zeroed state words, immediately followed by an inline array of twenty 0x28-byte sub-handles at +0x1c - the 24-byte size covers only the first subobjects.",
+  "size": 24,
+  "base": null,
+  "confidence": 0.5,
+  "evidence": "Pack_HandleEntry_Init (0x001242AC) calls the base ctor at entry+4, stores 0x007824A4 at +0 and 0x007824A4+0x18 (secondary vtable) at +4, 0x00782234 at +0xc and +0x14 (two subobjects of the same base), zeroes +8/+0x10/+0x18, then std_ConstructArray(entry+0x1c, 0x28, 0x14) builds twenty 0x28-byte elements; the same ctor is called by Pack_HandleTable_Get and Pack_FreeHandleEntry, which then overwrite +0/+4 with their own vtables (0x00782A6C), so the recovered 'size' is only the head of a much larger allocation.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.9,
+    "evidence": "'piVar1[-1] = 0x007824A4;' with piVar1 = entry+4 stores the primary vtable; every caller replaces it with its own (Pack_HandleTable_Get: '*piVar3 = 0x00782A6C')"
+   },
+   {
+    "offset": 4,
+    "name": "secondaryVtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.65,
+    "evidence": "the same ctor stores 0x007824A4+0x18 here - a secondary vtable 0x18 bytes (6 slots) into the primary vtable, i.e. the second base subobject"
+   },
+   {
+    "offset": 8,
+    "name": "maybe_baseStateA",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "'piVar1[1] = 0;' clears the first data word of the base subobject whose vtable is at +4; no other read or write was recovered"
+   },
+   {
+    "offset": 12,
+    "name": "subVtableB",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "'piVar1[2] = 0x00782234;' - vtable of another base subobject at +0xc"
+   },
+   {
+    "offset": 16,
+    "name": "maybe_baseStateB",
+    "type": "u32",
+    "size": 4,
+    "confidence": 0.3,
+    "evidence": "'piVar1[3] = 0;' clears the data word after the +0xc base vtable; no other access was recovered"
+   },
+   {
+    "offset": 20,
+    "name": "subVtableC",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.55,
+    "evidence": "'piVar1[4] = iVar2;' with iVar2 == 0x00782234 - a second subobject using the same base vtable as +0xc"
+   }
+  ]
+ },
+ {
+  "class": "Pack_Entry",
+  "type": "PackEntry",
+  "summary": "0x126c-byte Fs/pack resource entry object (the type accepted by Pack_AcquireResourceHandle) whose last member is a PackHandle at +0x1268; only its deleting destructor was recovered.",
+  "size": 4716,
+  "base": null,
+  "confidence": 0.75,
+  "evidence": "maybe_Pack_Entry_Dtor (0x005A5FD0): '*self = vtable; Pack_Handle_Dtor(self + 0x1268); ... operator delete', i.e. a 0x126c-byte object with a PackHandle as its final member; Pack_AcquireResourceHandle (0x006F0F5C) takes the same object as 'PackEntry*' and reads its part pointer (+0x58), part size (+0x5c) and format id (+0x60 == the part's +0x20) after checking its RTTI descriptor 0x007E7250; the caller is Field_Scene_UpdateObjectsFromTable.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.9,
+    "evidence": "'*self = vtable;' - the deleting destructor installs the class vtable at offset 0"
+   },
+   {
+    "offset": 4712,
+    "name": "packHandle",
+    "type": "PackHandle",
+    "size": 4,
+    "confidence": 0.8,
+    "evidence": "'iVar1 = Pack_Handle_Dtor(param_1 + 0x49a);' - 0x49a u32-words == byte +0x1268, a 4-byte generation-tagged pack handle released through the global handle table 0x007BA2D0; 4716-4 == 4712 makes it the last member"
+   }
+  ]
+ },
+ {
+  "class": "Pack_ResourceChain",
+  "type": "PackResourceChain",
+  "summary": "Non-deleting destructor slice of an Fs_Resource-derived object that owns four PackHandle members (+0x3c, +0x48, +0x54, +0x58) and switches back to the Fs_Resource base vtable 0x0077F6C4 while being destroyed; only its vtable and its last handle are attributed to this class.",
+  "size": 92,
+  "base": null,
+  "confidence": 0.5,
+  "evidence": "maybe_Fs_Resource_DerivedDtor (0x0061D288, R3_020) is 'Pack_ReleaseHandle(self + 0x16)' (0x16 u32-words == byte +0x58), then the same call on +0x54 and +0x48, a store of the base vtable 0x0077F6C4 at +0, and one more on +0x3c, returning the base; R3_020 recorded it as byte-identical to the destructor inlined into Gfx_SceneSpritePool_Dtor (0x00620A78); the batch's class name comes from the recovered type name, the code is a D1 of an Fs_Resource-derived class.",
+  "fields": [
+   {
+    "offset": 0,
+    "name": "vtable",
+    "type": "void*",
+    "size": 4,
+    "confidence": 0.9,
+    "evidence": "the destructor stores the incoming derived vtable at +0 and later restores the Fs_Resource base vtable 0x0077F6C4 at the same address"
+   },
+   {
+    "offset": 88,
+    "name": "packHandle",
+    "type": "PackHandle",
+    "size": 4,
+    "confidence": 0.7,
+    "evidence": "'iVar1 = Pack_ReleaseHandle(param_1 + 0x16);' - 0x16 u32-words == byte +0x58; the dtor releases four handle members (+0x58, +0x54, +0x48, +0x3c) and 0x58+4 == 92 == the class size, so this is the last one"
+   }
+  ]
+ }
+]
