@@ -1177,7 +1177,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             .id_salt("quests_detail_scroll")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.set_max_width(1560.0);
+                ui.set_max_width(ui.available_width().min(1560.0));
                 // Wide windows: the quest's facts (left) beside the quest giver's dialogue (right)
                 let mut cols = crate::ui::widgets::FormColumns::new(ui, 1180.0, 940.0);
 

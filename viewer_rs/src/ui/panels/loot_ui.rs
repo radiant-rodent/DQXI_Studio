@@ -780,7 +780,7 @@ fn item_picker_modal_button(
                                 .auto_shrink([false, false])
                                 .show_rows(ui, card_h + 4.0, row_count, |ui, row_range| {
                                     for r in row_range {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             for c in 0..cols {
                                                 let pos = r * cols + c;

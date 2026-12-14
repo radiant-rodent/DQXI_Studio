@@ -753,7 +753,7 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
             .id_salt("acc_detail_scroll")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                ui.set_max_width(1560.0);
+                ui.set_max_width(ui.available_width().min(1560.0));
                 let title = app.panels.titles.str_val(row, "display_name");
                 let desc = app.panels.titles.str_val(row, "description");
                 let acc_id = app.panels.titles.int_val(row, "id");

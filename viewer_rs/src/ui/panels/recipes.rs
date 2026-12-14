@@ -1004,7 +1004,7 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
             .id_salt("recipe_detail_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(1560.0);
+                ui.set_max_width(ui.available_width().min(1560.0));
                 // Wide windows: what is crafted from what (left) beside the forging minigame (right)
                 let mut cols = crate::ui::widgets::FormColumns::new(ui, 1180.0, 880.0);
 

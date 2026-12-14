@@ -973,7 +973,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             let list_w = ui.available_width();
             let cols = if list_w >= 400.0 { 2 } else { 1 };
             let card_h = 46.0;
-            let card_w = ((list_w - 14.0 - (cols as f32 - 1.0) * 6.0) / cols as f32).max(140.0);
+            let gap = 6.0;
+            let card_w = ((list_w - (cols as f32 - 1.0) * gap) / cols as f32).max(140.0);
             let row_count = panel.rows.len().div_ceil(cols);
 
             if panel.rows.is_empty() {
@@ -1041,8 +1042,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 scroll_row,
                 |ui, row_range| {
                     for r in row_range {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
                             for c in 0..cols {
                                 let pos = r * cols + c;
                                 let Some(&row) = rows_snapshot.get(pos) else { break };
@@ -1090,7 +1091,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     .corner_radius(5.0)
                                     .inner_margin(egui::Margin::symmetric(6, 4))
                                     .show(ui, |ui| {
-                                        ui.set_width((card_w - 14.0).max(120.0));
+                                        ui.set_width((card_w - 15.0).max(120.0));
                                         ui.set_height(card_h - 10.0);
                                         ui.horizontal_centered(|ui| {
                                             draw_icon(ui, tex.as_ref(), 32.0);
@@ -1150,8 +1151,13 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 // very wide windows get a third column on the right: the item as the player sees it
                 let full_w = ui.available_width();
                 let preview_w = if full_w >= 1760.0 { (full_w * 0.24).clamp(420.0, 560.0) } else { 0.0 };
-                // (keep clear of the scroll bar on the right edge)
-                ui.set_max_width(if preview_w > 0.0 { (1560.0 + PREVIEW_GAP + preview_w).min(full_w - 16.0) } else { 1560.0 });
+                // Cap the content width without growing past the viewport (set_max_width can widen the ui).
+                let content_w = if preview_w > 0.0 {
+                    (1560.0 + PREVIEW_GAP + preview_w).min(full_w - 16.0)
+                } else {
+                    full_w.min(1560.0)
+                };
+                ui.set_max_width(content_w.max(0.0));
                 let Some(doc) = panel.doc.as_ref() else { return };
                 let f_name = field_by(doc, "name");
                 let f_desc = field_by(doc, "description");
