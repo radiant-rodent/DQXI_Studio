@@ -46,7 +46,7 @@ def main() -> None:
                "its name and description, click it to keep the description open, or search names, "
                "addresses and descriptions. Names starting with <code>maybe_</code> are guesses. "
                f"Updated {data['generated']}. Part of "
-               "<a href=\"https://github.com/radiant-rodent/DQXI_Disassemblr\">DQXI Disassemblr</a>.</p>",
+               "<a href=\"https://github.com/radiant-rodent/DQXI_Studio\">DQXI Studio</a>.</p>",
                s, count=1, flags=re.S)
     s = s.replace("Search name, address (0x0012xxxx) or subsystem", "Search name, address (0x0012xxxx), subsystem or description")
     s = re.sub(r"<noscript>.*?</noscript>", "<noscript><p class=\"hint\">The map needs JavaScript.</p></noscript>", s, count=1, flags=re.S)

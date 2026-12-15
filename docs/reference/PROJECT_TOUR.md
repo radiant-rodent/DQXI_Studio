@@ -142,7 +142,7 @@ check `symbols.json` for its entry before trusting it.
 | Save & persistence | `0x00105500`–`0x00723438` | 428 | 210 |
 | General procedures (runtime/`std_`/shared) | `0x00100000`–`0x00723EF0` | 3,274 | 1,791 |
 
-Every function with its name and description is on the [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/). The Ghidra tree
+Every function with its name and description is on the [function map](https://radiant-rodent.github.io/DQXI_Studio/). The Ghidra tree
 also has a folder view in `decomp/ghidra/by_subsystem/` (coarser: most files sit in
 `General_Procedures` — prefer the readable tree plus this section).
 
@@ -363,4 +363,4 @@ Hypotheses to check before relying on them:
 - Emulator runs prove an edit executes; only your own console proves hardware acceptance
   ([EXPORT.md §9/§10](EXPORT_DETAILS.md)).
 
-The [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/) shows every native function with its name and description.
+The [function map](https://radiant-rodent.github.io/DQXI_Studio/) shows every native function with its name and description.
