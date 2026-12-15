@@ -55,6 +55,6 @@ python -m tools.bcstm_encode --template game_data/romfs/sound/str/BGM_B01.dspadp
 ```
 
 The replacement WAV must have the same channel count as the template, and a longer track enlarges
-the BCSTM (fine for LayeredFS; see [EXPORT.md](EXPORT.md)). The tool refuses templates whose DATA
+the BCSTM (fine for LayeredFS; see [EXPORT.md](EXPORT_DETAILS.md)). The tool refuses templates whose DATA
 section is not last (all DQXI streams checked so far are). A round-trip test encodes a 1-second
 stereo tone and verifies the decoded PCM.

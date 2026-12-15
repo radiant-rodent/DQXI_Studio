@@ -16,12 +16,12 @@ no hand-edited files.
 
 | Piece | State | Evidence |
 |---|---|---|
-| Edit NPC / book dialogue lines | works | `docs/EDITING.md` (text banks), emulator-proven for a book message |
+| Edit NPC / book dialogue lines | works | `docs/reference/EDITING.md` (text banks), emulator-proven for a book message |
 | New items | works, capped | 189 placeholder rows; engine hard-codes 2,875 items (`code.bin`, save data) |
-| Edit tables (monsters, encounters, shops) | works, no growth | `docs/EDITING.md` |
+| Edit tables (monsters, encounters, shops) | works, no growth | `docs/reference/EDITING.md` |
 | Edit scripts (Squirrel) | works, limited compiler | emulator-proven: new function at scene load, shop menu |
-| Reshape an existing model | works, same vertex/index counts only | `docs/ASSETS.md` (`model_patch`) |
-| Level records: move / duplicate / delete | works, 3,789/3,789 verified, **not game-tested** | `tools/level_records.py`, `docs/EDITING.md` |
+| Reshape an existing model | works, same vertex/index counts only | `docs/reference/ASSETS.md` (`model_patch`) |
+| Level records: move / duplicate / delete | works, 3,789/3,789 verified, **not game-tested** | `tools/level_records.py`, `docs/reference/EDITING.md` |
 | Warps | **traced, not reproduced** | see below |
 | New geometry | missing | there is no BCH writer, only a patcher |
 | Collision / walkable area | **unknown** | no decoder |
@@ -69,7 +69,7 @@ CL8 item authoring ────────────────────�
 | **CL7** dialogue authoring | new talk entries / banks, branching text, speaker names, in the editor | emulator: new conversation plays |
 | **CL8** item authoring | new items with name, description, icon, shop and chest placement | emulator: item in a chest and in the bag |
 | **CL9** events | event / script builder (talk, give item, set flag, warp, shop, battle) generating Squirrel | emulator: scripted event runs |
-| **CL10** editor | everything above as palettes, inspectors, a map graph, "Play this level" | `docs/EDITOR_TODO.md` empties |
+| **CL10** editor | everything above as palettes, inspectors, a map graph, "Play this level" | `docs/agents/EDITOR_TODO.md` empties |
 | **CL11** end to end | the acceptance scenario, as an emulator case and a walkthrough doc | `tests/emu/run_cases.py custom_room` |
 
 ## Rules for every package

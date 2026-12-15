@@ -6,7 +6,7 @@ Loads the save, walks out of the church into the town, dumps linear RAM (0x30000
 command-list write to the light registers (0x140 + 16 n: specular0, specular1, diffuse, ambient, direction;
 0x1C0 global ambient). The register colours are 8-bit values already multiplied by the material colours;
 directions are view-space vectors towards the light. Prints each distinct light block with its count and
-writes out/emu/probe/<name>/lights.json. Used to check the light the monster preview uses (docs/ASSETS.md).
+writes out/emu/probe/<name>/lights.json. Used to check the light the monster preview uses (docs/reference/ASSETS.md).
 """
 from __future__ import annotations
 

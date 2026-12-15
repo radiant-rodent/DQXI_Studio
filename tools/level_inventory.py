@@ -2,7 +2,7 @@
 """Profile every array kind of every level3d.bxon: which container field (offset), element size, how many
 levels and records use it, and a per-word guess (float / int / flags) with value ranges.
 
-Used to decode what the records mean (docs/LEVEL_FORMAT.md). Writes build/level_kind_profiles.md.
+Used to decode what the records mean (docs/reference/LEVEL_FORMAT.md). Writes build/level_kind_profiles.md.
 
     python tools/level_inventory.py
 """

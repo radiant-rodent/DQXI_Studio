@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Level events without writing script: triggers, cutscene steps and "visible when" rules, compiled to Squirrel.
 
-docs/EDITOR_LEVEL_EVENTS_PLAN.md (event builder, EV5-EV7).
+docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md (event builder, EV5-EV7).
 
 A level's events live in ``editor_projects/events/<level>.json``::
 

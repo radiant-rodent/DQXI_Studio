@@ -5,7 +5,7 @@
 //! superblock, NCSD partition table, Luma folder, `code.ips`), interactive Play is
 //! `dqxi_formats::azahar::launch_project_azahar`, and the title-screen smoke test is
 //! `dqxi_formats::emu::boot`: it installs the LayeredFS overlay, presses START at the end of the opening
-//! movie and reports title / crash / hang with a screenshot, as `docs/TESTING_EMULATOR.md` documents.
+//! movie and reports title / crash / hang with a screenshot, as `docs/agents/TESTING_EMULATOR.md` documents.
 //! This panel is the driver, the pre-flight check and the human-readable log.
 
 use std::io::Read;

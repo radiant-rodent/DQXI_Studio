@@ -1,5 +1,5 @@
 //! `dqxi convert`: the Rust version of `tools/convert_assets.py`. Families are added one by one
-//! as each is parity-proven (docs/RUST_PORT_PLAN.md, RP1a-f).
+//! as each is parity-proven (docs/agents/RUST_PORT_PLAN.md, RP1a-f).
 
 use std::fs;
 use std::io;

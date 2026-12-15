@@ -4,7 +4,7 @@
 The text tools can change a string but not the structure. This tool rewrites the whole talk tree of ONE character
 at the end of the file and re-points the character's row at it. Nothing else in the file moves or changes, so every
 other character, and every pointer outside the rewritten tree, stays byte-identical (the old tree stays where it
-was, unreferenced). Layout written (same as the game's files, docs/DIALOGUE_FORMAT.md): every block is preceded by
+was, unreferenced). Layout written (same as the game's files, docs/reference/DIALOGUE_FORMAT.md): every block is preceded by
 the `&&&&` marker and starts on a 4-byte boundary (padding 0x40 like the originals), pointers are relative to their
 own field.
 

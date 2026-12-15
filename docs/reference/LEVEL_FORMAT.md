@@ -233,17 +233,17 @@ The scripts treat chests and search spots as *gimmicks* (`GimmickItemGetDetail`:
 
 Heliodor `b002_001a` has 12 such records, `b002_105a` (the church) 2. Test attempt: set the item of both church gimmicks to 0 (Medicinal herb), walk right/down from the Player save start and press A (`tools/emu/` probe pattern); no item message appeared, because the hero did not stand at the spot facing it (positions need a careful walk path); inconclusive, so the item field is **not proven**. Second item slots, the count and gold fields are still unidentified.
 
-## Collision (see docs/COLLISION.md)
+## Collision (see docs/reference/COLLISION.md)
 
 `CL2_collision` remains open. Candidates by element size in the container: `+0x178` (204 B), `+0x100` (60 B), `+0x1C8` (40 B), `+0x3B8` (32 B), `+0x3C8` (48 B, position + second position + a type/hash word `0x40400300`), `+0x2A0`/`+0x270` (72 B). None identified.
 
 Gimmick test, more attempts (church `b002_105a`, item set to 0, Player save): (1) gimmick moved onto the hero's start position: A talked to the priest, no item; (2) gimmick placed 3 units south of the start and the hero walked down the nave (about 3.5 units per second of circle-pad time): A did nothing. Both inconclusive. Likely reason: searching a gimmick needs an interaction target (an actor / visible object linked by the gimmick id) in front of the player, which the church's two gimmicks may not have. Next: test a gimmick that has a visible object, i.e. one in the Heliodor street (`b002_001a`, 12 records) next to a known spot, or find the actor that points at the gimmick id.
 
-Update: collision lives in `3d/bg/<level>/<level>_chit.rcb` / `_yhit.rcb` / `_vhit.rcb` (magic `rcbl`), not in level3d.bxon; the candidate level3d arrays above are probably not collision. See docs/COLLISION.md.
+Update: collision lives in `3d/bg/<level>/<level>_chit.rcb` / `_yhit.rcb` / `_vhit.rcb` (magic `rcbl`), not in level3d.bxon; the candidate level3d arrays above are probably not collision. See docs/reference/COLLISION.md.
 
 > Correction: the church of the Player save is `b002_101a` (area id 109), not `b002_105a` (a house). The gimmick test attempts above edited the house and are void; redo them on `b002_101a`.
 
-Collision update: editing `3d/bg/<level>/<level>_chit.rcb` (count at +0x30 = 0) removes the walls in the emulator (proven on `b002_101a`); see docs/COLLISION.md.
+Collision update: editing `3d/bg/<level>/<level>_chit.rcb` (count at +0x30 = 0) removes the walls in the emulator (proven on `b002_101a`); see docs/reference/COLLISION.md.
 
 Chest test, setup findings: the church level `b002_101a` has **no gimmick array** (no chests there). Editing the save (area id 0x6FC4 = 108, position 0x658C, facing 0x6598, CRC32 rewritten) does **not** move the hero: "Continue" always loads at the church (the priest's welcome-back dialogue appears), so the street gimmicks (12 in `b002_001a`) can only be reached by walking out of the church (exit word `0x6006C` = map 108, locator 6). Open: where locator 6 puts the hero in `b002_001a` (the 0x3b8 / 0xc8 arrays hold positions but the locator index is not decoded), then a path to the nearest gimmick; or move a gimmick onto the arrival spot.
 
@@ -261,7 +261,7 @@ Chest test, house, huge interaction boxes: with both gimmicks of the house `b002
 
 ## PROVEN: deleting actor records
 
-Emulator (Heliodor church `b002_101a`): `level_records.apply_ops` with delete ops on the two priest records (`0xFAC`, in an array of two, and `0x152C`, the only element of its array): the game loads normally and the church has no priest (empty lectern, no welcome-back dialogue, `out/emu/probe/del_45244`). A record that is the only element of its array cannot be removed from the array, so `apply_ops` sets its **layer-mask byte (+0x5F, the high byte of the class word) to 0**, which the level ingest loop treats as "not in this layer" (docs/GIMMICK_DECOMP.md, `Event_Sequence_DispatchCommands`); zeroing that byte alone was also proven (`mask_45164`).
+Emulator (Heliodor church `b002_101a`): `level_records.apply_ops` with delete ops on the two priest records (`0xFAC`, in an array of two, and `0x152C`, the only element of its array): the game loads normally and the church has no priest (empty lectern, no welcome-back dialogue, `out/emu/probe/del_45244`). A record that is the only element of its array cannot be removed from the array, so `apply_ops` sets its **layer-mask byte (+0x5F, the high byte of the class word) to 0**, which the level ingest loop treats as "not in this layer" (docs/reference/GIMMICK_DECOMP.md, `Event_Sequence_DispatchCommands`); zeroing that byte alone was also proven (`mask_45164`).
 
 ## PROVEN: a new map id (re-pointed level_map row) and correction of the row count
 

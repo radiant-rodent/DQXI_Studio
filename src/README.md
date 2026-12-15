@@ -33,4 +33,4 @@ The files are written in portable C with `include/` headers and can be syntax-ch
 gcc -fsyntax-only -Iinclude src\memory\heaps.c
 ```
 
-Full ARMv6K rebuilding is tracked in `docs/CODE.md`.
+Full ARMv6K rebuilding is tracked in `docs/reference/CODE.md`.

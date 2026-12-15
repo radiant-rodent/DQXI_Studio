@@ -1,111 +1,77 @@
-# Getting started (environment and data tree)
+# Getting started
 
-Read [`../README.md`](../README.md) for what the project is, then
-[`FIRST_MOD.md`](FIRST_MOD.md) for the 10-minute edit. This page is only about *preparing the
-machine and the generated data*.
+This page takes you from a fresh clone to an open editor. It takes about 15 minutes, most of it
+waiting.
 
-## Prerequisites
+## What you need
 
-- Windows 10/11 with PowerShell (the commands below are PowerShell-compatible).
-- Rust toolchain (`cargo` from [rustup.rs](https://rustup.rs)) — builds DQXI Studio and the `dqxi` CLI.
-  All first-run setup, asset conversion, editing write-backs, mod export, and Azahar launching run
-  natively in Rust (no Python install needed for normal modding).
-- Your own legally obtained decrypted `DQXI.3ds` dump (configured via the Setup Wizard or
-  `local_paths.json` / `DQXI_ROM`).
-- Optional for developers: Python 3.10+ (`pillow`, `numpy`, `capstone`) for the reverse-engineering
-  pipeline, scripted emulator probes (`tools/emu/*_probe.py`), and parity checks; Ghidra 12.1.4 +
-  JDK 21 only to regenerate the raw decompiler export.
-- Optional for a real console: a 3DS/2DS with Luma3DS and an SD card.
+- Windows 10 or 11.
+- [Rust](https://rustup.rs). The installer asks for the Visual Studio C++ build tools if they are
+  missing; say yes.
+- A decrypted dump of your own *Dragon Quest XI* cartridge (Japanese 3DS release, `CTR-P-BTZJ`).
+  GodMode9 can make one: *Dump cart* to a `.3ds` file. The project ships no game files.
+- About 25 GB of free disk space for the unpacked and converted game data.
+- Optional: [Azahar](https://github.com/azahar-emu/azahar/releases) to play your mod on the PC,
+  and a 3DS or 2DS with Luma3DS to play it on hardware.
 
-Run everything from the repository root. Use the module form shown here:
+Python, Ghidra and an ARM toolchain are not needed for modding. They are only used to redo the
+decompilation (see `RESTORE.md` in the repository root).
 
-```powershell
-python -m tools.verify_project
-```
+## 1. Start the editor
 
-`OVERALL: PASS` means the generated tree is consistent (build, assets, readable code, maps,
-editor binary). The first run prints one line per check. If it fails, fix that check before
-editing anything — see `audit/PROJECT_VERIFICATION.json`.
+Double-click `run_editor.bat`.
 
-The guides use `python -m tools.<tool>` from the repository root; the equivalent
-`python tools/<tool>.py` form also works.
+The first time, it compiles DQXI Studio. That needs an internet connection to fetch the Rust
+packages and takes a few minutes. Later starts open the editor directly.
 
-## 1. Regenerate the extracted tree (only if `game_data/` is missing)
+## 2. Follow the setup wizard
 
-The extraction is about 10 GB and takes several minutes:
+On a fresh clone the editor opens the setup wizard:
 
-```powershell
-python -m tools.extract_game_data --all
-python -m tools.extract_arcs
-```
+1. **Welcome.** Shows the free disk space.
+2. **Toolkit (optional).** A companion translation toolkit. Skip it unless you work on the English
+   patch.
+3. **Your game dump.** Pick your `.3ds` file and press *Check and use this file*. The wizard
+   checks that it is the right game and revision.
+4. **Build the game data.** Press *Start the build*. This unpacks the cartridge and converts
+   models, textures, maps, tables, text and scripts into `game_data/` and `game_assets/`. It takes
+   5 to 15 minutes and needs no input. You can close the window at any time; the next start
+   continues where it stopped.
+5. **Emulator (optional).** Point it at your Azahar folder (the one with `azahar.exe`) so
+   *Export & Play* can start your mod. *Download Azahar* opens the release page.
+6. **Ready.** Opens the editor.
 
-Result:
+You can reopen the wizard later from *Help > Setup wizard*.
 
-- `game_data/romfs/` — exact original files, including `.pack`/`.paca` containers;
-- `game_data/packs/` — every archive member exploded;
-- `game_data/arcs/` — every SARC member (`bflyt`, `bflan`, `bflim`, …).
+## 3. Next
 
-If a command stops, fix the first reported file; do not silently skip it. The manifests in
-`audit/` and `game_data/manifest.json` are the source of truth for coverage.
+- [Your first mod](FIRST_MOD.md): change an item and a line of dialogue, then play it.
+- [DQXI Studio](EDITOR.md): what each part of the editor does.
 
-## 2. Convert to standard formats (only if `game_assets/` is missing)
+## Troubleshooting
 
-```powershell
-python -m tools.convert_assets --all
-python -m tools.map_tool export --all
-```
+| Problem | Fix |
+|---|---|
+| `run_editor.bat` says Rust was not found | Install Rust from [rustup.rs](https://rustup.rs), then open a new terminal or double-click the file again. |
+| The build fails with `link.exe not found` | The Visual Studio C++ build tools are missing. Run the Rust installer again or install *Desktop development with C++* from the Visual Studio Installer. |
+| The wizard rejects the dump | It must be the decrypted Japanese cartridge `CTR-P-BTZJ`. Encrypted dumps, CIA files and other regions do not work. |
+| A build step fails | Open *Details (tool output)* on the build page. *Rebuild everything* starts over; a single step can be rerun from the command line with `dqxi setup run --only <step>`. |
+| The editor opens but lists no maps | The data build did not finish. Reopen the wizard and run the remaining steps. |
 
-This writes `game_assets/`. One family at a time is also supported and is what you want when
-iterating:
+## Command line
 
-```powershell
-python -m tools.convert_assets --textures
-python -m tools.convert_assets --models --workers 12   # ~2.5 min for all 10,542 BCH
-python -m tools.convert_assets --tables
-```
-
-The text banks (`game_assets/text/`) are produced separately:
+Everything the wizard does is also available from `dqxi.exe` (in `viewer_rs\target\release\`):
 
 ```powershell
-python -m tools.text_tool export
+viewer_rs\target\release\dqxi.exe setup check
 ```
-
-`tools.table_edit` and `tools.text_tool` also work directly on the extracted BXON files if you do
-not want the JSON dump first; the editors use the dump.
-
-## 3. Open DQXI Studio
 
 ```powershell
-run_editor.bat        # level editor
-run_viewer_rs.bat     # project browser
+viewer_rs\target\release\dqxi.exe setup set-rom D:\dumps\DQXI.3ds
 ```
-
-Both build `viewer_rs/target/release/viewer_rs.exe` on first use (a few minutes). Set
-`DQXI_START_SECTION=<section>` to choose the start panel; the 13 sections are listed in
-[EDITOR.md](EDITOR.md).
-
-The Studio's data-edit buttons shell out to the same Python tools, so the CLI commands in
-[EDITING.md](EDITING.md) are also available without the GUI.
-
-## 4. Verify before you edit
 
 ```powershell
-python -m tools.build            # asm/ -> build/code.bin, must say 0 differences
-python -m tools.verify_project   # data + coverage + editor + patched-ROM report
-python tests/run_all.py          # tier 1-4 end-to-end suite
-cd viewer_rs; cargo test; cd ..
+viewer_rs\target\release\dqxi.exe setup run
 ```
 
-`tools.build` is the safety net for the whole native-code side: if it is green, the assembly
-tree still describes the retail executable. Never weaken that check to make an edit pass.
-
-## 5. If something looks wrong
-
-- `audit/GAP_REPORT.md` and `audit/SOURCE_QUALITY.md` for known coverage gaps,
-- `game_assets/*_summary.json` / `*_manifest.jsonl` for conversion errors,
-- `progress/progress.html` for the current state of every subsystem,
-- [`TESTING_EMULATOR.md`](TESTING_EMULATOR.md) for emulator start-up problems (the fixed RPC
-  port is the usual cause: only one Azahar at a time).
-
-Never modify `..\3DS_Translate`; it is a read-only reference (the translation
-workspace is also the source of the emulator harness).
+`dqxi --help` lists the other commands.

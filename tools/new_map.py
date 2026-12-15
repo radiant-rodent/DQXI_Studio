@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clone a level under another level_map name so it can be edited on its own (docs/LEVEL_FORMAT.md, new map ids).
+"""Clone a level under another level_map name so it can be edited on its own (docs/reference/LEVEL_FORMAT.md, new map ids).
 
 A PACK member is found by a 64-bit FNV-1 hash of its name (``h = (h * 0x100000001B3) ^ byte`` from ``0xCBF29CE484222325``; found by
 matching the three members of ``3d/bg/b002_105a.pack``); the hash table follows the offset table at 0x18 + 4 * count. The bg pack's members are

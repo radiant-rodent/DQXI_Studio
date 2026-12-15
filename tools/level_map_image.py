@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bottom-screen map picture of a level: read it, replace it with a PNG, generate one from collision, reset it.
 
-docs/EDITOR_LEVEL_EVENTS_PLAN.md EV2 / EV3.
+docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md EV2 / EV3.
 
 Where the map lives (3D mode): ``ui/map/<level>_3d.pack`` holds ``<level>.arc`` (SARC) with ``blyt/<level>.bflyt`` and
 ``timg/*.bflim``. Two retail shapes:

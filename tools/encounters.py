@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export gamecmn/encount_table as the Level Editor's encounter list: game_assets/maps/encounters.json.
 
-Row layout (96 bytes), read from the game code (docs/ENCOUNTERS.md):
+Row layout (96 bytes), read from the game code (docs/reference/ENCOUNTERS.md):
 
 * +0x00 .. +0x3B: six roaming slots of 10 bytes. 0x62D814 picks one by weight as Group 1 of the battle:
   u16 monster (row of gamecmn/enemy_base, 0xFFFF empty), u8 +2 / u8 +3 Group 1 count min..max (the code requires

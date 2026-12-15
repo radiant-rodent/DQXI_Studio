@@ -39,7 +39,7 @@ from the raw Ghidra export plus the merged naming proposals. Every file starts w
 - **`maybe_` prefix = confidence below 0.50.** Read the evidence, not the name, until the body
   agrees.
 - 18,787 entry points, 18,748 decompiled, **8,492 named (45.2%)**, 8,074 documented. Live numbers
-  are on the [progress page](../progress/progress.html).
+  are on the [progress page](../../progress/progress.html).
 - `symbols.json` is the address → name/signature/summary/confidence catalogue (18,804 entries);
   `symbols_recovered.json` is the function subset with mode and size.
 - `decomp/ghidra/functions_index.json` and `functions_merged.jsonl` are what DQXI Studio's Code
@@ -115,7 +115,7 @@ yet; functions move from reading to buildable one at a time (below).
 ## Patched game versions
 
 On the English version (`python -m tools.game_version use en`, see
-[GAME_VERSIONS.md](GAME_VERSIONS.md)) `asm/` holds the patched instructions, and `tools.build`
+[GAME_VERSIONS.md](../GAME_VERSIONS.md)) `asm/` holds the patched instructions, and `tools.build`
 must reproduce `versions/en/code/code.decompressed.bin`. The decompiled C stays retail.
 `versions/en/code_changes.json` lists every function and code cave the patch touches.
 `python -m tools.code_edit` edits any of them into `mod/code/code.bin`.

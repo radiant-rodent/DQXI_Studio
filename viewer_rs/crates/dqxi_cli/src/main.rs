@@ -1,4 +1,4 @@
-//! `dqxi` — the Rust replacement for the project's Python tools (docs/RUST_PORT_PLAN.md).
+//! `dqxi` — the Rust replacement for the project's Python tools (docs/agents/RUST_PORT_PLAN.md).
 //! Subcommands take the same arguments as the Python tool they replace.
 
 use std::path::PathBuf;
@@ -228,7 +228,7 @@ fn run() -> Result<(), String> {
                     let data = std::fs::read(&patched).map_err(|_| format!("missing patched table {}", patched.display()))?;
                     let line = dqxi_formats::modfs::save_mod(&root, &table, &data, mod_dir.as_deref())?;
                     println!("{line}");
-                    println!("export it with: dqxi tool export_mod --target luma   (see docs/REBUILD.md)");
+                    println!("export it with: dqxi tool export_mod --target luma   (see docs/reference/REBUILD.md)");
                 }
                 "values" => {
                     // every named field of every row, then the SHA-256 after rewriting each scalar with its own value

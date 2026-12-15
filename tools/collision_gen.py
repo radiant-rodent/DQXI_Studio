@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a level's collision from a model (docs/EDITOR_GAPS_PLAN.md 2.3, docs/COLLISION.md).
+"""Generate a level's collision from a model (docs/agents/EDITOR_GAPS_PLAN.md 2.3, docs/reference/COLLISION.md).
 
 The layout that works in the emulator (a custom dungeon level):
 

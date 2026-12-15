@@ -1,4 +1,4 @@
-//! Collision shapes of a level (docs/COLLISION.md, tools/rcb_tool.py):
+//! Collision shapes of a level (docs/reference/COLLISION.md, tools/rcb_tool.py):
 //! * `3d/bg/<level>/<level>_chit.rcb`: the hero's collision, walls and walkable floor;
 //! * `3d/bg/<level>/<level>_yhit.rcb`: a simplified wall set that roaming monster symbols collide with (emulator, custom
 //!   dungeon level: a yhit without walls let symbols walk into the rock). It is NOT a floor file.

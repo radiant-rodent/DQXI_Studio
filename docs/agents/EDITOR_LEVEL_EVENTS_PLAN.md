@@ -3,7 +3,7 @@
 Seven editor features, each a flow in DQXI Studio (`viewer_rs`) with a built-in tool behind it, like `dqxi tool level_settings`
 and `tools/event_actions.py`.
 
-Ground rules are the ones in `docs/EDITOR_HANDOFF_2026-11-23.md`: one fast measured emulator proof per flow, never touch the
+Ground rules are the ones in `docs/agents/EDITOR_HANDOFF_2026-11-23.md`: one fast measured emulator proof per flow, never touch the
 user's `mod/` or AzaharPlus folder in tests (`build/test_mod`), readable names first and ids in tooltips only.
 
 ## Overview
@@ -53,7 +53,7 @@ the first floor is handled.
 
 ## EV3. Map from level data
 
-Collision is the source: `_chit.rcb` floor triangles are exactly where the hero can walk (`docs/COLLISION.md`).
+Collision is the source: `_chit.rcb` floor triangles are exactly where the hero can walk (`docs/reference/COLLISION.md`).
 `tools/level_map_image.py generate <level>`: load the hero collision (generated if present, else retail), keep floor
 triangles, take the scale from the retail map, rasterise floors top-down split into height bands (one tone per band), wall
 footprints as ink lines, exits as green bars, parchment from `dungeon_background-0.bflim`, then write through the EV2 path.

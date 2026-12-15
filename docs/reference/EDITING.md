@@ -479,7 +479,7 @@ listing by its `[   0] OPCODE` lines. `--no-reuse` compiles every function from 
 | Assembly listing rebuilds identical bytes | **769 / 769** |
 | Readable source parses and compiles to a valid CNUT | **769 / 769** |
 | Unchanged source rebuilds identical bytes | **769 / 769** |
-| Compiled source decompiles back to the same program (AST) | **769 / 769** ([audit/SCRIPT_BUILD.md](../audit/SCRIPT_BUILD.md)) |
+| Compiled source decompiles back to the same program (AST) | **769 / 769** ([audit/SCRIPT_BUILD.md](../../audit/SCRIPT_BUILD.md)) |
 | From-scratch source compile is byte-identical to retail | 0 / 769 (register allocation and debug line table differ) |
 
 So: an untouched script is bit-identical; an edited one is a valid script that means the same

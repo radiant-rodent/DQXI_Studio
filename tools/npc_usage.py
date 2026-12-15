@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Which levels place each character row of each region (docs/EDITOR_GAPS_PLAN.md 3.1).
+"""Which levels place each character row of each region (docs/agents/EDITOR_GAPS_PLAN.md 3.1).
 
 A character (actor record) names a row of its level's region table ``param/region/r<N>/npc_list`` by entity id; the level's
 region is byte +4 of its ``syscmn/level_map`` row. A row that no level places is free to become a new character (new model

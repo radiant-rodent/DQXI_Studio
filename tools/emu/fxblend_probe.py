@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GPU capture of 2D light effects, to read each .bspa layer's blend mode (docs/MAP2D_EFFECTS.md).
+"""GPU capture of 2D light effects, to read each .bspa layer's blend mode (docs/reference/MAP2D_EFFECTS.md).
 
 Boots the 2D test save (Cobblestone church b011_105a) with copies of the church's ray record (+0x178) turned into
 other effect kinds (sprite id = 396 + sheet number - 800, sheet letter a, time 3 = always) side by side in the

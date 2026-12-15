@@ -83,7 +83,7 @@ fn load(root: &Path) -> HashMap<String, LevelKind> {
             matches!(t, 0 | 5 | 6 | 8 | 11)
         }
     };
-    // 1,454 real rows; what follows is the string pool (docs/LEVEL_FORMAT.md)
+    // 1,454 real rows; what follows is the string pool (docs/reference/LEVEL_FORMAT.md)
     for i in 0..1454usize {
         let b = BASE + i * 28;
         let Some(rel) = u32_at(&lm, b) else { break };

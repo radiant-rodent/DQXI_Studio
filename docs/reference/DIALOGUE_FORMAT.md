@@ -31,7 +31,7 @@ form used by `SetupQuestMessage` (serifu_flag 3..14 by quest stage).
 Variants inside a talk are played one after another on repeat conversations (`GetEventExecCount`).
 
 **Not proven in the emulator**: the exact tie-breaking of the selection and the meaning of the first-time byte
-(read from the decompilation only). The text edit itself uses the proven text-bank path (docs/EDITING.md).
+(read from the decompilation only). The text edit itself uses the proven text-bank path (docs/reference/EDITING.md).
 
 ## Events
 

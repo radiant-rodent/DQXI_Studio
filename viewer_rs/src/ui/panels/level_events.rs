@@ -1,4 +1,4 @@
-//! Level events without code (docs/EDITOR_LEVEL_EVENTS_PLAN.md EV4-EV7): cutscene steps, triggers, "visible while" rules,
+//! Level events without code (docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md EV4-EV7): cutscene steps, triggers, "visible while" rules,
 //! exits that only work after a flag, and the level's battle stage / music.
 //!
 //! The events of a level are kept in `editor_projects/events/<level>.json` (saved as you edit) and compiled into the area

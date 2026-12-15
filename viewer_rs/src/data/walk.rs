@@ -3,7 +3,7 @@
 //! A grid of 0.25-unit cells is laid over the up-facing floor triangles. From the arrival points the reachable floor is
 //! flood-filled: a step to a neighbouring cell needs floor there within a small height change, and is stopped by a wall
 //! triangle that faces the walker (walls are one-sided: a triangle blocks only movement against its normal, emulator-proven,
-//! docs/COLLISION.md). A reachable cell whose neighbour has no floor and no wall in between is a leak into the void.
+//! docs/reference/COLLISION.md). A reachable cell whose neighbour has no floor and no wall in between is a leak into the void.
 
 use std::collections::{HashMap, VecDeque};
 

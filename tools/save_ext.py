@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Save extension: room in the save for thousands of new items and chests (docs/NEW_IDS.md, "Save extension").
+"""Save extension: room in the save for thousands of new items and chests (docs/reference/NEW_IDS.md, "Save extension").
 
 The save keeps two bit arrays per item row: "obtained" (party +0x4B30) and "forged" (party +0x5830), 2,880 bits each,
 so only 5 rows fit after the game's 2,875. This patch moves both arrays into a part of the save no code uses

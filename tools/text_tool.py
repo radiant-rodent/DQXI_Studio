@@ -945,7 +945,7 @@ CONDITION_DIR = ROOT / "build" / "npc_conditions"
 def patch_conditions(data: bytes, edits: list[dict]) -> bytes:
     """CharacterIEData: set the condition word (+8 of a 16-byte talk record) of the listed conversations.
 
-    `edits` rows: {"char": id, "talk": index, "group", "min", "time", "first"} (docs/DIALOGUE_FORMAT.md).
+    `edits` rows: {"char": id, "talk": index, "group", "min", "time", "first"} (docs/reference/DIALOGUE_FORMAT.md).
     Records are found by walking the (possibly regrown) file, so this runs after `rebuild_bank`.
     """
     out = bytearray(data)

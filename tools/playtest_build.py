@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test builds with playtest shortcuts (docs/EDITOR_GAPS_PLAN.md 6.3).
+"""Test builds with playtest shortcuts (docs/agents/EDITOR_GAPS_PLAN.md 6.3).
 
 Copies ``mod/`` into a separate test folder (default ``build/test_mod``) and applies test-only switches there, so a
 switch can never end up in the real mod:
@@ -77,7 +77,7 @@ def arrive(mod: Path, level: str, at: list[float], entry: str) -> str:
     for o in trig:
         for v, off in zip(at, o["field_offsets"]["position"]):
             struct.pack_into("<f", raw, int(off, 16), v)
-    # the locator exits name is the low byte of the record's id word (docs/LEVEL_FORMAT.md, "+0x1B8 triggers are arrival
+    # the locator exits name is the low byte of the record's id word (docs/reference/LEVEL_FORMAT.md, "+0x1B8 triggers are arrival
     # points"). Retail exits use numbers >= 4 for a level's own points; 2 is what an earlier dungeon test used.
     locs = [next(p["value"] for p in o["props"] if p["name"] == "trigger id") & 0xFF for o in trig]
     locator = next((v for v in locs if v >= 4), 2 if 2 in locs else locs[0])

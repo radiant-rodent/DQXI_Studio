@@ -13,7 +13,7 @@ Writes game_assets/maps/script_links.json from the decompiled area scripts
   record (3D record offset / 2D record offset) and the exits of other levels that arrive at
   each of its locators.
 
-How the engine calls scripts (read from the decompiled scripts, docs/LEVEL_FORMAT.md):
+How the engine calls scripts (read from the decompiled scripts, docs/reference/LEVEL_FORMAT.md):
 * pressing A on an interactable runs <area>.TrgRCommand(type); an area that has no branch for
   the type (or returns without starting an event) falls back to common.TrgRCommand;
 * walking into an exit runs <area>.TrgMapJumpEvent(map_id, locator, ...), then base.MapJumpEvent;

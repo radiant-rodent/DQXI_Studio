@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve level actor ids to models: writes ``game_assets/maps/entity_models.json``.
 
-An actor record in a level (container +0x1F0, docs/LEVEL_FORMAT.md) has an entity word at +0x5C =
+An actor record in a level (container +0x1F0, docs/reference/LEVEL_FORMAT.md) has an entity word at +0x5C =
 ``(class << 16) | id``. For class ``0x300`` the id is a row of ``gamecmn/enemy_base`` (checked in the
 emulator: id 108 is row 108 -> model ``m043a`` -> "Jargon", the purple monster that appeared); the row's
 ``model`` field names the model and ``game_assets/models/model_names.json`` gives its English name.
@@ -57,7 +57,7 @@ def model_name_list() -> list[str]:
 
 
 def npc_tables(names: dict) -> tuple[dict, dict]:
-    """How an actor id becomes a model (verified in the emulator, docs/LEVEL_FORMAT.md).
+    """How an actor id becomes a model (verified in the emulator, docs/reference/LEVEL_FORMAT.md).
 
     The level's row in ``syscmn/level_map`` names its region in the low byte of the word at +4; the region's
     ``param/region/r<region+1>/npc_list.bxon`` (26-byte rows, 13 u16) has one row per actor id: word 7 indexes the

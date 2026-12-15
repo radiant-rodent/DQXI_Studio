@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import an OBJ mesh into a retail BCH by replacing one draw call's geometry (docs/MODEL_IMPORT.md).
+"""Import an OBJ mesh into a retail BCH by replacing one draw call's geometry (docs/reference/MODEL_IMPORT.md).
 
 The new vertices keep the draw's vertex layout: each OBJ position is written as three floats at the start of a vertex record whose
 remaining attributes (normal, UV, colour, ...) are copied from the **nearest original vertex** of that draw, so the draw keeps its material

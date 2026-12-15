@@ -571,7 +571,7 @@ def apply_ops(raw: bytes, ops: list[dict]) -> tuple[bytes, list[dict]]:
             masked = arr is not None and arr.esize == 100 and arr.count == 1
             if masked:
                 # the only record of its array cannot be removed from the array; the game's ingest loop skips a record whose
-                # layer-mask byte (+0x5F) is 0, which is a clean delete (emulator-proven on the Heliodor priest, docs/LEVEL_FORMAT.md)
+                # layer-mask byte (+0x5F) is 0, which is a clean delete (emulator-proven on the Heliodor priest, docs/reference/LEVEL_FORMAT.md)
                 level.raw[arr.block + index * arr.esize + 0x5F] = 0
             else:
                 level.delete(offset)

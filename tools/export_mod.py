@@ -890,7 +890,7 @@ def build_luma(mod: dict, changes: list[dict], code: dict, out_dir: Path,
                title_id: str, code_mode: str, allow_new: bool = False) -> dict:
     root = out_dir / "luma"
     adds = [c["path"] for c in changes if c.get("add")]
-    # Azahar's LayeredFS adds paths the RomFS lacks (proven: docs/NEW_IDS.md, new map ids); Luma on a console
+    # Azahar's LayeredFS adds paths the RomFS lacks (proven: docs/reference/NEW_IDS.md, new map ids); Luma on a console
     # is not tested with them yet, so only the emulator flows pass allow_new.
     if adds and not allow_new:
         raise ExportError(

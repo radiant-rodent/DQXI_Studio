@@ -61,7 +61,7 @@ not on the user's desktop, taskbar or Alt-Tab.
 | Python harness (`tools.emu boot|ctl`, `tests/emu/*`, every `tools/emu/*_probe.py`) | `tools/emu/headless.py`; `extras.load()` sets `az.subprocess = headless.proxy()` — the read-only harness in `3DS_Translate` is not edited |
 | Rust harness (`dqxi_formats::emu::Process::spawn`: Studio Export & Play smoke test, `dqxi tool tools.emu boot`) | `viewer_rs/crates/dqxi_formats/src/emu.rs` (`hidden_desktop()`); `Cargo.toml` adds `Win32_System_StationsAndDesktops`, `Win32_Graphics_Gdi`; rebuilt `viewer_rs.exe` / `dqxi.exe` |
 | Opt out (see the window, e.g. `boot --keep-open`) | `DQXI_EMU_VISIBLE=1` (or `DQXI_EMU_HEADLESS=0`) |
-| Docs | `docs/TESTING_EMULATOR.md` § "Headless by default" |
+| Docs | `docs/agents/TESTING_EMULATOR.md` § "Headless by default" |
 
 Verified: retail boot reaches the title in 9.8 s real (`third_party/emutest/runs/boot/headless-check.png`); every
 probe below ran headless; `cargo test --release -p dqxi_formats hidden_desktop` passes (spawns a child process on the
@@ -184,7 +184,7 @@ checks above read the live UI heap (`0x33000000..0x34000000`) and screenshots in
 | Action | Backend | Status / evidence |
 |---|---|---|
 | Textures: Export / Replace + preview / Replace + save to mod | Rust `asset_replace` `texture`, `layout` | NOT VERIFIED in game this pass (encoder + `parity_layout_texture.py` are the tool evidence; the sheet-tile probe changed a 2D BCH texture in game today) |
-| Models: Export, Replace geometry (positions / indices), Replace model texture, Import OBJ → BCH | Rust `asset_replace` `model` / `model-texture`, `model_import` | Geometry/texture swap + OBJ import **PROVEN** via the tools (`take_46228`, `take_46420`, `take_94529`, `take_94634`, `take_94819`, `take_95017` checker texture; `docs/MODEL_IMPORT.md`); panel path = Rust port, parity-checked by `parity_model_tools.py` (differences noted in §2) |
+| Models: Export, Replace geometry (positions / indices), Replace model texture, Import OBJ → BCH | Rust `asset_replace` `model` / `model-texture`, `model_import` | Geometry/texture swap + OBJ import **PROVEN** via the tools (`take_46228`, `take_46420`, `take_94529`, `take_94634`, `take_94819`, `take_95017` checker texture; `docs/reference/MODEL_IMPORT.md`); panel path = Rust port, parity-checked by `parity_model_tools.py` (differences noted in §2) |
 | Models: expression picker, rigged → Blender | `faces::bake`, `glb_export` | UI / export only |
 | Layouts: pane transform / rotate / scale / size / text, duplicate/delete pane, Revert | JSON draft → Rust `asset_replace layout` | **PROVEN (today)**: translate edit shows in game (`gap_layout_move_69811`) |
 | Layouts: Save & Stage to Mod, Export Binary & JSON, Preview / Stage Replace | same | same path as above |
@@ -195,14 +195,14 @@ checks above read the live UI heap (`0x33000000..0x34000000`) and screenshots in
 | Action | Backend | Status / evidence |
 |---|---|---|
 | Scripts: Save to mod (source tier) | `script_build` (Rust) | **PROVEN**: `docs/images/emu/script_source_book.png` (book message instead of the church menu; refreshed today, `out/emu/x3/script_src/run/talk.png`, PASS), `out/emu/x3/script_load/run/scene_event.png` (new function from `OnBeginScene` opens the shop) |
-| Scripts: Save to mod (assembly tier), Check | `script_build` | **PROVEN**: `docs/images/emu/script_asm_shop.png` / `docs/EXPORT.md` §8 (talking to the priest opens the shop); Check is compile-only |
+| Scripts: Save to mod (assembly tier), Check | `script_build` | **PROVEN**: `docs/images/emu/script_asm_shop.png` / `docs/reference/EXPORT_DETAILS.md` §8 (talking to the priest opens the shop); Check is compile-only |
 | Engine Code: Assemble & save to mod, Revert | `tools.code_edit` (Rust) | Mechanism **PROVEN** (`native` case: patched code.bin loads, hook words in RAM, live input works); an assembly edit made in the Code page itself was not driven end-to-end in game this pass; `parity_code.py` exists |
 | Dialogues: Save / Save dialogue to mod (same-size and grown text) | `text::cmd_save_mod` (Rust) / text tool | **PROVEN**: `docs/images/emu/text_recap_prompt.png` (recap line “X3 TEXT EDIT OK” on screen), `out/emu/x3/text_grow/run/recap.png` (grown bank, marker in live UI heap), `out/emu/x3/item_new/run/shop_list.png` (new item name in shop) |
 | NPC dialogue structure: add/duplicate/delete conversations, blocks, lines, Yes/No question | `npc_talk set-structure` → `npc_ie_edit` | **PROVEN**: `add_yes_41605`, `add_yes_65548…67484`, `add_no_65466/66305` (question, Yes block, No block) |
 | "Edit what the answers do" (event steps in Yes/No branches) | `event_actions edit` | **PROVEN**: `add_probe --step` (`GetItemNumInParty` before/after) |
 | Dialogue Inspector "Appears when" → Save conditions to mod | `npc_talk set-cond` → pending `build/npc_conditions` → text save-mod | **PROVEN (today)**: `gap_dcond2_control_69414` vs `gap_dcond2_cond_69524` (condition words 0x0F0000 / 0x080000, swapped → other line plays). Rust text save-mod applies pending structure + condition edits identically to Python: `python tools/parity_text.py save-mod` → 1/1 files, 0 differences |
 | Talk window preview, service text, dialogue database | UI / viewer | UI-ONLY |
-| Pressing A on a street NPC to pick the talk (selection rule) | game runtime | NOT VERIFIED (docs/DIALOGUE_FORMAT.md; custom-room A-on-NPC proven `cr_23952`) |
+| Pressing A on a street NPC to pick the talk (selection rule) | game runtime | NOT VERIFIED (docs/reference/DIALOGUE_FORMAT.md; custom-room A-on-NPC proven `cr_23952`) |
 
 ### Data — Tables, Items, Monsters, Quests, Recipes, Titles
 | Action | Backend | Status / evidence |
@@ -224,7 +224,7 @@ checks above read the live UI heap (`0x33000000..0x34000000`) and screenshots in
 | Action | Backend | Status / evidence |
 |---|---|---|
 | Export Luma LayeredFS | `export_mod` (Rust) | **PROVEN** (every probe + `out/emu/x3/empty`) |
-| Export rebuilt `.3ds` | `export_mod` | **PROVEN** (`out/emu/x3/empty_3ds`: 4 GiB image boots to title); CIA target documented in `docs/EXPORT.md` (not rebuilt here) |
+| Export rebuilt `.3ds` | `export_mod` | **PROVEN** (`out/emu/x3/empty_3ds`: 4 GiB image boots to title); CIA target documented in `docs/reference/EXPORT_DETAILS.md` (not rebuilt here) |
 | Play (smoke test on) | `emu::boot` (Rust) | Same logic as `python -m tools.emu boot` (PROVEN, headless now); ROM lookup fixed (§0) |
 | Play (smoke test off) | `launch_project_azahar` | visible window on purpose; not run |
 | Run checks, Changes revert, Revert/Save, Copy to SD | workspace / file ops | UI / file operations only |
@@ -239,23 +239,23 @@ checks above read the live UI heap (`0x33000000..0x34000000`) and screenshots in
 | Add menu: Character, Treasure chest, Pot, Barrel, Sparkly spot, Tockle spot, Bookshelf, Dresser, Drawer, Sign | `ops import` | **PROVEN** for chest (`--open-chest`), pot, NPC, sparkly spot (3D), Tockle spot visible (`add_yes_68703`); the remaining prop donors (Barrel, Bookshelf, Dresser, Drawer, Sign) share the same import path, not individually shot |
 | Add menu: Door, Double door, Gate | `ops import` | **PROVEN (today)**: visible (`add_yes_68030`, `add_yes_68143`, `add_yes_68255`) |
 | Add menu: Trigger, Symbol, Monster spawn point | `ops import` | Load cleanly today (`add_yes_68367/68478/68590`), **no visible effect** — data-only records |
-| Gimmick Loot / Contents (fixed_drop_param, glitter_drop_param, new chest row) | `editor_projects/loot_tables.json`, `editor_add_chest` | **PROVEN** (`docs/GIMMICK_DECOMP.md`, `new_chests_ext_luma_43416/43774`, `new_row_probe`); Rust `replace_map` applies these two tables |
+| Gimmick Loot / Contents (fixed_drop_param, glitter_drop_param, new chest row) | `editor_projects/loot_tables.json`, `editor_add_chest` | **PROVEN** (`docs/reference/GIMMICK_DECOMP.md`, `new_chests_ext_luma_43416/43774`, `new_row_probe`); Rust `replace_map` applies these two tables |
 | Encounters (slots, + Add monster, Make unique) | `editor_projects/encounter_tables.json` → `encount_table.bxon` | Rust `replace_map` applies it; **NOT VERIFIED** in game (its own warning says "not emulator-tested") |
 | Collision ▸ Shapes: move / delete / restore shape | collision `delta` / `drop` | **PROVEN** (`ch_movewall_*`, `ch_drop7_60210`, `ch_drop3_60259`) |
 | Collision ▸ Shapes: + Box / + Floor / + Wall / + Ramp, duplicate added shape | `collision_meshes` | **PROVEN through the editor's Rust save** (`rs_box_73665`) |
 | Collision ▸ Shapes: drag vertex / + Vertex / Delete vertex / Reset vertices | `vertex_deltas` | **PROVEN through the editor's Rust save** (`rs_vertex_75875`) |
-| Collision ▸ From OBJ (Generate / Append / Reset, stage) | `tools.collision_gen` (Rust) | Python tool: hero kept inside the generated room: `docs/COLLISION.md` (`cc_cmp2.png`); **Rust port PROVEN** (`rs_collgen_74201`; differs from the stale Python on purpose, §0) |
+| Collision ▸ From OBJ (Generate / Append / Reset, stage) | `tools.collision_gen` (Rust) | Python tool: hero kept inside the generated room: `docs/reference/COLLISION.md` (`cc_cmp2.png`); **Rust port PROVEN** (`rs_collgen_74201`; differs from the stale Python on purpose, §0) |
 | Collision ▸ Check ▸ Run walkability check | in-process flood fill | UI-ONLY |
-| 3D Map: Import OBJ (Replace / Append), Reset to retail, Textures ▸ Replace PNG | `tools.level_model`, `asset_replace model-texture` | **PROVEN** via the tools (`docs/MODEL_IMPORT.md`: `take_94529…95017`); Rust ports parity-checked (`parity_model_tools.py`) |
+| 3D Map: Import OBJ (Replace / Append), Reset to retail, Textures ▸ Replace PNG | `tools.level_model`, `asset_replace model-texture` | **PROVEN** via the tools (`docs/reference/MODEL_IMPORT.md`: `take_94529…95017`); Rust ports parity-checked (`parity_model_tools.py`) |
 | Lighting: light edits, Reset, day cycle | `lights`, `day_cycle.json` | **PROVEN through the editor's Rust save** (lights `rs_light_73361`, day cycle `rs_day_73870`) |
 | Lighting: "Use 24h" / "Use Fixed" | in-process `tools.level_settings set --map-type` | fixed (§0) |
 | Materials & UVs | `materials` | **PROVEN through the editor's Rust save** (`rs_material_73561`) |
 | Level details: name, type, character region, script & music area | `tools.level_settings set` (Rust) | Same-length map name **PROVEN** (earlier pass); appended longer name NOT RUN |
 | Details: "Make 3D background unique" | `tools.level_settings isolate-bg` | NOT VERIFIED in game |
 | Map picture: Draw from level / Use picture / Reset / framing | `tools.level_map_image` → `ui/map/<level>.arc` | **PROVEN** via the Python tool (`ev_church3_96930`, `bg2d_map_2953`); **Rust port used by the editor differs from Python today** (extra fields, generated arc/pack differences, §2) — not in-game checked |
-| Music: day/night/story entries | `tools.level_music music-set` | **PROVEN** (`docs/EDITOR_LEVEL_EVENTS_PLAN.md` §Status: 0x30 resolved in the church, town unchanged) |
+| Music: day/night/story entries | `tools.level_music music-set` | **PROVEN** (`docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md` §Status: 0x30 resolved in the church, town unchanged) |
 | Battle place (random encounters), boss battle rows (stage/bgm/monsters) | `level_music set-stage` / `scenario-set` | **PROVEN** (`fs_changed_98397`, `bs_boss_98275`); scenario BGM byte not measured |
-| Events window: templates, create boss fight, duplicate/delete events, triggers, steps (cutscene, SE, shake, flash, battle, warp, if, ...), rules ("appears only while", "works only while"), flags | `level_events build` (Rust) | **PROVEN**: `ev_church_96520`, `ev_church3_96930`, `ev_church4_97013`, `ev2d_enter_1474`, `ev2d_talk_1596`, `ev2d_talk_rs_49873` (Rust builder), `bs_boss_98275`, exit/character rules (`docs/EDITOR_LEVEL_EVENTS_PLAN.md`); custom cameras not possible |
+| Events window: templates, create boss fight, duplicate/delete events, triggers, steps (cutscene, SE, shake, flash, battle, warp, if, ...), rules ("appears only while", "works only while"), flags | `level_events build` (Rust) | **PROVEN**: `ev_church_96520`, `ev_church3_96930`, `ev_church4_97013`, `ev2d_enter_1474`, `ev2d_talk_1596`, `ev2d_talk_rs_49873` (Rust builder), `bs_boss_98275`, exit/character rules (`docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md`); custom cameras not possible |
 | Level ▸ New level from this one | `table_extend::editor_add_map` | Tool equivalent **PROVEN** (`new_id_63196`, `new_id_66043`: new map id 1454 loads); saving/world map inside a new map NOT TESTED; `parity_table_extend_editor.py` |
 | Level ▸ Clone level into slot (+ optional .bch, demo room) | `tools.new_map`, `custom_room` | Clone **PROVEN** (`take_45539`: church exit loads the cloned house), demo room proven via `custom_room` probes (`cr_23952`, `cr_24056`); the Studio "Build demo room into mod/" button itself not clicked |
 | Save draft / Export BXON / Undo / History / revert | drafts / in-memory | UI-ONLY |
@@ -293,7 +293,7 @@ was written when `original` (retail JP) was active and does not follow the versi
   checks use live-UI-heap scans and screenshots.
 * `tests/emu/runner.py::build_test_code` already picks the active version's code; `fixtures.test_code()` does not.
 
-So the proof-suite cases are documented as passing on `original` (`docs/EXPORT.md` §8, `out/emu/x3/<case>` from
+So the proof-suite cases are documented as passing on `original` (`docs/reference/EXPORT_DETAILS.md` §8, `out/emu/x3/<case>` from
 2026-10-26) and were not re-validated under `en` in this pass. Either switch to `original` for a suite run
 (`python -m tools.game_version use original`, ~40 s, then `use en` back) or teach `fixtures.test_code()` the same
 active-version lookup and use RAM scans where the text log used to be. `script_src` passed today under `en`.
@@ -301,7 +301,7 @@ active-version lookup and use RAM scans where the text log used to be. `script_s
 Side effect of the stopped run: `out/emu/x3/{text,table,script_asm}/run/` now holds partial attempts from today
 (earlier Oct 26 evidence was overwritten); the four `docs/images/emu` screenshots the run had rewritten for
 `text`/`table` were restored from the backup copy, `docs/images/emu/script_source_*.png` are today's passing `en`
-screenshots. The Oct 26 results remain described in `docs/EXPORT.md` §8.
+screenshots. The Oct 26 results remain described in `docs/reference/EXPORT_DETAILS.md` §8.
 
 ---
 

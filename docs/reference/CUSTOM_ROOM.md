@@ -10,10 +10,10 @@ dqxi tool custom_room build [--mod DIR] [--item N] [--line TEXT]     # default D
 |---|---|---|
 | Entrance | the church (`b002_101a`) exit now leads to map id 114 (`b002_106a`); a village well exit works the same way (any exit record) | emulator: the door leads into the room |
 | Room | the house `b002_105a` cloned into slot `b002_106a` (`new_map.clone`), all 27 draws replaced by `tools/assets/custom_room/full_room.obj`, checker texture over the wood texture | emulator: custom checkerboard room with the house props |
-| Collision | `rcb_tool.from_obj` on `open_walls.obj` | proven earlier (docs/COLLISION.md); not re-checked here |
+| Collision | `rcb_tool.from_obj` on `open_walls.obj` | proven earlier (docs/reference/COLLISION.md); not re-checked here |
 | Monster | the house's class-0x300 actor gets a monster row (`m...`) of Heliodor's `npc_list` | a monster-shaped actor is in the room; **battle on touch not tested** |
-| Chest | `fieldcmn/fixed_drop_param` row 101 = item `--item` (default 2) | edit path proven (docs/GIMMICK_DECOMP.md); **chest not opened in this run** |
-| NPC dialogue | all text lines of NPC id 46 in `param/region/r021/npc_ie` replaced by `--line` | text path proven (docs/DIALOGUE_FORMAT.md); **A-on-NPC in this room not tested** |
+| Chest | `fieldcmn/fixed_drop_param` row 101 = item `--item` (default 2) | edit path proven (docs/reference/GIMMICK_DECOMP.md); **chest not opened in this run** |
+| NPC dialogue | all text lines of NPC id 46 in `param/region/r021/npc_ie` replaced by `--line` | text path proven (docs/reference/DIALOGUE_FORMAT.md); **A-on-NPC in this room not tested** |
 
 Screenshots of the run: `docs/images/custom_room_demo.png` (first frame: the hero arrives in the room; later frames:
 the camera sits behind the front wall, so the hero is hidden). Probe: `out/emu/probe/cr_21164`.
@@ -37,7 +37,7 @@ re-using the house's, and doing all of it from the Level Editor save paths.
 With the invisible collision wall moved to z = 1.2 (the front half of the room is out of the camera's view anyway) the hero stays in the part of the
 room the house camera frames: he walks across the checkerboard, his companion follows, and he stops at the right wall (x about 4.8). Pressing A there
 (facing the chest position x = 4.5, z = -2 / -1) produced no item message: the house's two gimmick records have never been proven to be openable
-chests (docs/LEVEL_FORMAT.md, "Chest test"), so the chest still needs a level with a known visible chest (a gimmick actor) rather than the house.
+chests (docs/reference/LEVEL_FORMAT.md, "Chest test"), so the chest still needs a level with a known visible chest (a gimmick actor) rather than the house.
 Next: use a donor level with a real chest and an NPC next to the arrival point, or add the chest/NPC through the Level Editor's Duplicate.
 
 ## NPC walk (probe `cr_21615`)
@@ -45,7 +45,7 @@ Next: use a donor level with a real chest and an NPC next to the arrival point, 
 The hero walked to the left wall of the room (visible, with his companion and a pot); the house's NPC (entity id 46, expected at x = -2.5, z = 0.45)
 was **not visible** in the camera's strip and pressing A produced no dialogue. Either the NPC is below the visible strip, or the house NPC is only
 spawned under a story condition (layer / flag). So the custom line is still unproven in this room. Next: add an NPC with the editor's Duplicate near the
-arrival point (docs/LEVEL_FORMAT.md: an appended NPC record is emulator-proven) and put the room's camera-visible area under it.
+arrival point (docs/reference/LEVEL_FORMAT.md: an appended NPC record is emulator-proven) and put the room's camera-visible area under it.
 
 ## NPC still absent (probes `cr_21709`, `cr_21791`)
 
@@ -68,7 +68,7 @@ Entering the **real** house through the same church exit and walking the same wa
 the house's NPCs show only as small figures in the back half (one by the bed, one at the partition). The custom room shows the same small figures in the same
 places, so "no NPC in the clone" was a camera artefact, not a missing actor. The talk path itself is established by two things: `RCommand_talk` calls
 `IEMessageSetup(GetActorRegionCharacterID(target))` (script/common) and an edited `npc_ie` line is emulator-proven through that call
-(docs/DIALOGUE_FORMAT.md). What is still untested is the physical A press on an NPC, because the camera hides the hero; the fix is a room modelled so the
+(docs/reference/DIALOGUE_FORMAT.md). What is still untested is the physical A press on an NPC, because the camera hides the hero; the fix is a room modelled so the
 camera follows the hero (the real house has the same problem), or testing in a street level.
 
 ## Church as the donor: the camera follows the hero, but no actors (probe `cr_22218`)
@@ -128,7 +128,7 @@ companion in the camera strip (both are green-clad), and pressing A after a shor
 ## The duplicated actor does not spawn in the clone (probe `cr_23159`)
 
 With `CR_DUPID=223` the duplicate gets a monster row (a large, unmistakable model) at (-1.3, 0, -4.3): the picture is identical to the run without it, so **an appended
-actor record does not spawn in the cloned room**, although the original records do (the priest) and an appended NPC is emulator-proven in the real church (docs/LEVEL_FORMAT.md).
+actor record does not spawn in the cloned room**, although the original records do (the priest) and an appended NPC is emulator-proven in the real church (docs/reference/LEVEL_FORMAT.md).
 Open: why a record appended by `level_records.apply_ops` is ignored here (the clone's `level3d` pack was rebuilt by `stage_member` over the clone; check that the staged
 `level3d.bxon` really is the edited file and that the array's count was updated; compare with the church probe `dup_actors.py`).
 
@@ -220,7 +220,7 @@ visibly proven chest (an item box with `interaction kind` 0 whose chest model is
 
 ## Chest via a test event in the clone: no message yet (probes `crc_27406`, `crc_27488`, `crc_27570`, script `tools/emu/custom_room_chest_probe.py`)
 
-The proven chest read (docs/GIMMICK_DECOMP.md) runs `GimmickItemGet(GetGimmickActorID(i))` from the area script's love-letter event. The probe adds that event to `script/b002` for map id 114 (the cloned house with its
+The proven chest read (docs/reference/GIMMICK_DECOMP.md) runs `GimmickItemGet(GetGimmickActorID(i))` from the area script's love-letter event. The probe adds that event to `script/b002` for map id 114 (the cloned house with its
 `fixed_drop_param` row 101 set to item 2) and also sweeps `i` = 0..39: the room loads and the hero is in it, but **no item message appears** within 14 A presses (about 30 s of game time). Either the
 event does not fire in the clone (the church scene consumes it first, or `OnBeginScene` is not run for the slot), `GetGimmickActorID` finds no gimmick object in the clone (its object / actor ids are tied to the donor level's name), or the
 house gimmicks are not chests. Next: put a `ScriptMessage` marker at the start of the event body to see whether it fires in the room, then move the same event into the church (map 109, which the Player save always loads) to test the chest read on a level that
@@ -234,6 +234,6 @@ Update (probes `crc_27826`, `crc_27908`): the event **does fire in the clone**. 
 ## Chest result: the house gimmicks are not chests (probe `crc_28049`, `tools/emu/custom_room_chest_real_house.py`)
 
 The same event in the REAL house (map id 113, no clone, `CR_*` off) shows NPC 182's lines and then opens nothing: `GimmickItemGet(GetGimmickActorID(i))` for i = 0..39 gives no item message in the house either.
-So the clone is not the problem; the house's two gimmick records (`drop row` 101 and none) are not item boxes. The chest read that IS proven (docs/GIMMICK_DECOMP.md) was done in the Heliodor street (`b002_001a`, map id 108, 12 gimmicks).
+So the clone is not the problem; the house's two gimmick records (`drop row` 101 and none) are not item boxes. The chest read that IS proven (docs/reference/GIMMICK_DECOMP.md) was done in the Heliodor street (`b002_001a`, map id 108, 12 gimmicks).
 Plan for the chest: clone the street (or another level whose gimmicks include `interaction kind` 0 = item box) instead of the house, set one item box's drop row, and run the same event there; or, simpler, keep the house room and **add** a gimmick record of kind 0
 by duplicating one from the street (record-level work not done yet).

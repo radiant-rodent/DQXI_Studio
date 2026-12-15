@@ -86,7 +86,7 @@ static ENTITIES: std::sync::OnceLock<Vec<Entity>> = std::sync::OnceLock::new();
 /// (param/region/r<region+1>/npc_list: id = row, word 7 = index into res_model3d's name list).
 static LEVEL_REGIONS: std::sync::OnceLock<std::collections::HashMap<String, i32>> = std::sync::OnceLock::new();
 static NPC_TABLES: std::sync::OnceLock<std::collections::HashMap<i32, Vec<Entity>>> = std::sync::OnceLock::new();
-/// Rows of fieldcmn/fixed_drop_param: (item id, count). A gimmick record's drop row points here (docs/GIMMICK_DECOMP.md).
+/// Rows of fieldcmn/fixed_drop_param: (item id, count). A gimmick record's drop row points here (docs/reference/GIMMICK_DECOMP.md).
 static FIXED_DROPS: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
 static ITEM_NAMES: std::sync::RwLock<Option<std::collections::HashMap<u32, String>>> = std::sync::RwLock::new(None);
 /// Region of the open level (-1 = unknown), set every frame.
@@ -156,7 +156,7 @@ pub(crate) fn load_labels(root: &Path) -> &'static std::collections::HashMap<Str
 
 /// Other records of the same character on this map across story level groups. The game keeps one record per story
 /// state, each in its own level group (top byte of key 60) that the area script switches on and off
-/// (SetLevelGroupEnable, docs/CUSTOM_ROOM.md). Showing all copies (both at the same spot and elsewhere on the map)
+/// (SetLevelGroupEnable, docs/reference/CUSTOM_ROOM.md). Showing all copies (both at the same spot and elsewhere on the map)
 /// ensures the user knows moving one copy only affects its own story phase.
 fn copies_section(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let panel = &app.panels.editor;
@@ -612,7 +612,7 @@ fn time_names(mask: u64) -> String {
 
 /// The Dialogue group of an NPC: every conversation the character can have, with the story condition that
 /// selects it, the variants played in turn, and the lines (editable). Also lists events the area script starts
-/// for this character instead (docs/DIALOGUE_FORMAT.md).
+/// for this character instead (docs/reference/DIALOGUE_FORMAT.md).
 /// Short name of a story chapter: a conversation's condition group is the chapter's scenario flag
 /// (`syscmn/scenario_id_list`, tools/npc_talk.py `scenarios`).
 pub(crate) fn chapter_name(talks: &serde_json::Value, group: u64) -> String {
@@ -1016,7 +1016,7 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
     let Some(id) = obj.props.iter().find(|p| p.name == "entity id").map(|p| p.value) else { return };
     let region = CUR_REGION.load(std::sync::atomic::Ordering::Relaxed);
     // every NPC class is a row of the region character table: the high byte is only the display-mode mask
-    // (0x100 3D, 0x200 2D mode, 0x300 both, docs/CUSTOM_ROOM.md). Gating on 0x200 hid the dialogue of all 3D NPCs.
+    // (0x100 3D, 0x200 2D mode, 0x300 both, docs/reference/CUSTOM_ROOM.md). Gating on 0x200 hid the dialogue of all 3D NPCs.
     if class & 0x300 == 0 || region < 0 {
         return;
     }
@@ -3948,7 +3948,7 @@ impl EditorPanel {
             self.status = "Removed the copy".into();
         } else {
             scene.objects[i].deleted = true;
-            self.status = "Deleted (actor deletes are emulator-proven, see docs/LEVEL_FORMAT.md; other kinds are not)".into();
+            self.status = "Deleted (actor deletes are emulator-proven, see docs/reference/LEVEL_FORMAT.md; other kinds are not)".into();
         }
         Ok(())
     }
@@ -4464,7 +4464,7 @@ fn history_anchor_id() -> egui::Id {
 }
 
 /// Level > New level from this one: a copy of the open level under a new name and its OWN map id
-/// (`python -m tools.table_extend editor map`, docs/NEW_IDS.md). Nothing in the game is replaced.
+/// (`python -m tools.table_extend editor map`, docs/reference/NEW_IDS.md). Nothing in the game is replaced.
 fn new_level_window(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
     let mut open = true;
     let current = scene.id.clone();
@@ -4717,7 +4717,7 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
             }
             ui.separator();
             ui.label(egui::RichText::new("Demo").strong());
-            ui.label(theme::faint_label("Builds the demo \"custom room\" into mod/romfs: the church door leads into a new room with an NPC who says a new line (docs/CUSTOM_ROOM.md). Overwrites those files in mod/."));
+            ui.label(theme::faint_label("Builds the demo \"custom room\" into mod/romfs: the church door leads into a new room with an NPC who says a new line (docs/reference/CUSTOM_ROOM.md). Overwrites those files in mod/."));
             if crate::ui::widgets::btn(ui, "Build demo room into mod/").clicked() {
                 // the Rust port of tools/custom_room.py with CR_DONOR=church CR_PLAIN=coll CR_SKIP=monster, in-process
                 let opts = dqxi_formats::custom_room::Opts { church: true, plain: "coll".into(), skip: vec!["monster".into()], dup_id: None };
@@ -5620,7 +5620,7 @@ fn inspector_body(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, _root: 
                 3 => "in both the 3D view and the 2D mode",
                 _ => "never (mask 0: the game skips this record)",
             };
-            ui.label(theme::faint_label(format!("Created {shown}: the high byte of the entity class is a display-mode mask (docs/CUSTOM_ROOM.md).")));
+            ui.label(theme::faint_label(format!("Created {shown}: the high byte of the entity class is a display-mode mask (docs/reference/CUSTOM_ROOM.md).")));
         }
         if let Some(key) = working.props.iter().find(|p| p.name == "key 60").map(|p| p.value) {
             ui.label(theme::faint_label(format!(

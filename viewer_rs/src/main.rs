@@ -1,4 +1,4 @@
-//! DQXI Explorer & Level Editor - native, GPU-accelerated project browser and editor.
+//! DQXI Studio - native, GPU-accelerated project browser and editor.
 
 mod app;
 mod data;
@@ -17,7 +17,7 @@ fn main() -> eframe::Result<()> {
         depth_buffer: 24,   // the 3D viewport needs a real depth buffer
         multisampling: 4,   // smooth mesh edges
         viewport: egui::ViewportBuilder::default()
-            .with_title("DQXI Explorer & Level Editor \u{2014} Dragon Quest XI (3DS)")
+            .with_title("DQXI Studio")
             .with_inner_size([1560.0, 940.0])
             .with_min_inner_size([1120.0, 700.0])
             .with_icon(std::sync::Arc::new(icon())),

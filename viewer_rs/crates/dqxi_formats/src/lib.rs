@@ -1,6 +1,6 @@
 //! Dragon Quest XI (3DS) file formats and the operations built on them.
 //!
-//! The Rust replacement for the project's Python tools (docs/RUST_PORT_PLAN.md). Every module
+//! The Rust replacement for the project's Python tools (docs/agents/RUST_PORT_PLAN.md). Every module
 //! keeps the Python tool's output byte for byte; `tools/parity.py` proves it on the full game.
 
 pub mod blz;

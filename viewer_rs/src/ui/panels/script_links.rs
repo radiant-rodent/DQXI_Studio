@@ -186,7 +186,7 @@ pub fn arrival_section(app: &mut ViewerApp, ui: &mut egui::Ui, level: &str, loca
         ui.label(egui::RichText::new(format!("Locator {locator}")).color(theme::TEXT).strong());
         ui.label(theme::faint_label(
             "Where the hero appears when an exit jumps here with this locator. It runs no script itself \
-             (the low byte of the id equals the exits' locator: 622 of 643 exits with locator \u{2265} 4 match; docs/LEVEL_FORMAT.md).",
+             (the low byte of the id equals the exits' locator: 622 of 643 exits with locator \u{2265} 4 match; docs/reference/LEVEL_FORMAT.md).",
         ));
         let from: Vec<(String, String)> = l["levels"][level]["arrivals"]
             .as_array()

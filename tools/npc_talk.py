@@ -2,7 +2,7 @@
 """Export what an NPC says: `game_assets/maps/npc_talks.json`.
 
 Talk text of a region lives in `param/region/rNNN/npc_ie.bxon` (CharacterIEData). Layout (decoded from
-`Text_ResolveMessageEntry`, docs/DIALOGUE_FORMAT.md):
+`Text_ResolveMessageEntry`, docs/reference/DIALOGUE_FORMAT.md):
 
     root[ ] 24-byte rows          one per *region character id* (the npc_list row, = the actor's entity id)
       +8  talks_n, +12 -> talks

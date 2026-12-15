@@ -205,7 +205,7 @@ missing.
 
 - No edited script has run on **hardware** yet. The emulator proof suite boots both tiers
   (`script_src`, `script_asm`) and the scene-load edit (`script_load`) in Azahar; see
-  [EXPORT.md](./EXPORT.md#8-verified-in-emulator-2026-10-26). Unchanged packs are byte-identical.
+  [EXPORT.md](EXPORT_DETAILS.md#8-verified-in-emulator-2026-10-26). Unchanged packs are byte-identical.
 - The source compiler cannot emit closure captures, generators or classes.
 - From-scratch compiles are semantically verified, not byte-verified.
 - The readable names for 53 of the 769 packs (system/field/scene helpers) are still code names.

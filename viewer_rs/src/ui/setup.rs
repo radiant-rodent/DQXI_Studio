@@ -464,7 +464,9 @@ impl Setup {
                     ui.vertical(|ui| {
                         ui.set_width(width);
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("\u{25c6}").size(22.0).color(theme::ACCENT));
+                            let (logo, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());
+                            crate::ui::widgets::paint_app_logo(ui.painter(), logo);
+                            ui.add_space(4.0);
                             ui.label(egui::RichText::new("DQXI Studio setup").size(22.0).color(theme::TEXT).strong());
                         });
                         ui.add_space(14.0);
@@ -478,9 +480,15 @@ impl Setup {
                                     .corner_radius(8.0)
                                     .inner_margin(egui::Margin::same(20))
                                     .show(ui, |ui| {
-                                        ui.set_min_height((ui.available_height() - 20.0).max(360.0));
+                                        let height = (ui.available_height() - 20.0).max(360.0);
+                                        ui.set_min_height(height);
                                         ui.set_width(ui.available_width());
-                                        self.page_ui(ui);
+                                        // long pages (the build step list, the tool output) scroll inside the panel
+                                        egui::ScrollArea::vertical()
+                                            .id_salt(("setup_page", self.page as u8))
+                                            .max_height(height)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| self.page_ui(ui));
                                     });
                             });
                         });
@@ -619,13 +627,13 @@ impl Setup {
         let needs = [
             ("Your own game dump", "a decrypted .3ds image of Dragon Quest XI (Japanese 3DS cartridge, CTR-P-BTZJ), made from a cartridge you own. The setup only reads it."),
             ("About 25 GB of free disk space", "for the extracted game files and the editable copies."),
-            ("About 10 minutes, once", "the data build runs on its own; you can leave it and come back."),
+            ("5 to 15 minutes, once", "the data build runs on its own; you can leave it and come back."),
         ];
         for (title, text) in needs {
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("\u{2022}").color(theme::ACCENT));
-                ui.label(egui::RichText::new(title).color(theme::TEXT).strong());
-                ui.label(egui::RichText::new(format!("\u{2014} {text}")).color(theme::TEXT_DIM));
+                ui.label(egui::RichText::new(format!("{title}:")).color(theme::TEXT).strong());
+                ui.label(egui::RichText::new(text).color(theme::TEXT_DIM));
             });
         }
         ui.add_space(8.0);
@@ -691,7 +699,7 @@ impl Setup {
                 }
                 if crate::ui::widgets::btn(ui, "Open its GitHub page").clicked() {
                     let url = self.str_of(&["toolkit", "url"]).trim_end_matches(".git").to_string();
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    crate::ui::widgets::open_in_browser(&url);
                 }
             });
             ui.add_space(10.0);
@@ -751,7 +759,7 @@ impl Setup {
         ui.add_space(6.0);
         if self.ok("rom") {
             let product = self.str_of(&["rom", "product"]);
-            Self::status_line(ui, true, format!("{product} \u{2014} decrypted Dragon Quest XI image: {}", self.str_of(&["rom", "path"])));
+            Self::status_line(ui, true, format!("{product}: decrypted Dragon Quest XI image, {}", self.str_of(&["rom", "path"])));
         } else if let Some((false, why)) = &self.note {
             Self::status_line(ui, false, why.clone());
         } else {
@@ -793,7 +801,7 @@ impl Setup {
             Self::body(ui, &format!("This unpacks your dump into game_data/ and converts everything into the formats the \
                             editor reads (game_assets/). It takes roughly {} depending on the PC \
                             and needs no input. You can close the window at any time: the next start continues \
-                            where it stopped.", "5\u{2013}15 minutes"));
+                            where it stopped.", "5 to 15 minutes"));
             let free = self.st(&["disk", "free_gb"]).and_then(Value::as_f64).unwrap_or(0.0);
             if !self.ok("disk") {
                 Self::status_line(ui, false, format!("Only {free:.0} GB free; about 25 GB are needed."));
@@ -803,7 +811,7 @@ impl Setup {
         let finished = self.steps.iter().filter(|s| matches!(s, StepState::Done | StepState::Skipped)).count();
         let frac = finished as f32 / BUILD_STEPS.len() as f32;
         let label = match self.current.filter(|_| running) {
-            Some(i) => format!("{} / {}  \u{2014}  {}", finished + 1, BUILD_STEPS.len(), BUILD_STEPS[i].1),
+            Some(i) => format!("{} / {}   {}", finished + 1, BUILD_STEPS.len(), BUILD_STEPS[i].1),
             None => format!("{finished} / {} steps", BUILD_STEPS.len()),
         };
         ui.add(egui::ProgressBar::new(frac).text(label));
@@ -889,7 +897,7 @@ impl Setup {
                     self.run(vec!["emulator".into(), "--source".into(), field.trim().into()], Action::Emulator);
                 }
                 if crate::ui::widgets::btn(ui, "Download Azahar").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://github.com/azahar-emu/azahar/releases"));
+                    crate::ui::widgets::open_in_browser("https://github.com/azahar-emu/azahar/releases");
                 }
             });
             self.azahar_field = field;

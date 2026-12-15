@@ -1,4 +1,4 @@
-//! Level-wide tools of the Level Editor: the walkability check (docs/EDITOR_GAPS_PLAN.md 2.4) and the level actions that
+//! Level-wide tools of the Level Editor: the walkability check (docs/agents/EDITOR_GAPS_PLAN.md 2.4) and the level actions that
 //! run a Python tool (collision from a model, level settings, slot picker, model import). A child module of `editor`, so it
 //! reads the panel's collision state directly.
 

@@ -170,7 +170,7 @@ def verify_hashes() -> str | None:
 
 def spica_maps() -> int:
     """Per-draw material / skin manifests: the Rust `dqxi model-maps` when built (same output as the .NET
-    SpicaRef dump, docs/RUST_PORT_PLAN.md), else SpicaRef; -1 when neither can run."""
+    SpicaRef dump, docs/agents/RUST_PORT_PLAN.md), else SpicaRef; -1 when neither can run."""
     if DQXI.is_file():
         return subprocess.run([str(DQXI), "--root", str(REPO), "--workers", _workers(), "model-maps"], cwd=REPO).returncode
     if shutil.which("dotnet") is None:
@@ -203,7 +203,7 @@ DQXI = REPO / "viewer_rs" / "target" / "release" / ("dqxi.exe" if os.name == "nt
 
 
 def native_or_py(dqxi_args: list[str], py_args: list[str]) -> list[str]:
-    """The Rust `dqxi` tool when it is built (parity-proven, docs/RUST_PORT_PLAN.md), else Python."""
+    """The Rust `dqxi` tool when it is built (parity-proven, docs/agents/RUST_PORT_PLAN.md), else Python."""
     if DQXI.is_file():
         return [str(DQXI), "--root", str(REPO), "--workers", _workers(), *dqxi_args]
     return py(*py_args)

@@ -4,12 +4,14 @@ The project can work on the retail Japanese game (`original`) or on the game wit
 translation patch applied (`en`). You can switch between them at any time. Every tool, the
 exporter and DQXI Studio then read and edit the version you picked.
 
+`dqxi` is `viewer_rs\target\release\dqxi.exe`.
+
 ```powershell
-python -m tools.game_version status        # which version is active, what each one changes
-python -m tools.game_version use en        # work on the English game
-python -m tools.game_version use original  # back to the retail game
-python -m tools.game_version import en     # re-read the patch after the translation changed
-python -m tools.game_version functions     # native functions / code caves the patch changes
+dqxi tool tools.game_version status        # which version is active, what each one changes
+dqxi tool tools.game_version use en        # work on the English game
+dqxi tool tools.game_version use original  # back to the retail game
+dqxi tool tools.game_version import en     # re-read the patch after the translation changed
+dqxi tool tools.game_version functions     # native functions / code caves the patch changes
 ```
 
 In DQXI Studio, use the **Game: … ▾** menu at the right of the menu bar. It switches the version,
@@ -31,8 +33,8 @@ files in place, so tools need no version flag:
 
 `original/` is never touched. It stays the retail reference for the exporter and the hashes.
 
-The patched executable is `versions/en/code/code.decompressed.bin`. `python -m tools.build`
-checks the active version: on `en` it must rebuild that file bit for bit from `asm/`. The
+The patched executable is `versions/en/code/code.decompressed.bin`. The Python `tools.build`
+(decompilation tooling, see `RESTORE.md`) checks the active version: on `en` it must rebuild that file bit for bit from `asm/`. The
 compressed `.code` is checked only for retail, because the patch compresses with its own tool.
 
 ### Mod workspaces belong to a version
@@ -43,7 +45,7 @@ and a retail mod can exist side by side. `mod/mod.json` is shared.
 
 ### Exporting
 
-`python -m tools.export_mod` on `en` ships the translation's changed RomFS files and its
+`dqxi export` on `en` ships the translation's changed RomFS files and its
 `code.bin` together with your own edits (your files win). The result is a complete English game
 plus your mod. On `original` the export is unchanged.
 
@@ -82,10 +84,10 @@ A patched function shows:
 The same works on the command line:
 
 ```powershell
-python -m tools.code_edit show 0x00724A00 > wordwrap.s     # edit the file
-python -m tools.code_edit apply 0x00724A00 --asm wordwrap.s
-python -m tools.code_edit list                             # what mod/code changes
-python -m tools.code_edit revert 0x00724A00
+dqxi tool tools.code_edit show 0x00724A00 > wordwrap.s     # edit the file
+dqxi tool tools.code_edit apply 0x00724A00 --asm wordwrap.s
+dqxi tool tools.code_edit list                             # what mod/code changes
+dqxi tool tools.code_edit revert 0x00724A00
 ```
 
 Rules the assembler enforces:
@@ -101,7 +103,7 @@ that changed the executable, `apply` refuses until you revert or redo them.
 
 1. Rebuild the patch in the translation repository
    (`python -m dq11tool.patchfile workspace --site docs/patch`).
-2. Run `python -m tools.game_version import en`, or click **Update** in the Game menu.
+2. Run `dqxi tool tools.game_version import en`, or click **Update** in the Game menu.
 
 The import switches to `original`, reads the patch and checks every source file against your
 retail extraction. It then derives everything again and switches back to `en` if that was

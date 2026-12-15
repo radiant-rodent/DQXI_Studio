@@ -787,7 +787,7 @@ impl Ctx {
         let patched = if !ops.is_empty() {
             let (patched, _results) = crate::level_records::apply_ops(&self.root, &raw, &ops).map_err(|e| Fail::Family(format!("record operation refused: {e}")))?;
             warnings.push(format!("{} record operation(s) applied; the level grew by {} bytes", ops.len(), group_signed(patched.len() as i64 - raw.len() as i64)));
-            warnings.push("Emulator-proven: an NPC record appended to its own array loads and appears in game (docs/LEVEL_FORMAT.md). Also proven: deleting actor records (an array element is removed, or the layer-mask byte +0x5F of a lone record is zeroed so the game skips it), exits and collision. Not yet proven: 68/120-byte placements.".into());
+            warnings.push("Emulator-proven: an NPC record appended to its own array loads and appears in game (docs/reference/LEVEL_FORMAT.md). Also proven: deleting actor records (an array element is removed, or the layer-mask byte +0x5F of a lone record is zeroed so the game skips it), exits and collision. Not yet proven: 68/120-byte placements.".into());
             let has = |k: &str| ops.iter().any(|o| o.get("op").and_then(|x| x.as_str()) == Some(k));
             if has("import") {
                 warnings.push("Records copied from another level (Add menu): the level decodes with them, but a record of a kind the level did not have is emulator-proven for a treasure chest (tools/emu/add_probe.py); other kinds are not.".into());
@@ -908,7 +908,7 @@ impl Ctx {
                     coll.set(if kind == "yhit" { "staged_yhit" } else { "staged" }, staged);
                 }
                 let who = if kind == "chit" { "hero" } else { "monster symbols" };
-                warnings.push(format!("{} shape edit(s) and {} added mesh(es) in {bg}_{kind}.rcb ({who}; proven in the emulator: docs/COLLISION.md)", mine.len(), my_boxes.len() + my_meshes.len()));
+                warnings.push(format!("{} shape edit(s) and {} added mesh(es) in {bg}_{kind}.rcb ({who}; proven in the emulator: docs/reference/COLLISION.md)", mine.len(), my_boxes.len() + my_meshes.len()));
             }
             result.set("collision", coll);
         }

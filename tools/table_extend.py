@@ -10,7 +10,7 @@ table is ``code.bin``: it hard-codes the retail row count of each id space in tw
 * *bound checks*: ``id < count`` before a row is read.
 
 Raising those constants to the new count, and growing **every** table of the id space by the same rows,
-makes the game accept the new ids (docs/NEW_IDS.md has the site lists and the emulator proofs).
+makes the game accept the new ids (docs/reference/NEW_IDS.md has the site lists and the emulator proofs).
 
 Id spaces
 ---------

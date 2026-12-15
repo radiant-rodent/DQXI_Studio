@@ -78,7 +78,7 @@ python -m tools.build
 ```
 
 `tools/build.py` reassembles `asm/` and compresses with the CTR BLZ codec. Any source-replacement
-path must keep the same verification gate. See `docs/CODE.md`.
+path must keep the same verification gate. See `docs/reference/CODE.md`.
 
 ## Safety
 

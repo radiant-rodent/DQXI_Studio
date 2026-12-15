@@ -562,7 +562,7 @@ impl ViewerApp {
         let gl = cc
             .gl
             .clone()
-            .expect("the DQXI Explorer & Editor needs the glow (OpenGL) backend");
+            .expect("DQXI Studio needs the glow (OpenGL) backend");
         let renderer = GlRenderer::new(gl).expect("failed to initialise the OpenGL renderer");
         let (tx, boot_rx) = channel();
         Data::spawn_indexers(dirs.clone(), tx);

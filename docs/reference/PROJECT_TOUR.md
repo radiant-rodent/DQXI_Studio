@@ -6,8 +6,8 @@
 This page is the map. Read it once and you know which folder to open for any job: data,
 assets, scripts, native code, the editor, or the export pipeline.
 
-- New to the project? Start with [GETTING_STARTED.md](GETTING_STARTED.md), then make a
-  [first mod in 10 minutes](FIRST_MOD.md).
+- New to the project? Start with [GETTING_STARTED.md](../GETTING_STARTED.md), then make a
+  [first mod in 10 minutes](../FIRST_MOD.md).
 - Want to edit something specific? [EDITING.md](EDITING.md) is the per-asset cheat sheet.
 - Want to read the engine? §4 below is the guided tour into `decomp/readable/`.
 
@@ -103,26 +103,26 @@ Counts are from `symbols.json` (after stripping `maybe_`):
 
 | Prefix | Domain | Count | Example readable file |
 |---|---|---:|---|
-| `Ui_` | windows, menus, message boxes, widgets, screens | 6,432 | [`Ui_MessageCmd_ShowPlainTextRecord`](../decomp/readable/recovered/Ui_MessageCmd_ShowPlainTextRecord_003b4d94.c) |
-| `Field_` | field/world logic: NPCs, locators, scene objects, triggers | 2,516 | [`Field_NpcAction_Patrol_Update`](../decomp/readable/recovered/Field_NpcAction_Patrol_Update_0039be5c.c) |
-| `Battle_` + `BattleScene_` | turn-based battle logic and its 3D presentation | 1,537 | [`Battle_UpdatePhaseState`](../decomp/readable/functions/Battle_UpdatePhaseState_0016d58c.c) |
-| `Gfx_` | GPU/display: command buffers, framebuffers, sprites, resources | 1,393 | [`maybe_Gfx_ProcessFrame`](../decomp/readable/functions/maybe_Gfx_ProcessFrame_00113a50.c) |
-| `Sound_` + `Snd_` | sound system: streams, channels, players, 3D panning | 681 | [`maybe_Snd_ChannelWorker`](../decomp/readable/functions/maybe_Snd_ChannelWorker_0011f3c0.c) |
-| `std_` | runtime support: memory ops, strings, formats, sorts, state sequences | 590 | [`std_StateSequence01_Tick`](../decomp/readable/functions/std_StateSequence01_Tick_006c9708.c) |
-| `Script_` + `Sq_` | Squirrel VM, script natives/bindings | 595 | [`Script_BindFieldNatives`](../decomp/readable/functions/Script_BindFieldNatives_0024f1d0.c) |
-| `Actor_` + `Actor2D_` + `ActorAction_` | actor objects, parts, action sequences | 517 | [`Actor_Node_SetVisibleAll`](../decomp/readable/recovered/Actor_Node_SetVisibleAll_00166b7c.c) |
-| `Text_` + `Message_` + `Font_` | text layout, control tags, glyph caches, message args | 463 | [`Font_GlyphCache_Ctor`](../decomp/readable/recovered/Font_GlyphCache_Ctor_0054dfc8.c) |
+| `Ui_` | windows, menus, message boxes, widgets, screens | 6,432 | [`Ui_MessageCmd_ShowPlainTextRecord`](../../decomp/readable/recovered/Ui_MessageCmd_ShowPlainTextRecord_003b4d94.c) |
+| `Field_` | field/world logic: NPCs, locators, scene objects, triggers | 2,516 | [`Field_NpcAction_Patrol_Update`](../../decomp/readable/recovered/Field_NpcAction_Patrol_Update_0039be5c.c) |
+| `Battle_` + `BattleScene_` | turn-based battle logic and its 3D presentation | 1,537 | [`Battle_UpdatePhaseState`](../../decomp/readable/functions/Battle_UpdatePhaseState_0016d58c.c) |
+| `Gfx_` | GPU/display: command buffers, framebuffers, sprites, resources | 1,393 | [`maybe_Gfx_ProcessFrame`](../../decomp/readable/functions/Gfx_ProcessFrame_00113a50.c) |
+| `Sound_` + `Snd_` | sound system: streams, channels, players, 3D panning | 681 | [`maybe_Snd_ChannelWorker`](../../decomp/readable/functions/Gfx_IpcWorker_0011f3c0.c) |
+| `std_` | runtime support: memory ops, strings, formats, sorts, state sequences | 590 | [`std_StateSequence01_Tick`](../../decomp/readable/functions/std_StateSequence01_Tick_006c9708.c) |
+| `Script_` + `Sq_` | Squirrel VM, script natives/bindings | 595 | [`Script_BindFieldNatives`](../../decomp/readable/functions/Script_BindFieldNatives_0024f1d0.c) |
+| `Actor_` + `Actor2D_` + `ActorAction_` | actor objects, parts, action sequences | 517 | [`Actor_Node_SetVisibleAll`](../../decomp/readable/recovered/Actor_Node_SetVisibleAll_00166b7c.c) |
+| `Text_` + `Message_` + `Font_` | text layout, control tags, glyph caches, message args | 463 | [`Font_GlyphCache_Ctor`](../../decomp/readable/recovered/Font_GlyphCache_Ctor_0054dfc8.c) |
 | `Field2D_` + `Battle2DUnit_` + `Ui3D_` | the 2D presentation layers (`Actor2D_` is counted above) | 371 | — |
-| `Container_` | vectors, maps, lists, handles, hash maps | 251 | [`Container_HashMap_FindEntry`](../decomp/readable/functions/Container_HashMap_FindEntry_00178800.c) |
-| `Model_` + `Anim_` + `Effect_` + `Fx_` | model/mesh/animation/effect handling | 599 | [`Gfx_Mesh_AllocSubmeshBuffers`](../decomp/readable/functions/Gfx_Mesh_AllocSubmeshBuffers_0065b310.c) |
-| `Svc_` + `Os_` + `Mem_` | CTR kernel services, threads/events, heaps | 498 | [`Os_ThreadEntry`](../decomp/readable/functions/Os_ThreadEntry_0011cc30.c) |
-| `Menu_` + `Item_` + `Party_` + `FieldParty_` | game-facing menus and party state | 483 | [`Party_InitMemberSlots`](../decomp/readable/recovered/Party_InitMemberSlots_0018d504.c) |
-| `Fs_` + `Pack_` + `Data_` | file system, archive mounts, PACK handles, master tables | 239 | [`Fs_Sarc_FindFile`](../decomp/readable/functions/Fs_Sarc_FindFile_00535fa4.c) |
+| `Container_` | vectors, maps, lists, handles, hash maps | 251 | [`Container_HashMap_FindEntry`](../../decomp/readable/functions/Container_HashMap_FindEntry_00178800.c) |
+| `Model_` + `Anim_` + `Effect_` + `Fx_` | model/mesh/animation/effect handling | 599 | [`Gfx_Mesh_AllocSubmeshBuffers`](../../decomp/readable/functions/Gfx_Mesh_AllocSubmeshBuffers_0065b310.c) |
+| `Svc_` + `Os_` + `Mem_` | CTR kernel services, threads/events, heaps | 498 | [`Os_ThreadEntry`](../../decomp/readable/functions/Os_ThreadEntry_0011cc30.c) |
+| `Menu_` + `Item_` + `Party_` + `FieldParty_` | game-facing menus and party state | 483 | [`Party_InitMemberSlots`](../../decomp/readable/recovered/Party_InitMemberSlots_0018d504.c) |
+| `Fs_` + `Pack_` + `Data_` | file system, archive mounts, PACK handles, master tables | 239 | [`Fs_Sarc_FindFile`](../../decomp/readable/functions/Fs_Sarc_FindFile_00535fa4.c) |
 | `Video_` | BGM/movie (VLC-style) streaming | 176 | — |
-| `Event_` + `Cutscene_` | event/cutscene command handlers | 184 | [`Event_Handler_TriggerCommand7`](../decomp/readable/recovered/Event_Handler_TriggerCommand7_003b3f68.c) |
-| `Camera_` | camera controllers and descriptors | 106 | [`Camera_FollowController_Setup`](../decomp/readable/recovered/Camera_FollowController_Setup_003ea63c.c) |
-| `Monster_` | monster field behaviour | 98 | [`Monster_FieldBehaviour_UpdateChase`](../decomp/readable/recovered/maybe_Monster_FieldBehaviour_UpdateChase_003af004.c) |
-| `Casino_`, `Save_`, `Input_`/`Hid_`, `Game_`, `Work_` | minigames, save data, pad input, global game state, flag work | 226 | [`Save_SetParamSavePackName`](../decomp/readable/recovered/Save_SetParamSavePackName_0025dd40.c) |
+| `Event_` + `Cutscene_` | event/cutscene command handlers | 184 | [`Event_Handler_TriggerCommand7`](../../decomp/readable/recovered/Event_Handler_TriggerCommand7_003b3f68.c) |
+| `Camera_` | camera controllers and descriptors | 106 | [`Camera_FollowController_Setup`](../../decomp/readable/recovered/Camera_FollowController_Setup_003ea63c.c) |
+| `Monster_` | monster field behaviour | 98 | [`Monster_FieldBehaviour_UpdateChase`](../../decomp/readable/recovered/maybe_Field_Actor_UpdateSteering_003af004.c) |
+| `Casino_`, `Save_`, `Input_`/`Hid_`, `Game_`, `Work_` | minigames, save data, pad input, global game state, flag work | 226 | [`Save_SetParamSavePackName`](../../decomp/readable/recovered/Save_SetParamSavePackName_0025dd40.c) |
 
 Anything else (`pGl_`, `tEb_`, 4-letter names …) is either still unnamed or a Ghidra artefact —
 check `symbols.json` for its entry before trusting it.
@@ -144,7 +144,7 @@ check `symbols.json` for its entry before trusting it.
 | Save & persistence | `0x00105500`–`0x00723438` | 428 | 210 |
 | General procedures (runtime/`std_`/shared) | `0x00100000`–`0x00723EF0` | 3,274 | 1,791 |
 
-The same numbers, live, are on the [progress page](../progress/progress.html). The Ghidra tree
+The same numbers, live, are on the [progress page](../../progress/progress.html). The Ghidra tree
 also has a folder view in `decomp/ghidra/by_subsystem/` (coarser: most files sit in
 `General_Procedures` — prefer the readable tree plus this section).
 
@@ -157,28 +157,28 @@ the evidence behind the name and the confidence.
 
 ### 4.1 Boot and the main loop
 
-1. **Reset** — [`ResetVector`](../decomp/readable/functions/ResetVector_00100000.c) is the
+1. **Reset** — [`ResetVector`](../../decomp/readable/functions/ResetVector_00100000.c) is the
    CTR entry vector (36 bytes, from `asm/start.s`); the bring-up path around it is
-   [`Engine_Initialize`](../decomp/readable/functions/Engine_Initialize_00101b74.c). The last boot step,
-   [`maybe_Os_RunLateBootSetup`](../decomp/readable/functions/maybe_Os_RunLateBootSetup_00102874.c),
+   [`Engine_Initialize`](../../decomp/readable/functions/Engine_Initialize_00101b74.c). The last boot step,
+   [`maybe_Os_RunLateBootSetup`](../../decomp/readable/functions/Os_RunLateBootSetup_00102874.c),
    "brings up the SDK sync layer, clamps the committed memory size, creates the application heap
    and finishes the allocator" — it has no callers except the reset path.
-2. **Engine bring-up** — [`Engine_Initialize`](../decomp/readable/functions/Engine_Initialize_00101b74.c)
+2. **Engine bring-up** — [`Engine_Initialize`](../../decomp/readable/functions/Engine_Initialize_00101b74.c)
    (`void Engine_Initialize(void)`, 3,192 bytes) initialises the heap system and then lazily
    creates every global singleton (resource caches, renderer, sound, task pool, input) with a
    repeated *init-flag + aligned size + allocate + construct* pattern.
 3. **Each frame** —
-   [`maybe_Engine_DispatchFrameCallbacks`](../decomp/readable/functions/maybe_Engine_DispatchFrameCallbacks_00102ba4.c)
+   [`maybe_Engine_DispatchFrameCallbacks`](../../decomp/readable/functions/Engine_DispatchFrameCallbacks_00102ba4.c)
    is documented as the **main-loop callback dispatcher**: it runs registered `{fn, arg}`
    callbacks from the frame-begin / render / frame-end arrays rooted at `g_00102EB0`.
    The rendering half of the frame is driven by
-   [`maybe_Gfx_ProcessFrame`](../decomp/readable/functions/maybe_Gfx_ProcessFrame_00113a50.c),
+   [`maybe_Gfx_ProcessFrame`](../../decomp/readable/functions/Gfx_ProcessFrame_00113a50.c),
    which services the vblank callbacks, runs the pending command list and dispatches a
    pause/resume/sleep/wake state machine.
-4. **Pacing** — [`Gfx_WaitFrameInterval`](../decomp/readable/functions/Gfx_WaitFrameInterval_00108430.c),
-   [`Gfx_Display_PresentFrame`](../decomp/readable/functions/Gfx_Display_PresentFrame_00104dc0.c),
+4. **Pacing** — [`Gfx_WaitFrameInterval`](../../decomp/readable/functions/Gfx_WaitFrameInterval_00108430.c),
+   [`Gfx_Display_PresentFrame`](../../decomp/readable/functions/Gfx_Display_PresentFrame_00104dc0.c),
    `Gfx_SwapFrameBuffers`.
-5. **Shutdown** — [`Engine_ShutdownAllSubsystems`](../decomp/readable/functions/Engine_ShutdownAllSubsystems_00694e18.c)
+5. **Shutdown** — [`Engine_ShutdownAllSubsystems`](../../decomp/readable/functions/Engine_ShutdownAllSubsystems_00694e18.c)
    unmounts archives, tears down OS sync, display and input.
 
 > Honesty note: the dispatcher names are `maybe_` (confidence 0.30–0.50). The frame-loop *story*
@@ -189,21 +189,21 @@ the evidence behind the name and the confidence.
 
 The engine runs its flows as **state sequences**: a generic template instantiated ~85 times as
 `std_StateSequenceNN_{Tick,ChangeState,SetState,Delete}` (files in
-[`decomp/readable/functions/`](../decomp/readable/) prefixed `std_StateSequence`). Each instance
+[`decomp/readable/functions/`](../../decomp/readable) prefixed `std_StateSequence`). Each instance
 owns a vtable of state records; e.g.
-[`std_StateSequence01_Tick`](../decomp/readable/functions/std_StateSequence01_Tick_006c9708.c)
+[`std_StateSequence01_Tick`](../../decomp/readable/functions/std_StateSequence01_Tick_006c9708.c)
 calls the virtual `ChangeState` first and only advances the state timer when no transition
 happened (a transition freezes the clock for that frame). Its doc comment names the owning
 object (`maybe_Ui_BigScreen_Ctor`) and the vtable (`0x0075AC30`, table #33).
 
 Where the sequences are used:
 
-- **Battle scene**: [`maybe_BattleScene_UpdateState`](../decomp/readable/functions/maybe_BattleScene_UpdateState_00606234.c)
+- **Battle scene**: [`maybe_BattleScene_UpdateState`](../../decomp/readable/functions/BattleScene_UpdateState_00606234.c)
   and friends at `0x006062xx` (model layout, transitions, command widgets).
 - **UI screens**: hundreds of `Ui_Window_GotoState…` / `Ui_Screen_…` functions (the window/state
   pattern is described per-file in their comments).
 - **Global predicate**:
-  [`maybe_Game_IsSceneBusy`](../decomp/readable/functions/maybe_Game_IsSceneBusy_004af5e4.c)
+  [`maybe_Game_IsSceneBusy`](../../decomp/readable/functions/Field_Prop_IsEventSlotFree_004af5e4.c)
   — "true while GameWork's state object reports a non-zero value, i.e. an event/menu/scene is
   occupying the game"; callers use it to suppress field-object actions.
 - **Field/map state**: `Field_MapState*`, `Field_*NotifySceneEvent*` functions.
@@ -212,21 +212,21 @@ Where the sequences are used:
 
 Per frame:
 
-1. [`Battle_Update`](../decomp/readable/functions/Battle_Update_0016e3e0.c)
+1. [`Battle_Update`](../../decomp/readable/functions/Battle_Update_0016e3e0.c)
    `void Battle_Update(BattleManager* self)` — the main battle update: clears finished command
    objects, runs the queued action processing, executes the AI pass, resolves the action queue,
    updates camera/scene hooks, advances phase counters and hands off to the next state when the
    battle is over. It is called from the battle state machine at `0x00606xxx`.
-2. [`Battle_UpdatePhaseState`](../decomp/readable/functions/Battle_UpdatePhaseState_0016d58c.c)
+2. [`Battle_UpdatePhaseState`](../../decomp/readable/functions/Battle_UpdatePhaseState_0016d58c.c)
    derives the **phase byte** (`self+0xbc`, values 0..8) from virtual predicates on the manager's
    vtable, so the update can branch on a single state value (turn order, command input, action
    resolution, victory/defeat…).
 3. The action queue:
-   [`Battle_UpdateActionQueue`](../decomp/readable/functions/Battle_UpdateActionQueue_0016e75c.c),
-   [`maybe_Battle_Start`](../decomp/readable/functions/maybe_Battle_Start_0016e65c.c),
-   [`Battle_ExecuteItemAction`](../decomp/readable/recovered/Battle_ExecuteItemAction_0016dfa8.c),
+   [`Battle_UpdateActionQueue`](../../decomp/readable/functions/Battle_UpdateActionQueue_0016e75c.c),
+   [`maybe_Battle_Start`](../../decomp/readable/functions/Battle_Start_0016e65c.c),
+   [`Battle_ExecuteItemAction`](../../decomp/readable/recovered/Battle_ExecuteItemAction_0016dfa8.c),
    target selection modes
-   [`Battle_SelectTargetsMode2`](../decomp/readable/recovered/Battle_SelectTargetsMode2_00173b90.c)
+   [`Battle_SelectTargetsMode2`](../../decomp/readable/recovered/Battle_SelectTargetsMode2_00173b90.c)
    … `Mode6`.
 4. Presentation is `BattleScene_*` (§4.2) plus `Ui_*` battle windows.
 
@@ -239,12 +239,12 @@ fights are Squirrel packs under `game_assets/scripts/`.
 ### 4.4 Script VM and native bindings
 
 - **VM core**: the game embeds a Squirrel 2.2 VM. `Sq_*` functions are the VM itself;
-  [`Script_Vm_InitTables`](../decomp/readable/functions/Script_Vm_InitTables_00247c68.c) builds
+  [`Script_Vm_InitTables`](../../decomp/readable/functions/Script_Vm_InitTables_00247c68.c) builds
   the VM header ("the classic VM state block of the Squirrel reference implementation") and
-  [`Script_Vm_RegisterDefaultDelegates`](../decomp/readable/functions/Script_Vm_RegisterDefaultDelegates_00245fd0.c)
+  [`Script_Vm_RegisterDefaultDelegates`](../../decomp/readable/functions/Script_Vm_RegisterDefaultDelegates_00245fd0.c)
   installs default delegates.
 - **Native bindings**: `Script_Bind*Natives` functions register the engine functions scripts may
-  call. [`Script_BindFieldNatives`](../decomp/readable/functions/Script_BindFieldNatives_0024f1d0.c)
+  call. [`Script_BindFieldNatives`](../../decomp/readable/functions/Script_BindFieldNatives_0024f1d0.c)
   registers **41 named field natives** (`LoadField`, `LoadBattleFunc`, `SetWeather`,
   `SetScenarioWeather`, camera-shake helpers …) through `Sq_BindNativeMethod`. Others:
   `Script_BindActorNatives`, `Script_BindUiMessageNatives`, `Script_BindDebugMenuNatives`,
@@ -258,21 +258,21 @@ fights are Squirrel packs under `game_assets/scripts/`.
 
 ### 4.5 File system, packs and tables
 
-- **Mounting**: [`Fs_MountDefaultArchives`](../decomp/readable/functions/Fs_MountDefaultArchives_00104240.c)
+- **Mounting**: [`Fs_MountDefaultArchives`](../../decomp/readable/functions/Fs_MountDefaultArchives_00104240.c)
   lazily mounts the built-in archives once; `Fs_MountByName`/`Fs_UnmountByName` and the
   `Fs_CacheSet_*` family (see
-  [`Fs_CacheSet_UpdateEntries`](../decomp/readable/functions/Fs_CacheSet_UpdateEntries_00104520.c))
+  [`Fs_CacheSet_UpdateEntries`](../../decomp/readable/functions/Fs_CacheSet_UpdateEntries_00104520.c))
   run the cache/eviction policy.
-- **Inside an archive**: [`Fs_Sarc_FindFile`](../decomp/readable/functions/Fs_Sarc_FindFile_00535fa4.c)
+- **Inside an archive**: [`Fs_Sarc_FindFile`](../../decomp/readable/functions/Fs_Sarc_FindFile_00535fa4.c)
   is the classic SARC lookup — SFAT hash, binary search, string compare.
-- **Master data**: [`Pack_LoadMasterTables`](../decomp/readable/recovered/Pack_LoadMasterTables_00120464.c)
+- **Master data**: [`Pack_LoadMasterTables`](../../decomp/readable/recovered/Pack_LoadMasterTables_00120464.c)
   is the boot-time loader that resolves every core BXON table (`item`, `player_param_*`,
   `scenario_param_*`, level/area, sound groups, NG words …) by literal name into the data
   singleton. That is why a table edit lands in RAM the moment the game boots.
 - **On disk**: the RomFS is `game_data/romfs/`; exploded members are `game_data/packs/`;
   compressed members (`.paca`, e.g. `syscmn.pack`) are decompressed/recompressed by the patch
   tools. Your edits go to `mod/romfs/<same path>` and out through
-  `tools/export_mod.py` ([EXPORT.md](EXPORT.md)).
+  `tools/export_mod.py` ([EXPORT.md](EXPORT_DETAILS.md)).
 
 ### 4.6 Rendering and UI
 
@@ -283,11 +283,11 @@ fights are Squirrel packs under `game_assets/scripts/`.
 - **Models/animation**: `Model_*`, `Anim_*`, `Gfx_Mesh_*` — asset side in
   [ASSETS.md](ASSETS.md) (BCH → glTF/OBJ, same-size write-back).
 - **Text**: `Text_*` lays lines out and decodes control tags
-  ([`Text_Style_Decode`](../decomp/readable/recovered/Text_Style_Decode_001926d4.c));
-  [`Font_GlyphCache_Ctor`](../decomp/readable/recovered/Font_GlyphCache_Ctor_0054dfc8.c) runs
+  ([`Text_Style_Decode`](../../decomp/readable/recovered/Text_Style_Decode_001926d4.c));
+  [`Font_GlyphCache_Ctor`](../../decomp/readable/recovered/Font_GlyphCache_Ctor_0054dfc8.c) runs
   the glyph cache; `Ui_*` builds the windows around it.
 - **UI widgets**: `Ui_*` is the largest subsystem (6,432). Widgets draw via
-  [`Ui_WidgetGroup_DispatchDraw`](../decomp/readable/recovered/Ui_WidgetGroup_DispatchDraw_001a5f28.c),
+  [`Ui_WidgetGroup_DispatchDraw`](../../decomp/readable/recovered/Ui_WidgetGroup_DispatchDraw_001a5f28.c),
   windows are state machines (§4.2), and layouts come from BFLYT/BFLAN JSON
   (`game_assets/layouts/`, [ASSETS.md](ASSETS.md)).
 
@@ -297,9 +297,9 @@ fights are Squirrel packs under `game_assets/scripts/`.
 - **Save** (`Save_`, `src/save/`): slot tasks, password restoration codes; data model in `Save_and_Persistence`.
 - **Input** (`Input_`/`Hid_`, `src/hid/pad.c`): calibrated pad reader at `0x0011AD3C`.
 - **Field & actors** (`Field_`/`Actor_`, `src/field/`): NPCs patrol/walk/talk
-  ([`Field_NpcAction_Patrol_Update`](../decomp/readable/recovered/Field_NpcAction_Patrol_Update_0039be5c.c)),
+  ([`Field_NpcAction_Patrol_Update`](../../decomp/readable/recovered/Field_NpcAction_Patrol_Update_0039be5c.c)),
   scene objects spawn from `level3d.bxon` placement records (Level Editor).
-- **Party** (`Party_`): member slots ([`Party_InitMemberSlots`](../decomp/readable/recovered/Party_InitMemberSlots_0018d504.c)),
+- **Party** (`Party_`): member slots ([`Party_InitMemberSlots`](../../decomp/readable/recovered/Party_InitMemberSlots_0018d504.c)),
   growth tables `game_assets/tables/syscmn/player_param_*.json`.
 
 ---
@@ -311,10 +311,10 @@ fights are Squirrel packs under `game_assets/scripts/`.
 | Item prices, monster stats, spells, shops, EXP curve | `game_assets/tables/**.json` (42 tables have field names) | `tools/table_edit.py` / Studio **Tables** | [EDITING.md § tables](EDITING.md#tables) |
 | Dialogue & messages (792 banks, 68,316 strings) | `game_assets/text/banks/**.json` | `tools/text_tool.py` / Studio **Dialogues** | [EDITING.md § text](EDITING.md#text-and-dialogue) |
 | Scripts (events, cutscenes, quests) | `game_assets/scripts/packs/script/<area>/*.nut` | `tools/script_build.py` / Studio **Scripts** | [SCRIPTS.md](SCRIPTS.md) |
-| Level object placement | `game_assets/maps/<map>/`, `editor_projects/` | Level Editor (`run_editor.bat`) / `tools/patch_game.py` | [EDITOR.md](EDITOR.md) |
+| Level object placement | `game_assets/maps/<map>/`, `editor_projects/` | Level Editor (`run_editor.bat`) / `tools/patch_game.py` | [EDITOR.md](../EDITOR.md) |
 | Textures / models / audio / UI layouts | `game_assets/{textures,models,audio,layouts}/` | `tools/asset_replace.py` (Studio **Export…/Replace…**) | [EDITING.md § replacing](EDITING.md#replacing-assets-in-dqxi-studio) |
 | Native code | `src/replacements/*.c` (then `tools/build.py`) | `tools/build_c_replacement.py` | [SOURCE_REPLACEMENT.md](SOURCE_REPLACEMENT.md) |
-| Anything → SD card / cartridge / CIA | `mod/` | `tools/export_mod.py` (`run_export.bat`) | [EXPORT.md](EXPORT.md) |
+| Anything → SD card / cartridge / CIA | `mod/` | `tools/export_mod.py` (`run_export.bat`) | [EXPORT.md](EXPORT_DETAILS.md) |
 
 ---
 
@@ -350,7 +350,7 @@ command is in [EDITING.md](EDITING.md).
 Solid (tested on every run):
 
 - the bit-matching build (`python -m tools.build`, verified above); the 223-test suite in
-  `tests/run_all.py` (see [progress](../progress/progress.html) and the done reports for the latest run);
+  `tests/run_all.py` (see [progress](../../progress/progress.html) and the done reports for the latest run);
 - asset round-trips: every named table field (235,769 writes), all 792 text banks, all 769
   scripts rebuild byte-identically;
 - the export path: an empty mod rebuilds the retail cartridge byte for byte, and every export is
@@ -363,7 +363,7 @@ Hypotheses to check before relying on them:
   with *no* field layouts yet.
 - A handful of "functions" are Ghidra split fragments or literal-pool words (~200 entries).
 - Emulator runs prove an edit executes; only your own console proves hardware acceptance
-  ([EXPORT.md §9/§10](EXPORT.md)).
+  ([EXPORT.md §9/§10](EXPORT_DETAILS.md)).
 
-Start from [`progress/progress.html`](../progress/progress.html) whenever you want the current
+Start from [`progress/progress.html`](../../progress/progress.html) whenever you want the current
 numbers — it is regenerated after every finished task.

@@ -1,6 +1,6 @@
 @echo off
 rem ---------------------------------------------------------------------------
-rem  DQXI Level Editor - builds the Rust app if needed, then opens the editor.
+rem  DQXI Studio - builds the Rust app if needed, then opens the editor.
 rem  On a fresh clone the editor opens its setup wizard (game dump, data build);
 rem  it runs on the Rust tools (dqxi.exe), no Python needed. See also: dqxi setup
 rem ---------------------------------------------------------------------------
@@ -28,7 +28,7 @@ if not exist "%EXE%" goto failed
 set "DQXI_START_SECTION=editor"
 rem optional machine-local settings (project root, start map ...)
 if exist "%~dp0run_editor.local.bat" call "%~dp0run_editor.local.bat"
-echo Starting DQXI Level Editor. Close this window to stop it.
+echo Starting DQXI Studio. Close this window to stop it.
 echo.
 "%EXE%" %*
 exit /b %errorlevel%

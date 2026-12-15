@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grow a retail BCH model: replace one draw call's vertex / index buffers with bigger ones (docs/MODEL_IMPORT.md).
+"""Grow a retail BCH model: replace one draw call's vertex / index buffers with bigger ones (docs/reference/MODEL_IMPORT.md).
 
 A BCH is a header, string, command and raw-data sections followed by a relocation table. A draw call is a PICA command sequence:
 register 0x203 = vertex buffer address, 0x227 = index buffer address, 0x228 = index count, 0x22F = draw. The address words hold

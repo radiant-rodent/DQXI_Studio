@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Battle stage and battle music of a level, and the music list (docs/EDITOR_LEVEL_EVENTS_PLAN.md EV4).
+"""Battle stage and battle music of a level, and the music list (docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md EV4).
 
 * **Random-encounter battle stage**: every hero collision triangle (``<bg>_chit.rcb``, 4th u16 of a triangle) carries an
   attribute = row of ``gamecmn/field_material.bxon`` (6 bytes: u16 battle background level id, then footstep sound bytes).

@@ -534,7 +534,7 @@ def cmd_save_mod(args) -> int:
     info = stage_member(pack_name, member, patched, ROOT / "mod", work_dir=ROOT / "build" / "staged")
     print(f"{pack_name} rebuilt with {member}: {info['size']:,} bytes "
           f"(retail {info['original_size']:,}) -> {Path(info['mod_file']).relative_to(ROOT)}")
-    print("export it with: python tools/export_mod.py --target luma   (see docs/REBUILD.md)")
+    print("export it with: python tools/export_mod.py --target luma   (see docs/reference/REBUILD.md)")
     return 0
 
 

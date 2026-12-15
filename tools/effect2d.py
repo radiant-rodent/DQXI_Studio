@@ -18,7 +18,7 @@ and refreshes game_assets/maps/sprites2d.json so the Level Editor animates the n
 
 Pack member names are looked up by a 64-bit FNV-1 hash of the name (checked against the retail packs); the
 header word +0x14 is the CRC-32 of the pack from +0x18. New RomFS files load through Azahar's LayeredFS (new map
-packs are emulator-proven, docs/NEW_IDS.md); a real 3DS with Luma is not checked.
+packs are emulator-proven, docs/reference/NEW_IDS.md); a real 3DS with Luma is not checked.
 
     python -m tools.effect2d stage --mod mod          copy every registered sheet into the mod
     python -m tools.effect2d list

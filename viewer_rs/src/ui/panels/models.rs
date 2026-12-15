@@ -1072,7 +1072,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             ui.label(theme::faint_label("replace draw"));
                             ui.add(egui::DragValue::new(&mut panel.import_draw).range(0..=200));
                             if crate::ui::widgets::btn(ui, "Import OBJ -> BCH")
-                                .on_hover_text("Replaces that draw's geometry with the OBJ (tools/model_import.py, docs/MODEL_IMPORT.md); writes build/exports/models/<name>_import.bch")
+                                .on_hover_text("Replaces that draw's geometry with the OBJ (tools/model_import.py, docs/reference/MODEL_IMPORT.md); writes build/exports/models/<name>_import.bch")
                                 .clicked()
                             {
                                 if let Some(bch) = source_bch(&root, &model.rel_dir, &model.name) {

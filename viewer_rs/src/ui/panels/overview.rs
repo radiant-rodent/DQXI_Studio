@@ -331,7 +331,7 @@ fn advanced(app: &mut ViewerApp, ui: &mut egui::Ui) {
 }
 
 /// Common edits for someone new to the project: what to run, one click to copy
-/// it. Each line matches a row of docs/EDITING.md.
+/// it. Each line matches a row of docs/reference/EDITING.md.
 pub(crate) const HOW_DO_I: &[(&str, &str)] = &[
     ("Change an item's price", "dqxi table set syscmn/item.json \"Medicinal herb\" buy_price 5 --out build/item.bxon"),
     ("Export your mod (Luma / 3DS / CIA)", "run_export.bat  (or: dqxi export --target luma)"),
@@ -345,10 +345,10 @@ pub(crate) const HOW_DO_I: &[(&str, &str)] = &[
 fn how_do_i(app: &mut ViewerApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(theme::heading("How do I\u{2026}"));
-        if crate::ui::widgets::btn(ui, "Open the editing guide").on_hover_text("docs/EDITING.md").clicked() {
+        if crate::ui::widgets::btn(ui, "Open the editing guide").on_hover_text("docs/reference/EDITING.md").clicked() {
             let guide = app.dirs.root.join("docs").join("EDITING.md");
             app.status = match std::process::Command::new("explorer").arg(&guide).spawn() {
-                Ok(_) => "opened docs/EDITING.md".into(),
+                Ok(_) => "opened docs/reference/EDITING.md".into(),
                 Err(e) => format!("cannot open {}: {e}", guide.display()),
             };
         }

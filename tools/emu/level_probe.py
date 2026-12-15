@@ -2,7 +2,7 @@
 """Perturb-and-observe for level data: patch level3d.bxon files, boot Azahar, load the test save, look.
 
 The level format has no names in the binary, so what a record word does is found by changing it and
-watching the game (docs/LEVEL_FORMAT.md).  This stages edited level files as a LayeredFS mod, plays the
+watching the game (docs/reference/LEVEL_FORMAT.md).  This stages edited level files as a LayeredFS mod, plays the
 proven "Cobblestone" save (the field scene of the emulator cases) and reports
 
   * which level packs the game actually opened (Azahar logs every replaced file it serves),

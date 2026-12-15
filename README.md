@@ -62,9 +62,9 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 
 | | |
 |---|---|
-| ![Custom room](docs/images/custom_room_demo.png) | ![Shop price edit](docs/images/emu/table_shop_list.png) |
+| ![Custom room](docs/images/readme/custom_room.png) | ![Shop price edit](docs/images/readme/shop_price.png) |
 | A custom room running in the game | An edited item price in a shop |
-| ![Script edit](docs/images/emu/script_source_book.png) | ![New monster](docs/images/custom_room_monster.png) |
+| ![Script edit](docs/images/readme/script_edit.png) | ![New monster](docs/images/readme/monster_room.png) |
 | A recompiled script changing a line | A monster placed in a new room |
 
 ---
@@ -74,12 +74,13 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 **You need:** Windows, [Rust](https://rustup.rs), and a decrypted `.3ds` dump of your cartridge.
 
 1. Double-click **`run_editor.bat`**. The first start builds the app (a few minutes).
-2. The setup wizard asks for your game dump and unpacks it (about 25 GB, around 5 minutes).
+2. The setup wizard asks for your game dump and unpacks it (about 25 GB, 5 to 15 minutes).
 3. The editor opens. Pick a map and start editing.
 
 You can reopen the wizard any time under **Help > Setup wizard**.
 
-New here? Try **[Your first mod in 10 minutes](docs/FIRST_MOD.md)**.
+New here? Try **[Your first mod](docs/FIRST_MOD.md)**. Step-by-step install help is in
+[Getting started](docs/GETTING_STARTED.md).
 
 ---
 
@@ -87,7 +88,7 @@ New here? Try **[Your first mod in 10 minutes](docs/FIRST_MOD.md)**.
 
 | Target | Use it for |
 |---|---|
-| **Emulator** | Quick testing from the **Playtest** panel |
+| **Emulator** | Quick testing from the **Export & Play** panel |
 | **Luma3DS folder** | Copy to your SD card and play on a modded 3DS |
 | **`.3ds` / `.cia`** | A full rebuilt game image |
 
@@ -98,13 +99,11 @@ Exports are checked for real-hardware limits (Old 3DS memory, ARMv6K instruction
 ## Docs
 
 - [Getting started](docs/GETTING_STARTED.md)
+- [Your first mod](docs/FIRST_MOD.md)
 - [Editor guide](docs/EDITOR.md)
-- [Editing data](docs/EDITING.md)
-- [Building a custom room](docs/CUSTOM_ROOM.md)
-- [Exporting](docs/EXPORT.md)
-- [Native code](docs/CODE.md)
-- [Project tour](docs/PROJECT_TOUR.md)
-- [All guides](docs/README.md)
+- [Export](docs/EXPORT.md)
+- [Game versions](docs/GAME_VERSIONS.md)
+- [File formats and research notes](docs/README.md#reference)
 
 ---
 
@@ -112,12 +111,20 @@ Exports are checked for real-hardware limits (Old 3DS memory, ARMv6K instruction
 
 ```
 viewer_rs/     DQXI Studio and the dqxi command-line tool (Rust)
+docs/          guides and reference
+decomp/        function names and summaries for the decompiled C
+symbols.json   names and types for the game executable
+tools/         the older Python tools, kept for the decompilation work
+```
+
+Created on your PC, not part of the repository:
+
+```
+game_data/     the unpacked cartridge
+game_assets/   editable versions of every asset
+asm/           full disassembly, rebuilds the original code byte for byte
 mod/           your changes, mirroring the game's file paths
 out/           exported builds
-game_assets/   editable versions of every asset
-decomp/        readable C for the game executable
-asm/           full disassembly, rebuilds the original code byte for byte
-docs/          guides
 ```
 
 ---

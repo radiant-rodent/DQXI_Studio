@@ -81,7 +81,7 @@ def encounter_keys() -> set[int]:
     return _ENC_KEYS
 
 
-# Encounter records of a layer container (docs/ENCOUNTERS.md). Each starts with three (count, self-relative pointer)
+# Encounter records of a layer container (docs/reference/ENCOUNTERS.md). Each starts with three (count, self-relative pointer)
 # lists of 12-byte entries {u32 encounter A, u32 encounter B, u32 condition word}; list 0/1/2 hold ids that start
 # x0/x1/x2 (read as the three story phases). kind, container field, record size, centre, size (or None), key word.
 _ENC_KINDS = {
@@ -134,7 +134,7 @@ def _encounter_object(path: str, size, off: int, raw: bytes) -> dict | None:
         else:
             scale = [1.0, 1.0, 1.0]
     # the three story-phase list heads (count, self-relative pointer from head+4): pointing an empty list at a filled one's
-    # entries makes those monsters appear in that act too, with no new bytes (docs/ENCOUNTERS.md, emulator-proven)
+    # entries makes those monsters appear in that act too, with no new bytes (docs/reference/ENCOUNTERS.md, emulator-proven)
     for phase, so in enumerate((0x00, 0x08, 0x10), 1):
         props.append({"name": f"phase {phase} list count", "offset": f"0x{off + so:X}", "type": "u32",
                       "value": u32(raw, off + so), "editable": True, "hint": f"number of entries of story phase {phase}"})
@@ -142,7 +142,7 @@ def _encounter_object(path: str, size, off: int, raw: bytes) -> dict | None:
                       "value": u32(raw, off + so + 4), "editable": True,
                       "hint": f"self-relative pointer (from this word + 4) to the entries of story phase {phase}"})
     if kind == "monster_spawn":
-        # floats after the position (docs/ENCOUNTERS.md, "Roaming symbols": code-traced, not all emulator-tested)
+        # floats after the position (docs/reference/ENCOUNTERS.md, "Roaming symbols": code-traced, not all emulator-tested)
         for rel, name, hint in (
                 (0x48, "spread", "wander radius: symbols appear (without a fixed spawn point) and wander this far from the point; "
                                  "retail 2..10. Wander targets ignore walls, so keep it inside the walkable area"),
@@ -272,7 +272,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
             out.append(enc)
             continue
         if size == 100 and "/+0x1F0/items" in path:
-            # field actor (NPC or monster): confirmed in the emulator, docs/LEVEL_FORMAT.md
+            # field actor (NPC or monster): confirmed in the emulator, docs/reference/LEVEL_FORMAT.md
             px, py, pz = (f32(raw, off + 0x20 + i * 4) for i in range(3))
             rx, ry, rz = (f32(raw, off + 0x2C + i * 4) for i in range(3))
             if all(plausible(v) for v in (px, py, pz)):
@@ -480,7 +480,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
                 })
             continue
         if size == 104 and "/+0x218/items" in path:
-            # roaming symbol (candidate monster, dungeon levels, docs/CUSTOM_ROOM.md): position at +0x20, the word at +0x5C = (u16 type, u16 group)
+            # roaming symbol (candidate monster, dungeon levels, docs/reference/CUSTOM_ROOM.md): position at +0x20, the word at +0x5C = (u16 type, u16 group)
             px, py, pz = (f32(raw, off + 0x20 + i * 4) for i in range(3))
             if all(plausible(v) for v in (px, py, pz)):
                 out.append({
@@ -496,7 +496,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
                         {"name": "type", "offset": f"0x{off + 0x5C:X}", "type": "u16", "value": int.from_bytes(raw[off + 0x5C:off + 0x5E], "little"),
                          "editable": False, "hint": "2 on every record seen"},
                         {"name": "group", "offset": f"0x{off + 0x5E:X}", "type": "u16", "value": int.from_bytes(raw[off + 0x5E:off + 0x60], "little"),
-                         "editable": True, "hint": "unknown id (0x8F..0xDC in d001_001a). NOT an encounter: monsters come from the Monster zone / spawn point records (docs/ENCOUNTERS.md)"},
+                         "editable": True, "hint": "unknown id (0x8F..0xDC in d001_001a). NOT an encounter: monsters come from the Monster zone / spawn point records (docs/reference/ENCOUNTERS.md)"},
                         {"name": "flags 54", "offset": f"0x{off + 0x54:X}", "type": "u32", "value": u32(raw, off + 0x54),
                          "editable": False, "hint": "0x1010000 / 0x1010001"},
                         {"name": "key 64", "offset": f"0x{off + 0x64:X}", "type": "u32", "value": u32(raw, off + 0x64),
@@ -654,7 +654,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
             continue
         if size == 24 and "/+0x68/items" in path:
             # map-jump table entry: low half of the word at +0x0C = destination map id (row of syscmn/level_map),
-            # high half = locator / kind (docs/LEVEL_FORMAT.md, Warps). Its 3D position comes from the matching
+            # high half = locator / kind (docs/reference/LEVEL_FORMAT.md, Warps). Its 3D position comes from the matching
             # +0x188 trigger volume whose +0x18 event hash matches word 14 (+0x14).
             if u32(raw, off + 0x08) == 0xFFFFFFFF:
                 word = u32(raw, off + 0x0C)
@@ -686,7 +686,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
                 })
             continue
         if size == 48 and "/+0x1B8/items" in path:
-            # door / exit trigger volume (candidate, docs/LEVEL_FORMAT.md, Warps): map id in the low half of +0x28
+            # door / exit trigger volume (candidate, docs/reference/LEVEL_FORMAT.md, Warps): map id in the low half of +0x28
             tag = int.from_bytes(raw[off + 0x2A:off + 0x2C], "little")  # (`struct` is a parameter here)
             dest = int.from_bytes(raw[off + 0x28:off + 0x2A], "little")
             px, py, pz = (f32(raw, off + 0x10 + i * 4) for i in range(3))
@@ -707,7 +707,7 @@ def candidate_objects(struct: dict, raw: bytes) -> list[dict]:
                     "props": [
                         {"name": "trigger id", "offset": f"0x{off + 0x28:X}", "type": "u16", "value": dest,
                          "editable": True,
-                         "hint": "level-local trigger id (not a map id); see docs/LEVEL_FORMAT.md, Warps"},
+                         "hint": "level-local trigger id (not a map id); see docs/reference/LEVEL_FORMAT.md, Warps"},
                         {"name": "tag", "offset": f"0x{off + 0x2A:X}", "type": "u16", "value": tag,
                          "editable": False, "hint": "0x4003 on every trigger seen"},
                         {"name": "word 08", "offset": f"0x{off + 0x08:X}", "type": "u32", "value": u32(raw, off + 0x08),

@@ -5,7 +5,7 @@
   chests are copied in from the donor level next to the place the hero stands (into the active level group).
 * **Dialogue structure** (`tools/npc_ie_edit.py`): character 182 of region 21 gets ONE new conversation whose line
   asks Yes / No, with the two answer blocks. The area script's scene-start event (the love-letter event, made
-  unconditional as in docs/GIMMICK_DECOMP.md) shows it: `IEMessageSetup(182)`, the question, then the block of the
+  unconditional as in docs/reference/GIMMICK_DECOMP.md) shows it: `IEMessageSetup(182)`, the question, then the block of the
   answer. Every message on screen goes to the text log (events.jsonl).
 
     python -m tools.emu.add_probe [--answer yes|no]

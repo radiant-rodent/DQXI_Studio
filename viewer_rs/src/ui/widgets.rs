@@ -288,6 +288,17 @@ pub fn btn_primary(ui: &mut egui::Ui, label: &str, icon: Option<Icon>, badge: Op
 }
 
 /// The plain button of the app (replaces `ui.button`): secondary style, standard height.
+/// Opens a web page in the user's default browser. eframe is built without its link feature, so
+/// `ctx.open_url` does nothing; this hands the URL to the OS instead.
+pub fn open_in_browser(url: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(url).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 pub fn btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
     // inside a context or drop-down menu the entry stays a menu row
     if egui::containers::menu::is_in_menu(ui) {

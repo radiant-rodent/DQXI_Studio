@@ -686,7 +686,7 @@ def replace_map(map_id: str, project: Path, stage: bool, preview: bool, mod: Pat
             raise FamilyError(f"record operation refused: {exc}") from exc
         warnings.append(f"{len(ops)} record operation(s) applied; the level grew by {len(patched) - len(raw):,} bytes")
         warnings.append("Emulator-proven: an NPC record appended to its own array loads and appears in game "
-                        "(docs/LEVEL_FORMAT.md). Also proven: deleting actor records (an array element is removed, or the layer-mask byte +0x5F of a lone record is zeroed so the game skips it), exits and collision. Not yet proven: 68/120-byte placements.")
+                        "(docs/reference/LEVEL_FORMAT.md). Also proven: deleting actor records (an array element is removed, or the layer-mask byte +0x5F of a lone record is zeroed so the game skips it), exits and collision. Not yet proven: 68/120-byte placements.")
         if any(o["op"] == "import" for o in ops):
             warnings.append("Records copied from another level (Add menu): the level decodes with them, but a record of a kind "
                             "the level did not have is emulator-proven for a treasure chest (tools/emu/add_probe.py); other kinds are not.")
@@ -709,7 +709,7 @@ def replace_map(map_id: str, project: Path, stage: bool, preview: bool, mod: Pat
     boxes = doc.get("collision_boxes") or []
     meshes = doc.get("collision_meshes") or []
     if moves or boxes or meshes:
-        # Two files (docs/COLLISION.md): <bg>_chit.rcb = the hero's walls and floor, <bg>_yhit.rcb = the walls roaming monster
+        # Two files (docs/reference/COLLISION.md): <bg>_chit.rcb = the hero's walls and floor, <bg>_yhit.rcb = the walls roaming monster
         # symbols collide with. A move / drop names its file ("file", default chit for projects saved before the editor knew
         # yhit); a box or mesh lists the files it goes into ("files", default chit only for the same reason; the editor writes both).
         from tools import rcb_tool
@@ -755,7 +755,7 @@ def replace_map(map_id: str, project: Path, stage: bool, preview: bool, mod: Pat
                 result["collision"][f"staged_{kind}" if kind == "yhit" else "staged"] = stage_member(
                     f"3d/bg/{bg}.pack", f"{bg}_{kind}.rcb", coll_out, mod)
             who = "hero" if kind == "chit" else "monster symbols"
-            warnings.append(f"{len(mine)} shape edit(s) and {len(my_boxes) + len(my_meshes)} added mesh(es) in {bg}_{kind}.rcb ({who}; proven in the emulator: docs/COLLISION.md)")
+            warnings.append(f"{len(mine)} shape edit(s) and {len(my_boxes) + len(my_meshes)} added mesh(es) in {bg}_{kind}.rcb ({who}; proven in the emulator: docs/reference/COLLISION.md)")
     light_edits = doc.get("lights") or []
     mat_edits = doc.get("materials") or []
     if light_edits or mat_edits:
@@ -970,7 +970,7 @@ def replace_map(map_id: str, project: Path, stage: bool, preview: bool, mod: Pat
             result["loot_tables"] = loot_result
     enc_path = PROJECT_ROOT / "editor_projects" / "encounter_tables.json"
     if enc_path.is_file():
-        # monster groups edited in the Level Editor's Encounters section (tools/encounters.py, docs/ENCOUNTERS.md)
+        # monster groups edited in the Level Editor's Encounters section (tools/encounters.py, docs/reference/ENCOUNTERS.md)
         from tools import encounters
 
         enc_doc = json.loads(enc_path.read_text(encoding="utf-8"))

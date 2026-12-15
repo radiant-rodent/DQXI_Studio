@@ -1,4 +1,4 @@
-//! "Map picture" of the Level settings: the bottom-screen map of a level (docs/EDITOR_LEVEL_EVENTS_PLAN.md EV2 / EV3).
+//! "Map picture" of the Level settings: the bottom-screen map of a level (docs/agents/EDITOR_LEVEL_EVENTS_PLAN.md EV2 / EV3).
 //! Backend `tools/level_map_image.py` (get / set / generate / reset). The picture can also be laid over the level floor
 //! in the viewport, at the scale and centre the game uses, to check that it lines up.
 

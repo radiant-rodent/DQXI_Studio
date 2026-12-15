@@ -494,7 +494,7 @@ fn candidate_objects(structure: &Py, r: &Raw, t: &Tables) -> Result<Vec<Py>, Str
                     o.set("field_offsets", fo);
                     o.set("props", Py::List(vec![
                         prop("type", hex(off + 0x5C), "u16", u16p(off + 0x5C), false, "2 on every record seen"),
-                        prop("group", hex(off + 0x5E), "u16", u16p(off + 0x5E), true, "unknown id (0x8F..0xDC in d001_001a). NOT an encounter: monsters come from the Monster zone / spawn point records (docs/ENCOUNTERS.md)"),
+                        prop("group", hex(off + 0x5E), "u16", u16p(off + 0x5E), true, "unknown id (0x8F..0xDC in d001_001a). NOT an encounter: monsters come from the Monster zone / spawn point records (docs/reference/ENCOUNTERS.md)"),
                         prop("flags 54", hex(off + 0x54), "u32", r.u32(off + 0x54)?, false, "0x1010000 / 0x1010001"),
                         prop("key 64", hex(off + 0x64), "u32", r.u32(off + 0x64)?, false, "0x0A...... like the actor key"),
                     ]));
@@ -604,7 +604,7 @@ fn candidate_objects(structure: &Py, r: &Raw, t: &Tables) -> Result<Vec<Py>, Str
                     fo.set("position", hexes(off + 0x10, 4)).set("rotation", hexes(off + 0x1C, 4));
                     o.set("field_offsets", fo);
                     o.set("props", Py::List(vec![
-                        prop("trigger id", hex(off + 0x28), "u16", dest, true, "level-local trigger id (not a map id); see docs/LEVEL_FORMAT.md, Warps"),
+                        prop("trigger id", hex(off + 0x28), "u16", dest, true, "level-local trigger id (not a map id); see docs/reference/LEVEL_FORMAT.md, Warps"),
                         prop("tag", hex(off + 0x2A), "u16", tag, false, "0x4003 on every trigger seen"),
                         prop("word 08", hex(off + 0x08), "u32", r.u32(off + 0x08)?, false, "unknown"),
                         prop("word 0C", hex(off + 0x0C), "u32", r.u32(off + 0x0C)?, false, "unknown"),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read the collision files of a level (``3d/bg/<level>/<level>_chit.rcb`` etc., magic ``rcbl``).
 
-Layout found so far (docs/COLLISION.md): 0x54-byte header (+0x18 bounding box, +0x30 section count, +0x34 u16 name count, +0x48 string
+Layout found so far (docs/reference/COLLISION.md): 0x54-byte header (+0x18 bounding box, +0x30 section count, +0x34 u16 name count, +0x48 string
 table), then sections whose 16-byte header ``ffff00NN  00040002  vertex_offset  triangle_offset`` points at a vertex array (12 bytes per
 vertex: x y z floats) and a triangle array (8 bytes per triangle: u16 a, b, c, attribute). Names of the shapes are in the string table.
 
@@ -65,7 +65,7 @@ def translate_shape(data: bytearray, index: int, dx: float = 0.0, dy: float = 0.
     """Move one collision shape: its vertices and its stored bounds (sphere centre, box min/max, oriented-box centre).
 
     The bounds matter: the game culls a shape by them, so a moved wall whose old bounds stay behind collides nowhere
-    (proven in the emulator, docs/COLLISION.md). Layout of the 80 per-shape bytes after the 16-byte header, as floats:
+    (proven in the emulator, docs/reference/COLLISION.md). Layout of the 80 per-shape bytes after the 16-byte header, as floats:
     0-2 sphere centre, 3 radius, 4-6 box min, 7-9 box max, 10-13 orientation, 14-16 box centre, 17-19 half extents.
     """
     sec = sections(bytes(data))[index]
@@ -196,7 +196,7 @@ def add_mesh(data: bytes, verts: list, tris: list, name_index: int = 0, attribut
 
 
 def add_box(data: bytes, lo: tuple, hi: tuple, name_index: int = 0, attribute: int = 0) -> bytes:
-    """One axis-aligned collision box (12 triangles); emulator-proven (docs/COLLISION.md)."""
+    """One axis-aligned collision box (12 triangles); emulator-proven (docs/reference/COLLISION.md)."""
     verts = [(x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
     tris = [(0, 1, 2), (1, 3, 2), (4, 6, 5), (5, 6, 7), (0, 4, 1), (1, 4, 5), (2, 3, 6), (3, 7, 6), (0, 2, 4), (2, 6, 4), (1, 5, 3), (3, 5, 7)]
     return add_mesh(data, verts, tris, name_index, attribute)

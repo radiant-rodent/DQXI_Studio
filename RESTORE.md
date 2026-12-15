@@ -7,6 +7,9 @@ tools that apply them, and the docs. With your own decrypted dump of
 `0004000000199200`) you can regenerate the full disassembly and the named,
 readable C.
 
+Only want to mod the game? You do not need this page. Double-click `run_editor.bat` and
+follow [Getting started](docs/GETTING_STARTED.md). This page is for redoing the decompilation.
+
 ## What is where
 
 | Path | What it is |
@@ -38,6 +41,5 @@ Ghidra `.c` export, `original/`, `game_data/`, `game_assets/`, `build/`, `out/`.
    rebuilds `asm/` and proves it bit-matches `code.bin`, runs the Ghidra export, puts the
    committed catalogue back, then applies the names (`merge_names.py --refine`) and the types
    (`typedb` + `readable_c.py`). The result is `decomp/readable/`: one named, commented `.c` file per function.
-4. Optional: the editable assets and the editor data (~10 GB):
-   `powershell -File tools\regen_all.ps1 -SkipGhidra`. That script still looks for the ROM at
-   `..\3DS_Translate\DQXI.3ds`, so copy your dump there or edit `$Rom`.
+4. The editable assets and the editor data come from DQXI Studio: double-click
+   `run_editor.bat` and follow the setup wizard (see `docs/GETTING_STARTED.md`).

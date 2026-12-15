@@ -4,7 +4,7 @@
 
 Walks out of the Heliodor church (save user_heliodor), stops at the loading screen, finds MOTION.bch in RAM by a byte
 signature, hooks Anim_Curve_Dispatch (0x65B890) and writes out/emu/probe/NAME/trace.json with the count and the callers.
-0 = the clip does not play. See docs/EDITOR_HANDOFF_2026-11-23.md.
+0 = the clip does not play. See docs/agents/EDITOR_HANDOFF_2026-11-23.md.
 """
 import json
 import shutil

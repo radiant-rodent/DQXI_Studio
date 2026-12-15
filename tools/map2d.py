@@ -30,7 +30,7 @@ They are separate from the 3D data and were never exported before:
     Layers    u32 start offset of every layer in Indices. Entries past the data / out of order are junk, and
               m014_002a's list stops early, so ChipMap also cuts blocks by their length.
 
-``level2d/<level>/level2d.bxon``  the 2D objects. Same container idea as level3d (docs/LEVEL_FORMAT.md):
+``level2d/<level>/level2d.bxon``  the 2D objects. Same container idea as level3d (docs/reference/LEVEL_FORMAT.md):
     root +0x34 = array of 16-byte entries, each +0x04 -> 804-byte container(s) whose fields are record arrays.
     Coordinates are in 8 px units (the priest of b002_101a stands behind the altar at (41, 37)).
         +0xD8 / +0xE0 / +0xF8  60-byte actors: u16 entity id +0x20, x +0x22, y +0x24, u16 +0x26 (facing / flags)
@@ -94,7 +94,7 @@ PARTY_SPRITES = {27: "p0301a"}
 # kind -> (label, sprite): g0536a is the Fun-sized Forge sheet, a0001a the white horse
 CAMP_PROPS = {2: ("Forge", "g0536a"), 4: ("Horse", "a0001a")}
 
-# 2D monster zone: +0x00 48-byte records, the 2D twin of the 3D 88-byte zone (docs/ENCOUNTERS.md): three
+# 2D monster zone: +0x00 48-byte records, the 2D twin of the 3D 88-byte zone (docs/reference/ENCOUNTERS.md): three
 # {u32 count, u32 self-relative pointer} lists at +0x00/+0x08/+0x10 of 12-byte entries {u32 encounter A, u32 B,
 # u8 condition, 3 pad} = story phases 1..3 (ids start x0/x1/x2 like 3D), rect x, y, w, h u16 at +0x18 in 8 px cells,
 # u8 +0x20 (10 / 5, unknown: density?). 1,410 zones in 210 levels; every id is an encount_table key.
@@ -940,7 +940,7 @@ def apply_level2d(raw: bytes, section: dict) -> tuple[bytes, list[str]]:
     Byte edits go first (a copied array carries them along), then the operations through tools/level_records' ``Level``
     (append-only, nothing existing moves; offsets are those of the retail file). Deleting the only record of an
     array sets the array's count to 0, which the record tool itself refuses. Move, duplicate and this delete are emulator-proven
-    (tools/emu/map2d_probe.py, Cobblestone church b011_105a in 2D mode, docs/EDITOR_TODO.md item 12).
+    (tools/emu/map2d_probe.py, Cobblestone church b011_105a in 2D mode, docs/agents/EDITOR_TODO.md item 12).
     """
     from tools import level_records as lr
 

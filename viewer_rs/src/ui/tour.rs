@@ -1,6 +1,6 @@
 //! In-editor project tour: a small window that walks through the sections in order, switching
 //! the editor to each one as it explains it. Started from the "Tour" button in the top bar, or
-//! on launch with `DQXI_TOUR=1`. The long-form version is docs/PROJECT_TOUR.md.
+//! on launch with `DQXI_TOUR=1`. The long-form version is docs/reference/PROJECT_TOUR.md.
 
 use eframe::egui;
 

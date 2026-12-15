@@ -699,7 +699,7 @@ impl ItemsPanel {
                 match result {
                     Ok(line) => {
                         if *rel == ITEM_REL {
-                            // names for the loot picker / chest summaries (docs/EDITOR_GAPS_PLAN.md 5.4)
+                            // names for the loot picker / chest summaries (docs/agents/EDITOR_GAPS_PLAN.md 5.4)
                             let _ = dqxi_formats::editor_index::item_catalog(&root, Some(out));
                         }
                         lines.push(line);
@@ -2873,7 +2873,7 @@ fn icon_files(panel: &mut ItemsPanel, root: &Path) -> Vec<String> {
         .clone()
 }
 
-/// Icon picker plus "Import PNG as new icon" (docs/EDITOR_GAPS_PLAN.md 5.2). A new picture goes over an icon file no item
+/// Icon picker plus "Import PNG as new icon" (docs/agents/EDITOR_GAPS_PLAN.md 5.2). A new picture goes over an icon file no item
 /// row names (LayeredFS cannot add files); tools/item_icon.py writes it into mod/romfs/ui/item and refreshes the preview.
 fn icon_row(ui: &mut egui::Ui, panel: &mut ItemsPanel, ctx: &egui::Context, root: &Path, row: usize, f: &Field) {
     let cur = panel.doc.as_ref().map(|d| d.text_value(row, f)).unwrap_or_default();

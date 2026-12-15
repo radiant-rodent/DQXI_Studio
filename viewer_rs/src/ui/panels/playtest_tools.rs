@@ -1,4 +1,4 @@
-//! Playtest panel extras (docs/EDITOR_GAPS_PLAN.md 6.1 and 6.3): install the mod into the user's own Azahar / Citra
+//! Playtest panel extras (docs/agents/EDITOR_GAPS_PLAN.md 6.1 and 6.3): install the mod into the user's own Azahar / Citra
 //! (`tools/azahar_install.py`) and test builds with shortcuts (`tools/playtest_build.py`): start next to the object
 //! selected in the Level editor, only the selected monster or one skill, the selected weapon on every weapon of its kind.
 //! Test builds go to `build/test_mod`, never into `mod/`.
