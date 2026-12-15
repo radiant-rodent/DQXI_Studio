@@ -136,7 +136,8 @@ Working and tested in an emulator. Not yet tested on physical hardware.
 - Function names in the decompiled C are partly guesses (the ones starting with `maybe_` especially).
 - Many table fields still have no known meaning.
 
-Live numbers are on the [progress page](progress/progress.html).
+The [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/) shows every native function
+of the game with its name and description, and lets you search them.
 
 ---
 

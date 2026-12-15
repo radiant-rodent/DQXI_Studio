@@ -34,7 +34,6 @@ assets, scripts, native code, the editor, or the export pipeline.
 | `viewer_rs/` | **DQXI Studio** — the Rust/egui browser + editor (`run_editor.bat`, `run_viewer_rs.bat`) | source |
 | `tests/` | 223-test E2E suite (`run_all.py`, tiers 1–4) + opt-in emulator proof tests (`tests/emu/`) | source |
 | `audit/` | Forensic inventories and reports (`GAP_REPORT.md`, `PROJECT_VERIFICATION.json`, `pack_members.jsonl`, …) | yes — `tools/audit_project.py` |
-| `progress/` | Human-readable status pages (`progress.html`, `progress.svg`, `history.html`, `tasks.html`) | yes — `tools/progress.py` (`run_progress.bat`) |
 | `docs/` | Task-oriented guides (this file) | source |
 | `orchestration/` | Worker coordination: `PLAN.md`, task files, naming batches, done reports | orchestrator |
 | `third_party/` | Vendored readers: `SPICA` (BCH reference reader) and `emutest/` (this project's Azahar data root) | read/used, not edited |
@@ -87,9 +86,8 @@ evidence, batch). The naming convention is `Subsystem_VerbNoun`:
    */
   ```
 
-- Current coverage (from `progress/progress.json`): **18,787** entry points, **18,748**
-  decompiled, **8,492 named (45.2%)**, **8,074 documented**, **4** compiled from C and verified
-  byte-identical.
+- Coverage (December 2026): **18,787** entry points, **15,807 named (84%)**, **18,327** with a
+  description, **4** compiled from C and verified byte-identical.
 - The names come from 128 naming batches (`orchestration/naming/out/N_001.json` … `N_128.json`,
   18,327 proposals) merged by `tools/merge_names.py` (`--check` validates everything).
 
@@ -144,7 +142,7 @@ check `symbols.json` for its entry before trusting it.
 | Save & persistence | `0x00105500`–`0x00723438` | 428 | 210 |
 | General procedures (runtime/`std_`/shared) | `0x00100000`–`0x00723EF0` | 3,274 | 1,791 |
 
-The same numbers, live, are on the [progress page](../../progress/progress.html). The Ghidra tree
+Every function with its name and description is on the [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/). The Ghidra tree
 also has a folder view in `decomp/ghidra/by_subsystem/` (coarser: most files sit in
 `General_Procedures` — prefer the readable tree plus this section).
 
@@ -350,7 +348,7 @@ command is in [EDITING.md](EDITING.md).
 Solid (tested on every run):
 
 - the bit-matching build (`python -m tools.build`, verified above); the 223-test suite in
-  `tests/run_all.py` (see [progress](../../progress/progress.html) and the done reports for the latest run);
+  `tests/run_all.py`;
 - asset round-trips: every named table field (235,769 writes), all 792 text banks, all 769
   scripts rebuild byte-identically;
 - the export path: an empty mod rebuilds the retail cartridge byte for byte, and every export is
@@ -365,5 +363,4 @@ Hypotheses to check before relying on them:
 - Emulator runs prove an edit executes; only your own console proves hardware acceptance
   ([EXPORT.md §9/§10](EXPORT_DETAILS.md)).
 
-Start from [`progress/progress.html`](../../progress/progress.html) whenever you want the current
-numbers — it is regenerated after every finished task.
+The [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/) shows every native function with its name and description.

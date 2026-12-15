@@ -38,8 +38,8 @@ from the raw Ghidra export plus the merged naming proposals. Every file starts w
 
 - **`maybe_` prefix = confidence below 0.50.** Read the evidence, not the name, until the body
   agrees.
-- 18,787 entry points, 18,748 decompiled, **8,492 named (45.2%)**, 8,074 documented. Live numbers
-  are on the [progress page](../../progress/progress.html).
+- 18,787 entry points, **15,807 named (84%)**, 18,327 with a description (December 2026). Every
+  function with its name and description is on the [function map](https://radiant-rodent.github.io/DQXI_Disassemblr/).
 - `symbols.json` is the address → name/signature/summary/confidence catalogue (18,804 entries);
   `symbols_recovered.json` is the function subset with mode and size.
 - `decomp/ghidra/functions_index.json` and `functions_merged.jsonl` are what DQXI Studio's Code
