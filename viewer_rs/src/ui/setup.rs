@@ -679,10 +679,10 @@ impl Setup {
     fn toolkit(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::heading("The translation toolkit (optional)"));
         ui.add_space(8.0);
-        Self::body(ui, "Not needed to build the game data. With the open-source DQ XI 3DS translation tool \
-                        next to the project, item, monster and area names show in English (from its \
-                        translation database), and the emulator page can copy Azahar from it. The wizard can \
-                        download it into third_party/, or you can point it at a copy you already have.");
+        Self::body(ui, "Not needed to build the game data. The open-source DQ XI 3DS translation tool brings \
+                        the English translation patch: once the game data is built, choose English translation \
+                        in the Game menu at the top right and the editor works on the English game. The wizard \
+                        can download it into third_party/, or you can point it at a copy you already have.");
         let ok = self.ok("toolkit");
         let path = self.str_of(&["toolkit", "path"]);
         Self::status_line(ui, ok, if ok { format!("Found: {path}") } else { "Not found yet".to_string() });
@@ -815,26 +815,6 @@ impl Setup {
             None => format!("{finished} / {} steps", BUILD_STEPS.len()),
         };
         ui.add(egui::ProgressBar::new(frac).text(label));
-        ui.add_space(8.0);
-        egui::Grid::new("setup_steps").num_columns(2).min_col_width(16.0).spacing([8.0, 3.0]).show(ui, |ui| {
-            for (i, (_, title)) in BUILD_STEPS.iter().enumerate() {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                let c = rect.center();
-                match self.steps[i] {
-                    StepState::Waiting => {
-                        ui.painter().circle_stroke(c, 5.5, egui::Stroke::new(1.2, theme::TEXT_FAINT));
-                    }
-                    StepState::Running => {
-                        ui.painter().circle_filled(c, 6.0, theme::ACCENT);
-                    }
-                    StepState::Done => mark(ui.painter(), c, 7.0, Mark::Tick),
-                    StepState::Skipped => mark(ui.painter(), c, 7.0, Mark::Dash),
-                    StepState::Failed => mark(ui.painter(), c, 7.0, Mark::Cross),
-                }
-                ui.label(egui::RichText::new(*title).color(if self.steps[i] == StepState::Running { theme::TEXT } else { theme::TEXT_DIM }));
-                ui.end_row();
-            }
-        });
         if let Some(err) = &self.build_error {
             ui.add_space(6.0);
             Self::status_line(ui, false, err.clone());
@@ -872,6 +852,26 @@ impl Setup {
                 .default_open(self.build_error.is_some())
                 .show(ui, |ui| self.log_ui(ui, 220.0));
         }
+        ui.add_space(10.0);
+        egui::Grid::new("setup_steps").num_columns(2).min_col_width(16.0).spacing([8.0, 3.0]).show(ui, |ui| {
+            for (i, (_, title)) in BUILD_STEPS.iter().enumerate() {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                let c = rect.center();
+                match self.steps[i] {
+                    StepState::Waiting => {
+                        ui.painter().circle_stroke(c, 5.5, egui::Stroke::new(1.2, theme::TEXT_FAINT));
+                    }
+                    StepState::Running => {
+                        ui.painter().circle_filled(c, 6.0, theme::ACCENT);
+                    }
+                    StepState::Done => mark(ui.painter(), c, 7.0, Mark::Tick),
+                    StepState::Skipped => mark(ui.painter(), c, 7.0, Mark::Dash),
+                    StepState::Failed => mark(ui.painter(), c, 7.0, Mark::Cross),
+                }
+                ui.label(egui::RichText::new(*title).color(if self.steps[i] == StepState::Running { theme::TEXT } else { theme::TEXT_DIM }));
+                ui.end_row();
+            }
+        });
         let done = self.page_done(Page::Build) && !running;
         self.nav(ui, done, "Next");
     }

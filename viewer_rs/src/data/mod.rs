@@ -1,5 +1,6 @@
 //! Read-only data layer, mirroring the Python viewer's indexes.
 
+pub mod reload_cell;
 pub mod areas;
 pub mod audio;
 pub mod code;

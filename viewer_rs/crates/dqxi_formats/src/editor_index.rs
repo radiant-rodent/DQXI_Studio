@@ -96,7 +96,14 @@ pub fn item_catalog(root: &Path, table: Option<&Path>) -> Result<String, String>
                     }
                 }
                 if same {
-                    catalog.push(prev.clone());
+                    // keep the saved categories, but the text comes from the table in place: after a
+                    // game version switch the same row has the other version's name
+                    let mut e = prev.clone();
+                    e.set("name", name.as_str()).set("desc", flat(&t.value(row, "description")?.text()));
+                    catalog.push(e);
+                    if !name.is_empty() {
+                        names.set(&row.to_string(), name.as_str());
+                    }
                     continue;
                 }
             }

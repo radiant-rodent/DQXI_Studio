@@ -89,7 +89,7 @@ pub struct Donor2D {
 /// One importable +0x178 effect record per (sheet, time of day) (donors2d.json "effects"); the Add menu offers one per
 /// effect kind (stem), the Inspector switches the sheet and the time.
 pub fn effect_donors(root: &Path) -> &'static [Donor2D] {
-    static CACHE: std::sync::OnceLock<Vec<Donor2D>> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<Vec<Donor2D>> = crate::data::reload_cell::ReloadCell::new();
     CACHE.get_or_init(|| {
         std::fs::read_to_string(root.join("game_assets/maps/donors2d.json"))
             .ok()
@@ -106,7 +106,7 @@ pub fn effect_donors(root: &Path) -> &'static [Donor2D] {
 }
 
 pub fn donors2d(root: &Path) -> &'static [Donor2D] {
-    static CACHE: std::sync::OnceLock<Vec<Donor2D>> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<Vec<Donor2D>> = crate::data::reload_cell::ReloadCell::new();
     CACHE.get_or_init(|| {
         std::fs::read_to_string(root.join("game_assets/maps/donors2d.json"))
             .ok()
@@ -4691,7 +4691,7 @@ pub fn scene_tree(
 
 /// Levels that exist only in 2D mode (game_assets/maps/only2d.json, `dqxi map2d only2d`): no 3D room.
 pub fn is_only_2d(root: &Path, level: &str) -> bool {
-    static CACHE: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<std::collections::HashSet<String>> = crate::data::reload_cell::ReloadCell::new();
     CACHE
         .get_or_init(|| {
             std::fs::read_to_string(root.join("game_assets/maps/only2d.json"))

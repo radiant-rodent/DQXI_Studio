@@ -548,6 +548,8 @@ pub struct ViewerApp {
     /// game versions (retail / English patch), see tools/game_version.py
     pub versions: crate::data::versions::GameVersions,
     pub version_job: crate::ui::tool_job::ToolJob,
+    /// Title of the progress window while a version switch / import runs and the editor reloads after it.
+    pub version_progress: Option<String>,
     /// section navigation history (mouse Back/Forward, Alt+Left/Right)
     pub nav_back: Vec<Section>,
     pub nav_forward: Vec<Section>,
@@ -631,6 +633,7 @@ impl ViewerApp {
             quit_ok: false,
             versions: crate::data::versions::GameVersions::read(&root_for_versions),
             version_job: Default::default(),
+            version_progress: None,
             nav_back: Vec::new(),
             nav_forward: Vec::new(),
             setup,
@@ -707,6 +710,8 @@ impl ViewerApp {
         }
         let label = self.versions.label(name);
         self.status = format!("switching to {label}\u{2026}");
+        self.version_progress = Some(format!("Switching to {label}"));
+        dqxi_formats::game_version::clear_progress();
         let root = self.dirs.root.clone();
         self.version_job
             .start(&root, &format!("switch to {label}"), "tools.game_version", vec!["use".into(), name.into()], None);
@@ -718,6 +723,8 @@ impl ViewerApp {
             return;
         }
         self.status = format!("importing {}\u{2026} (a few minutes)", self.versions.label(name));
+        self.version_progress = Some(format!("Importing {}", self.versions.label(name)));
+        dqxi_formats::game_version::clear_progress();
         let root = self.dirs.root.clone();
         self.version_job.start(
             &root,
@@ -730,25 +737,82 @@ impl ViewerApp {
 
     fn poll_version_job(&mut self) {
         let Some(result) = self.version_job.poll() else { return };
+        dqxi_formats::game_version::clear_progress();
         self.versions = crate::data::versions::GameVersions::read(&self.dirs.root);
         if result.ok {
+            // the progress window stays open while the editor re-reads everything, then closes by itself
             self.reload_all();
-            self.status = format!("{} \u{2014} now on {}", result.summary(), self.versions.active_label());
+            self.status = format!("{}: now on {}", result.summary(), self.versions.active_label());
         } else {
+            self.version_progress = None;
             self.status = format!("{} failed: {}", self.version_job.label, result.summary());
         }
+    }
+
+    /// Blocking progress window for a version switch / import and the reload after it.
+    fn version_progress_ui(&mut self, ctx: &egui::Context) {
+        let Some(title) = self.version_progress.clone() else { return };
+        if !self.version_job.running() && (self.booted() || self.boot_error.is_some()) {
+            self.version_progress = None;
+            return;
+        }
+        let (phase, frac) = if self.version_job.running() {
+            match dqxi_formats::game_version::progress() {
+                Some((phase, done, total)) if total > 0 => {
+                    (format!("{phase}  ({} / {})", done, total), Some(done as f32 / total as f32))
+                }
+                Some((phase, _, _)) => (phase, None),
+                None => ("Starting".to_string(), None),
+            }
+        } else {
+            let (step, _) = self.boot_step;
+            (format!("Reloading the editor  ({step} / {BOOT_STEPS})"), Some(step as f32 / BOOT_STEPS as f32))
+        };
+        let mut open = true;
+        crate::ui::window::AppWindow::modal("version_progress", title)
+            .width(440.0)
+            .closable(false)
+            .close_on_esc(false)
+            .show(ctx, &mut open, |ui| {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(&phase).color(crate::theme::TEXT));
+                ui.add_space(8.0);
+                match frac {
+                    Some(f) => {
+                        ui.add(egui::ProgressBar::new(f).desired_height(8.0));
+                    }
+                    None => {
+                        ui.add(egui::ProgressBar::new(0.0).animate(true).desired_height(8.0));
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(crate::theme::dim_label(
+                    "The editor swaps the game files on disk and then reloads. This can take a minute or two.",
+                ));
+            });
     }
 
     /// Drops every index and cached view and rebuilds them from disk (after a version switch).
     pub fn reload_all(&mut self) {
         crate::data::index_cache::invalidate(&self.dirs);
+        // caches of files in game_assets/ that a version switch rewrote (names, talks, donors, ...)
+        crate::data::reload_cell::reset_all();
+        crate::ui::panels::editor::reset_item_names();
+        crate::ui::panels::editor::level_events::reset_flag_names();
+        crate::ui::panels::retail_events::reset_level_cache();
+        crate::data::new_ids::reset_cache();
         let (tx, rx) = channel();
         Data::spawn_indexers(self.dirs.clone(), tx);
         self.boot_rx = rx;
         self.boot_step = (0, "starting");
         self.boot_error = None;
         self.data = Some(Box::new(Data::empty(&self.dirs)));
+        // the level in front opens again from the new files once the editor has re-read them
+        let open_level = self.panels.editor.open_map().map(str::to_string);
         self.panels = panels::Panels::new();
+        if let Some(level) = open_level {
+            self.panels.editor.request(&level);
+        }
         self.opened.clear();
         self.thumbs = ImageCache::new(Some(176), 700, Some(self.dirs.thumbs.clone()));
         self.preview = ImageCache::new(None, 8, None);
@@ -981,6 +1045,7 @@ impl eframe::App for ViewerApp {
         let ctx = ui.ctx().clone();
         self.poll_boot();
         self.poll_version_job();
+        self.version_progress_ui(&ctx);
         if (!self.booted() && self.boot_error.is_none()) || self.version_job.running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

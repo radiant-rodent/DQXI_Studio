@@ -84,7 +84,7 @@ fn load_church(root: &Path, mode2d: bool) -> Church {
     out
 }
 
-static CHURCH: std::sync::OnceLock<[Church; 2]> = std::sync::OnceLock::new();
+static CHURCH: crate::data::reload_cell::ReloadCell<[Church; 2]> = crate::data::reload_cell::ReloadCell::new();
 
 pub fn church(root: &Path, mode2d: bool) -> &'static Church {
     &CHURCH.get_or_init(|| [load_church(root, false), load_church(root, true)])[mode2d as usize]
@@ -239,7 +239,7 @@ pub fn bank_mode(key: &str) -> Option<bool> {
     }
 }
 
-static NPC_QUESTIONS: std::sync::OnceLock<std::collections::HashSet<(String, u64)>> = std::sync::OnceLock::new();
+static NPC_QUESTIONS: crate::data::reload_cell::ReloadCell<std::collections::HashSet<(String, u64)>> = crate::data::reload_cell::ReloadCell::new();
 
 /// Whether entry `entry_id` (at string `offset`) of `bank_key` is asked as a Yes / No question:
 /// npc_ie lines with kind 3 (game_assets/maps/npc_talks.json) and church_msg rows flagged in the table.

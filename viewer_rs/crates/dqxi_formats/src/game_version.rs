@@ -461,6 +461,27 @@ fn expected<'a>(rel: &str, name: &str, manifests: &'a HashMap<String, Value>) ->
     manifest_file(&manifests[ORIGINAL], rel).flatten()
 }
 
+/// What a running switch or import is doing, for a progress display: (phase, done, total).
+/// `total` 0 means the phase has no count. The editor reads it each frame while the job runs.
+static PROGRESS: std::sync::Mutex<Option<(String, usize, usize)>> = std::sync::Mutex::new(None);
+
+pub fn progress() -> Option<(String, usize, usize)> {
+    PROGRESS.lock().ok().and_then(|g| g.clone())
+}
+
+fn set_progress(phase: &str, done: usize, total: usize) {
+    if let Ok(mut g) = PROGRESS.lock() {
+        *g = Some((phase.to_string(), done, total));
+    }
+}
+
+/// Clears the progress slot when the job ends, whatever way it ends.
+pub fn clear_progress() {
+    if let Ok(mut g) = PROGRESS.lock() {
+        *g = None;
+    }
+}
+
 pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(String, usize), String> {
     let names = installed(root);
     if !names.iter().any(|n| n == target) {
@@ -496,7 +517,11 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     }
 
     let mut conflicts = Vec::new();
-    for rel in &tracked {
+    let total = tracked.len();
+    for (i, rel) in tracked.iter().enumerate() {
+        if i % 64 == 0 {
+            set_progress("Checking the game files", i, total);
+        }
         let have = sha_file(&root.join(rel));
         let e_cur = expected(rel, &current, &manifests);
         let e_tgt = expected(rel, target, &manifests);
@@ -531,20 +556,24 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     write_json_indent1(&state_path(root), &Value::Object(mid))?;
 
     let mut changed = 0usize;
-    for rel in &tracked {
+    for (i, rel) in tracked.iter().enumerate() {
+        if i % 64 == 0 {
+            set_progress("Swapping the game files", i, total);
+        }
         let want = expected(rel, target, &manifests);
         if sha_file(&root.join(rel)).as_deref() != want {
             place(root, rel, want)?;
             changed += 1;
         }
     }
+    set_progress("Swapping the mod workspace", 0, 0);
     swap_mod(root, &current, target)?;
     write_json_indent1(&state_path(root), &json!({"active": target, "since": now_iso()}))?;
 
     let mut out = String::new();
     if let Err(e) = refresh_derived(root)
         && !quiet {
-            out.push_str(&format!("warning: npc_talks.json not regenerated: {e}\n"));
+            out.push_str(&format!("warning: not regenerated: {e}\n"));
         }
     if !quiet {
         out.push_str(&format!(
@@ -555,13 +584,27 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     Ok((out, changed))
 }
 
+/// Rebuilds the files made from the game's text after the text changed (a switch or an import):
+/// what NPCs say, then the name catalogs (areas, models, items, levels, tables, layouts), which the
+/// setup builds once from the version active at that time.
 fn refresh_derived(root: &Path) -> Result<(), String> {
+    set_progress("Updating what NPCs say", 0, 0);
     let o = crate::tools::run(root, "npc_talk", &[], None);
     if o.code != 0 {
         let tail = if !o.stderr.is_empty() { &o.stderr } else { &o.stdout };
         let start = tail.len().saturating_sub(300);
-        return Err(tail[start..].to_string());
+        return Err(format!("npc_talks.json: {}", &tail[start..]));
     }
+    set_progress("Updating names of areas, models and items", 0, 0);
+    crate::catalogs::build_model_names(root, &|_| {}).map_err(|e| format!("model_names.json: {e}"))?;
+    if root.join("game_assets").join("maps").join("item_catalog.json").is_file() {
+        crate::editor_index::item_catalog(root, None).map_err(|e| format!("item_catalog.json: {e}"))?;
+    }
+    set_progress("Updating level names", 0, 0);
+    crate::map_index::level_labels(root).map_err(|e| format!("level_labels.json: {e}"))?;
+    set_progress("Updating table and layout names", 0, 0);
+    crate::table_titles::build(root).map_err(|e| format!("table_titles.json: {e}"))?;
+    crate::layout_catalog::build(root).map_err(|e| format!("layout_catalog.json: {e}"))?;
     Ok(())
 }
 
@@ -708,10 +751,10 @@ fn read_dq11patch(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>
         let dst_enc = e["dst_enc"].as_str().unwrap_or("raw");
         let out = match dst_enc {
             "raw" => dec,
-            "blz" => crate::blz::compress(&dec, false).ok_or_else(|| format!("{p}: blz compress failed"))?,
+            "blz" => crate::blz::compress_toolkit(&dec).ok_or_else(|| format!("{p}: blz compress failed"))?,
             "paca" => {
                 let mut v = dec[..8].to_vec();
-                v.extend_from_slice(&crate::blz::compress(&dec[8..], false).ok_or_else(|| format!("{p}: paca compress failed"))?);
+                v.extend_from_slice(&crate::blz::compress_toolkit(&dec[8..]).ok_or_else(|| format!("{p}: paca compress failed"))?);
                 v
             }
             other => return Err(format!("{p}: unknown encoding {other}")),
@@ -1767,6 +1810,7 @@ pub fn import_version(
         out.push_str(&msg);
     }
     out.push_str(&format!("reading {src_str} ...\n"));
+    set_progress("Reading the patch", 0, 0);
     let (files, code, mut info) = read_source(root, Path::new(&src_str))?;
     out.push_str(&format!(
         "  {} RomFS file(s) changed, code.bin {}\n",
@@ -1821,6 +1865,7 @@ pub fn import_version(
             place(root, rel, dig.as_deref())?;
         }
         out.push_str("  converting changed assets ...\n");
+        set_progress("Converting the changed assets", 0, 0);
         let mut all_members = members.clone();
         for k in ch.new.keys() {
             if k.starts_with("game_data/arcs/") {
@@ -1829,6 +1874,7 @@ pub fn import_version(
         }
         derive_assets(root, &all_members, &td, &mut report);
         out.push_str("  exporting text banks ...\n");
+        set_progress("Exporting the text banks", 0, 0);
         derive_text(root, &td, &mut report)?;
         Ok(())
     })();
@@ -1855,12 +1901,14 @@ pub fn import_version(
     let mut code_meta = Value::Null;
     if let Some(ref code_bytes) = code {
         out.push_str("  analysing the native code changes ...\n");
+        set_progress("Analysing the code changes", 0, 0);
         let vdir = versions_dir(root).join(name).join("code");
         fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
         fs::write(vdir.join("code.decompressed.bin"), code_bytes).map_err(|e| e.to_string())?;
         let changes = analyse_code(root, code_bytes, &repo)?;
         write_json_indent1(&versions_dir(root).join(name).join("code_changes.json"), &changes)?;
         out.push_str("  disassembling (asm/) ...\n");
+        set_progress("Disassembling the patched code", 0, 0);
         derive_asm(root, code_bytes, &mut ch, &mut report)?;
         code_meta = json!({
             "sha256": sha(code_bytes),

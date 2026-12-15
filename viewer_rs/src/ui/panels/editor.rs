@@ -81,14 +81,21 @@ pub struct Entity {
     pub jp: String,
 }
 
-static ENTITIES: std::sync::OnceLock<Vec<Entity>> = std::sync::OnceLock::new();
+static ENTITIES: crate::data::reload_cell::ReloadCell<Vec<Entity>> = crate::data::reload_cell::ReloadCell::new();
 /// Region of every level (low byte of its level_map row) and each region's actor id -> model table
 /// (param/region/r<region+1>/npc_list: id = row, word 7 = index into res_model3d's name list).
-static LEVEL_REGIONS: std::sync::OnceLock<std::collections::HashMap<String, i32>> = std::sync::OnceLock::new();
-static NPC_TABLES: std::sync::OnceLock<std::collections::HashMap<i32, Vec<Entity>>> = std::sync::OnceLock::new();
+static LEVEL_REGIONS: crate::data::reload_cell::ReloadCell<std::collections::HashMap<String, i32>> = crate::data::reload_cell::ReloadCell::new();
+static NPC_TABLES: crate::data::reload_cell::ReloadCell<std::collections::HashMap<i32, Vec<Entity>>> = crate::data::reload_cell::ReloadCell::new();
 /// Rows of fieldcmn/fixed_drop_param: (item id, count). A gimmick record's drop row points here (docs/reference/GIMMICK_DECOMP.md).
-static FIXED_DROPS: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+static FIXED_DROPS: crate::data::reload_cell::ReloadCell<Vec<(u32, u32)>> = crate::data::reload_cell::ReloadCell::new();
 static ITEM_NAMES: std::sync::RwLock<Option<std::collections::HashMap<u32, String>>> = std::sync::RwLock::new(None);
+
+/// Forgets the item-name cache (after a game version switch).
+pub(crate) fn reset_item_names() {
+    if let Ok(mut g) = ITEM_NAMES.write() {
+        *g = None;
+    }
+}
 /// Region of the open level (-1 = unknown), set every frame.
 static CUR_REGION: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 thread_local! {
@@ -97,9 +104,9 @@ thread_local! {
 }
 /// `game_assets/maps/npc_talks.json` (tools/npc_talk.py): what every region character says, and the events
 /// the area scripts start for them.
-static NPC_TALKS: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+static NPC_TALKS: crate::data::reload_cell::ReloadCell<serde_json::Value> = crate::data::reload_cell::ReloadCell::new();
 /// Level name of every map id (row of syscmn/level_map.json), from the same file.
-static MAPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+static MAPS: crate::data::reload_cell::ReloadCell<Vec<String>> = crate::data::reload_cell::ReloadCell::new();
 
 /// Readable name of a level (`game_assets/maps/level_labels.json`, tools/level_labels.py).
 #[derive(Clone, Debug, Default)]
@@ -119,7 +126,7 @@ pub struct LevelLabel {
     pub actor_lines: std::collections::HashMap<u32, String>,
 }
 
-static LEVEL_LABELS: std::sync::OnceLock<std::collections::HashMap<String, LevelLabel>> = std::sync::OnceLock::new();
+static LEVEL_LABELS: crate::data::reload_cell::ReloadCell<std::collections::HashMap<String, LevelLabel>> = crate::data::reload_cell::ReloadCell::new();
 
 pub(crate) fn load_labels(root: &Path) -> &'static std::collections::HashMap<String, LevelLabel> {
     LEVEL_LABELS.get_or_init(|| {
@@ -2735,7 +2742,7 @@ pub struct Donor {
     pub object: SceneObject,
 }
 
-static DONORS: std::sync::OnceLock<Vec<Donor>> = std::sync::OnceLock::new();
+static DONORS: crate::data::reload_cell::ReloadCell<Vec<Donor>> = crate::data::reload_cell::ReloadCell::new();
 
 fn donors(root: &Path) -> &'static [Donor] {
     DONORS.get_or_init(|| {

@@ -29,8 +29,8 @@ packages and takes a few minutes. Later starts open the editor directly.
 On a fresh clone the editor opens the setup wizard:
 
 1. **Welcome.** Shows the free disk space.
-2. **Toolkit (optional).** A companion translation toolkit. Skip it unless you work on the English
-   patch.
+2. **Toolkit (optional).** The companion translation toolkit. It brings the English translation
+   patch; skip it if you only want the Japanese game.
 3. **Your game dump.** Pick your `.3ds` file and press *Check and use this file*. The wizard
    checks that it is the right game and revision.
 4. **Build the game data.** Press *Start the build*. This unpacks the cartridge and converts
@@ -43,7 +43,14 @@ On a fresh clone the editor opens the setup wizard:
 
 You can reopen the wizard later from *Help > Setup wizard*.
 
-## 3. Next
+## 3. The English translation (optional)
+
+With the toolkit installed, open the *Game* menu at the right of the menu bar and press *Import*
+next to *English translation*. This takes about two minutes. Afterwards the same menu switches
+between the Japanese and the English game; the editor shows a progress window and reloads by
+itself. See [Game versions](GAME_VERSIONS.md).
+
+## 4. Next
 
 - [Your first mod](FIRST_MOD.md): change an item and a line of dialogue, then play it.
 - [DQXI Studio](EDITOR.md): what each part of the editor does.

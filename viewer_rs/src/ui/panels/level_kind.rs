@@ -44,7 +44,7 @@ pub fn toggle_24h_map_type(t: u8) -> u8 {
     }
 }
 
-static KINDS: OnceLock<HashMap<String, LevelKind>> = OnceLock::new();
+static KINDS: crate::data::reload_cell::ReloadCell<HashMap<String, LevelKind>> = crate::data::reload_cell::ReloadCell::new();
 
 pub fn type_name(t: u8) -> (&'static str, Color32) {
     match t {
@@ -209,7 +209,7 @@ pub fn readable_level(code: &str, room_only: bool) -> String {
 // ------------------------------------------------------------------------------------- region and area, by name
 /// Retail `level_map` rows: (level, region byte +4, area byte +5). Both bytes are shared by many levels: the region
 /// picks the people list and dialogue (param/region/r<region+1>), the area the area script and the music lists.
-static ROWS: OnceLock<Vec<(String, u8, u8)>> = OnceLock::new();
+static ROWS: crate::data::reload_cell::ReloadCell<Vec<(String, u8, u8)>> = crate::data::reload_cell::ReloadCell::new();
 
 fn load_rows(root: &Path) -> Vec<(String, u8, u8)> {
     let mut out = Vec::new();

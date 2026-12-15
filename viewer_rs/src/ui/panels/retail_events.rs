@@ -70,9 +70,16 @@ pub struct LevelRetailEvents {
     pub events: Vec<RetailEvent>,
 }
 
-static LINKS_CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
-static TALKS_CACHE: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+static LINKS_CACHE: crate::data::reload_cell::ReloadCell<Value> = crate::data::reload_cell::ReloadCell::new();
+static TALKS_CACHE: crate::data::reload_cell::ReloadCell<Value> = crate::data::reload_cell::ReloadCell::new();
 static LEVEL_CACHE: Mutex<Option<(String, LevelRetailEvents)>> = Mutex::new(None);
+
+/// Forgets the open level's retail events (after a game version switch).
+pub(crate) fn reset_level_cache() {
+    if let Ok(mut g) = LEVEL_CACHE.lock() {
+        *g = None;
+    }
+}
 
 fn script_links(root: &Path) -> &'static Value {
     LINKS_CACHE.get_or_init(|| {

@@ -65,6 +65,13 @@ struct Cached {
 
 static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
 
+/// Forgets the cached id tables (after a game version switch).
+pub(crate) fn reset_cache() {
+    if let Ok(mut g) = CACHE.lock() {
+        *g = None;
+    }
+}
+
 fn stamp(p: &Path) -> u128 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())

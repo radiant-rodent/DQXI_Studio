@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::app::ViewerApp;
 use crate::theme;
 
-static LINKS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+static LINKS: crate::data::reload_cell::ReloadCell<Value> = crate::data::reload_cell::ReloadCell::new();
 
 fn links(root: &Path) -> Option<&'static Value> {
     let v = LINKS.get_or_init(|| {

@@ -82,6 +82,17 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, BlzError> {
 /// distance; needed for the retail `.code`); `true` allows long overlapping runs (smaller; what repacked
 /// PACA files use). `None` when the data does not compress (Python raises "could not be compressed").
 pub fn compress(input: &[u8], allow_overlap: bool) -> Option<Vec<u8>> {
+    compress_with(input, 4096, 4096, !allow_overlap)
+}
+
+/// The translation toolkit's encoder (dq11tool/native/blz.c, docs/dq11patch.js): chain 256, distance up to
+/// 4098, overlapping matches allowed. A .dq11patch stores the SHA-256 of files compressed with it, so
+/// applying a patch must re-encode with exactly this one.
+pub fn compress_toolkit(input: &[u8]) -> Option<Vec<u8>> {
+    compress_with(input, 256, 4098, false)
+}
+
+fn compress_with(input: &[u8], max_chain: u32, max_dist: i64, cap_overlap: bool) -> Option<Vec<u8>> {
     const HBITS: u32 = 16;
     let n = input.len();
     if n <= 8 {
@@ -116,16 +127,16 @@ pub fn compress(input: &[u8], allow_overlap: bool) -> Option<Vec<u8>> {
             if p >= 3 {
                 let t = p - 3;
                 let mut s = head[hash3(t as usize)];
-                let mut chain = 4096;
+                let mut chain = max_chain;
                 while s >= 0 && chain > 0 {
                     chain -= 1;
                     let dist = s as i64 - t;
-                    if dist > 4096 {
+                    if dist > max_dist {
                         break;
                     }
                     if dist >= 3 {
                         let mut maxlen = 18i64.min(p);
-                        if !allow_overlap && maxlen > dist {
+                        if cap_overlap && maxlen > dist {
                             maxlen = dist;
                         }
                         let mut l = 0i64;

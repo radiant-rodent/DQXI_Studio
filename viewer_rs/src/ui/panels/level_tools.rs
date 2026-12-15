@@ -1099,7 +1099,7 @@ pub(super) fn model_import_row(p: &mut EditorPanel, ui: &mut egui::Ui, root: &st
 
 /// Levels that place each character row of a region (game_assets/maps/npc_usage.json, tools/npc_usage.py).
 pub(super) fn npc_usage(root: &std::path::Path, region: i32) -> std::collections::HashMap<usize, Vec<String>> {
-    static CACHE: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<serde_json::Value> = crate::data::reload_cell::ReloadCell::new();
     let doc = CACHE.get_or_init(|| {
         std::fs::read_to_string(root.join("game_assets/maps/npc_usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null)
     });

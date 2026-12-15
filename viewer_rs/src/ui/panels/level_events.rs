@@ -422,6 +422,13 @@ pub(crate) fn bgm_entry(t: &Value) -> Bgm {
 // ------------------------------------------------------------------------------------------------------------ flags
 static FLAGS: std::sync::Mutex<Option<BTreeMap<i64, String>>> = std::sync::Mutex::new(None);
 
+/// Forgets the flag-name cache (after a game version switch).
+pub(crate) fn reset_flag_names() {
+    if let Ok(mut g) = FLAGS.lock() {
+        *g = None;
+    }
+}
+
 fn flags_path(root: &std::path::Path) -> std::path::PathBuf {
     root.join("editor_projects").join("flags.json")
 }
@@ -489,7 +496,7 @@ fn flags_in_events(root: &std::path::Path) -> HashSet<i64> {
 
 /// game_assets/maps/free_flags.json (tools/free_flags.py): flag ids no retail script reads or writes, highest first.
 pub(super) fn free_flags(root: &std::path::Path) -> Vec<i64> {
-    static CACHE: std::sync::OnceLock<Vec<i64>> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<Vec<i64>> = crate::data::reload_cell::ReloadCell::new();
     CACHE
         .get_or_init(|| {
             std::fs::read_to_string(root.join("game_assets/maps/free_flags.json"))
@@ -1074,7 +1081,7 @@ fn field_label(kind: &str, key: &str, fallback: &str) -> String {
 }
 
 fn item_items() -> Vec<(i64, String, String)> {
-    static CACHE: std::sync::OnceLock<Vec<(i64, String, String)>> = std::sync::OnceLock::new();
+    static CACHE: crate::data::reload_cell::ReloadCell<Vec<(i64, String, String)>> = crate::data::reload_cell::ReloadCell::new();
     CACHE
         .get_or_init(|| {
             let g = ITEM_NAMES.read().ok();
