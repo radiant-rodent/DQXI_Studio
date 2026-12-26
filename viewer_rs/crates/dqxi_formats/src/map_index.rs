@@ -523,6 +523,27 @@ pub fn entity_models(root: &Path) -> Result<String, String> {
 // ----------------------------------------------------------------------------------------- level labels
 
 /// `re.sub(r"\{ruby:([^|}]*)\|[^}]*\}", r"\1", text).strip()`.
+/// One readable line of what a character says: tags and the anonymous "*:" speaker dropped, cut at a word.
+fn short_line(text: &str) -> String {
+    let mut t = String::new();
+    let whole = plain(text);
+    let mut rest = whole.as_str();
+    while let Some((a, b)) = rest.find('{').and_then(|a| Some((a, a + rest[a..].find('}')?))) {
+        t.push_str(&rest[..a]);
+        t.push(' ');
+        rest = &rest[b + 1..];
+    }
+    t.push_str(rest);
+    let said = t.trim_start().strip_prefix('*').and_then(|r| r.trim_start().strip_prefix([':', '\u{ff1a}'])).unwrap_or(&t);
+    let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 56 {
+        return line;
+    }
+    let cut: String = line.chars().take(56).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(a, _)| a);
+    format!("{}\u{2026}", cut.trim_end_matches([',', ';', ':', '-']))
+}
+
 fn plain(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -639,6 +660,7 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
     // speaker of every region character: talk[N] in the bank location == character id N
     let banks = root.join("game_assets").join("text").join("banks").join("param").join("region");
     let mut speakers: HashMap<(i64, i64), String> = HashMap::new();
+    let mut first_line: HashMap<(i64, i64), ((i64, i64), String)> = HashMap::new();
     let mut bank_dirs: Vec<String> = fs::read_dir(&banks)
         .into_iter()
         .flatten()
@@ -651,10 +673,21 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
         let Ok(region) = b[1..].parse::<i64>() else { continue };
         let doc = load_file(&banks.join(&b).join("npc_ie.json"))?;
         for e in doc.get("entries").and_then(Py::as_list).unwrap_or(&[]) {
-            if e.get("role").and_then(Py::as_str) != Some("speaker") {
+            let role = e.get("role").and_then(Py::as_str);
+            let loc = e.get("location").and_then(Py::as_str).unwrap_or("");
+            if role == Some("text")
+                && let [Some(who), Some(variant), Some(line)] = ["talk[", "]/variant[", "]/line["].map(|k| {
+                    loc.split_once(k).and_then(|(_, r)| r.split_once(']')).and_then(|(n, _)| n.parse::<i64>().ok())
+                }) {
+                    let said = ((variant, line), e.get("text").and_then(Py::as_str).unwrap_or("").to_string());
+                    let first = first_line.entry((region, who)).or_insert_with(|| said.clone());
+                    if said.0 < first.0 {
+                        *first = said;
+                    }
+                }
+            if role != Some("speaker") {
                 continue;
             }
-            let loc = e.get("location").and_then(Py::as_str).unwrap_or("");
             let Some(rest) = loc.strip_prefix("talk[") else { continue };
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
             if digits.is_empty() || !rest[digits.len()..].starts_with(']') {
@@ -755,6 +788,7 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
         };
         let mut names: Vec<String> = Vec::new();
         let mut actor_names = Py::dict();
+        let mut actor_lines = Py::dict();
         for o in objects(s) {
             let kind = o.get("kind").and_then(Py::as_str).map(str::to_string);
             bump(kind.clone());
@@ -785,7 +819,13 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
                 if !names.contains(&name) {
                     names.push(name);
                 }
-            }
+            } else if let Some(id) = ident
+                && let Some((_, said)) = py_int(id).and_then(|i| first_line.get(&(region + 1, i))) {
+                    let line = short_line(said);
+                    if !line.is_empty() {
+                        actor_lines.set(&py_str(id), line);
+                    }
+                }
         }
         let count = |k: &str| kinds.iter().find(|(n, _)| n.as_deref() == Some(k)).map_or(0, |(_, c)| *c);
         let objects_n: i64 = kinds.iter().filter(|(n, _)| n.as_deref() != Some("npc")).map(|(_, c)| c).sum();
@@ -856,6 +896,7 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
             .set("empty", empty)
             .set("characters", names)
             .set("actor_names", actor_names)
+            .set("actor_lines", actor_lines)
             .set("entered_from", sources);
         out.push((m.clone(), rec));
     }

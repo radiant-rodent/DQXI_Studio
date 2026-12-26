@@ -2,6 +2,14 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.2.1
+
+- Fixed missing item icons, monster pictures and other 2D pictures. Existing projects get them on the next start (takes a minute or two)
+- Fixed missing item names in monster drops and chests, and missing lights and animations in 2D maps
+- Fixed the app showing "Original (retail Japanese)" after picking a translation in the setup
+- World Tree's location banners now show up in the previews
+- Updating now works when the exe is in Program Files
+
 ## 0.2.0
 
 - Added a prebuilt exe

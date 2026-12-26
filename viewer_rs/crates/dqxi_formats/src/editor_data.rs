@@ -239,11 +239,51 @@ pub fn donors2d(root: &Path) -> Result<String, String> {
     let n = found.len();
     let donors: Vec<Py> = KINDS_2D.iter().filter_map(|(t, _, _)| found.remove(t)).collect();
     let mut doc = Py::dict();
-    doc.set("format", 1i64).set("donors", Py::List(donors));
+    let effects = effect_donors(&maps, &level2d, &levels);
+    let n_effects = effects.len();
+    doc.set("format", 1i64).set("donors", Py::List(donors)).set("effects", Py::List(effects));
     let path = maps.join("donors2d.json");
     // Path.write_text: newline translation, so CRLF on Windows
     crate::extract::write_text(&path, &json::dumps_utf8_with_indent(&doc, 1)).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!("{n} of {} kinds -> {}", KINDS_2D.len(), path.display()))
+    Ok(format!("{n} of {} kinds, {n_effects} effect types -> {}", KINDS_2D.len(), path.display()))
+}
+
+/// `map2d.effect_donors`: one importable effect record per sprite sheet and time of day, for the Light & effects list.
+fn effect_donors(maps: &Path, level2d: &Path, levels: &[String]) -> Vec<Py> {
+    let mut found: std::collections::BTreeMap<(String, i64), Py> = Default::default();
+    for level in levels {
+        let Ok(doc) = json::load_file(&maps.join(level).join("scene2d.json")) else { continue };
+        let mut raw: Option<Vec<u8>> = None;
+        for o in doc.get("objects").and_then(Py::as_list).unwrap_or(&[]) {
+            if o.get("kind").and_then(Py::as_str) != Some("effect") {
+                continue;
+            }
+            let (Some(sheet), Some(time)) = (o.get("sprite").and_then(Py::as_str), o.get("time").and_then(Py::as_int)) else { continue };
+            let key = (sheet.to_string(), time >> 8);
+            if found.contains_key(&key) {
+                continue;
+            }
+            let Some(off) = hex_offset(o.get("record_offset")) else { continue };
+            if raw.is_none() {
+                raw = fs::read(level2d.join(level).join("level2d.bxon")).ok();
+            }
+            let Some(bytes) = &raw else { break };
+            let ok = (|| -> Result<(), String> {
+                let donor = Level::new(bytes)?;
+                let mut target = Level::new(bytes)?;
+                target.import_record(&donor, off, Some(off))?;
+                target.finish()?;
+                Ok(())
+            })();
+            if ok.is_err() {
+                continue; // another record of the kind may work
+            }
+            let mut d = Py::dict();
+            d.set("title", o.get("label").cloned().unwrap_or(Py::Null)).set("sheet", sheet).set("level", level.as_str()).set("object", o.clone());
+            found.insert(key, d);
+        }
+    }
+    found.into_values().collect()
 }
 
 // ------------------------------------------------------------------------------------------ script links
@@ -686,6 +726,13 @@ pub fn build_all(root: &Path, log: &dyn Fn(String)) -> Result<(), String> {
     log(donors3d(root)?);
     log(donors2d(root)?);
     log(script_links(root)?);
+    log(crate::editor_index::item_catalog(root, None)?);
+    log(crate::editor_index::slot_info(root)?);
+    let music = crate::tools::run(root, "level_music", &["bgm-list".into()], None);
+    if music.code != 0 {
+        return Err(format!("music names: {}", music.stderr.trim()));
+    }
+    log("music names -> game_assets/audio/bgm_names.json".into());
     Ok(())
 }
 

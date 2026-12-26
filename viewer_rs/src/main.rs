@@ -19,6 +19,9 @@ use eframe::egui;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = updates::replace_mode() {
+        std::process::exit(code);
+    }
     if args.first().is_some_and(|a| a == "--cli") {
         std::process::exit(command_line(args[1..].to_vec()));
     }

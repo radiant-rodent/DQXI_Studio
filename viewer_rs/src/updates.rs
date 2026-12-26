@@ -201,8 +201,11 @@ impl Updates {
         let (tx, rx) = channel();
         self.download = Some(Download::Running(done.clone(), a.size, rx));
         std::thread::spawn(move || {
-            // beside the running exe, so putting it in place is a rename on the same drive
-            let new = with_ending(&exe, "new");
+            let mut new = with_ending(&exe, "new");
+            if !writable(&new) {
+                // the exe lies in Program Files: only putting the new one in place needs an administrator
+                new = workspace::settings_dir().join(new.file_name().unwrap_or_default());
+            }
             let r = net::download(&a, &new, &|n, _| done.store(n, Ordering::Relaxed));
             let _ = tx.send(r.map(|()| new));
         });
@@ -231,7 +234,7 @@ impl Updates {
     pub fn install(&mut self) -> Result<(), String> {
         let Some(Download::Ready(new)) = &self.download else { return Err("nothing was downloaded".into()) };
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let r = swap(&exe, new);
+        let r = if new.parent() == exe.parent() { swap(&exe, new) } else { swap_as_admin(&exe, new) };
         self.download = r.as_ref().err().map(|e| Download::Failed(e.clone()));
         r
     }
@@ -246,10 +249,73 @@ fn swap(exe: &Path, new: &Path) -> Result<(), String> {
     let old = with_ending(exe, "old");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
-    std::fs::rename(new, exe).map_err(|e| {
+    // copied, not moved: the file gets the permissions of its new folder
+    std::fs::copy(new, exe).map_err(|e| {
+        let _ = std::fs::remove_file(exe);
         let _ = std::fs::rename(&old, exe);
         format!("{}: {e}", new.display())
-    })
+    })?;
+    let _ = std::fs::remove_file(new);
+    Ok(())
+}
+
+/// Whether this user may write a file at `path`.
+fn writable(path: &Path) -> bool {
+    let ok = std::fs::File::create(path).is_ok();
+    let _ = std::fs::remove_file(path);
+    ok
+}
+
+/// The argument that makes the exe put a downloaded version in its own place and end.
+const REPLACE: &str = "--replace-with";
+
+/// `DQXI-Studio.exe --replace-with <new exe>`: the exit code, `None` for a normal start.
+pub fn replace_mode() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next()? != REPLACE {
+        return None;
+    }
+    let new = PathBuf::from(args.next()?);
+    let done = std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| swap(&exe, &new));
+    Some(i32::from(done.is_err()))
+}
+
+/// Lets Windows ask for permission, then swaps the exe from a second process that has it.
+#[cfg(windows)]
+fn swap_as_admin(exe: &Path, new: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, file) = (wide("runas".as_ref()), wide(exe.as_os_str()));
+    let mut args = std::ffi::OsString::from(format!("{REPLACE} \""));
+    args.push(new);
+    args.push("\"");
+    let args = wide(&args);
+    // SAFETY: a zeroed SHELLEXECUTEINFOW is valid, the strings outlive the call, and the process handle is
+    // used only after success and closed once.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = args.as_ptr();
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return Err(format!("{} needs an administrator to change it, and permission was not given", exe.display()));
+        }
+        WaitForSingleObject(info.hProcess, INFINITE);
+        let mut code = 1;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        if code == 0 { Ok(()) } else { Err(format!("{} could not be replaced", exe.display())) }
+    }
+}
+
+#[cfg(not(windows))]
+fn swap_as_admin(exe: &Path, _: &Path) -> Result<(), String> {
+    Err(format!("{}: no permission to write here", exe.display()))
 }
 
 /// Removes the previous exe after an update (it may still be closing).
@@ -297,7 +363,9 @@ mod tests {
         assert!(swap(&exe, &new).is_err());
         assert_eq!(std::fs::read(&exe).unwrap(), b"1", "a failed update leaves the old exe");
         std::fs::write(&new, "2").unwrap();
+        assert!(writable(&d.join("b")) && !d.join("b").exists() && !writable(&d.join("none/b")));
         swap(&exe, &new).unwrap();
+        assert!(!new.exists());
         assert_eq!((std::fs::read(&exe).unwrap(), std::fs::read(d.join("a.exe.old")).unwrap()), (b"2".to_vec(), b"1".to_vec()));
         std::fs::remove_dir_all(&d).unwrap();
     }

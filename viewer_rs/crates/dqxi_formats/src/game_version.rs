@@ -608,6 +608,49 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     Ok((out, changed))
 }
 
+/// Adds the pictures of the files each imported version changed, for versions imported before the import wrote
+/// them. The original's pictures must be in place; the active version's are put there at the end.
+pub(crate) fn add_pictures(root: &Path, is_model: &dyn Fn(&str) -> bool) -> Result<usize, String> {
+    let mut original = load_manifest(root, ORIGINAL)?;
+    let mut added = 0;
+    for name in installed(root).into_iter().filter(|n| n != ORIGINAL) {
+        let mut manifest = load_manifest(root, &name)?;
+        let Some(files) = manifest.get_mut("files").and_then(Value::as_object_mut) else { continue };
+        let changed: Vec<(String, PathBuf)> = files
+            .iter()
+            .filter_map(|(rel, d)| Some((rel.strip_prefix("game_data/")?, d.as_str()?)))
+            .filter(|(rel, _)| rel.to_ascii_lowercase().ends_with(".bch") && !is_model(rel))
+            .map(|(rel, d)| (rel.to_string(), blob_path(root, d)))
+            .collect();
+        let tmp = versions_dir(root).join(format!("_tmp_pictures_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        crate::pictures::export_changed(&changed, &tmp.join("game_assets"));
+        let mut out = Vec::new();
+        walk_files(&tmp, &mut out);
+        let orig_files = original.get_mut("files").and_then(Value::as_object_mut).ok_or("the original version has no file list")?;
+        for f in &out {
+            let rel = f.strip_prefix(&tmp).unwrap_or(f).to_string_lossy().replace('\\', "/");
+            // `export_all` has just written the original's own picture there
+            let live = root.join(&rel);
+            let was = if live.is_file() { Value::String(put_blob(root, &fs::read(&live).map_err(|e| e.to_string())?)?) } else { Value::Null };
+            orig_files.insert(rel.clone(), was);
+            files.insert(rel, Value::String(put_blob(root, &fs::read(f).map_err(|e| e.to_string())?)?));
+            added += usize::from(f.extension().is_some_and(|e| e == "png"));
+        }
+        let _ = fs::remove_dir_all(&tmp);
+        write_json_indent1(&manifest_path(root, ORIGINAL), &original)?;
+        write_json_indent1(&manifest_path(root, &name), &manifest)?;
+    }
+    let now = active(root);
+    if now != ORIGINAL {
+        let manifest = load_manifest(root, &now)?;
+        for (rel, d) in manifest["files"].as_object().into_iter().flatten().filter(|(r, _)| r.starts_with("game_assets/textures/")) {
+            place(root, rel, d.as_str())?;
+        }
+    }
+    Ok(added)
+}
+
 /// Rebuilds the files made from the game's text after the text changed (a switch or an import):
 /// what NPCs say, then the name catalogs (areas, models, items, levels, tables, layouts), which the
 /// setup builds once from the version active at that time.
@@ -621,9 +664,7 @@ fn refresh_derived(root: &Path) -> Result<(), String> {
     }
     set_progress("Updating names of areas, models and items", 0, 0);
     crate::catalogs::build_model_names(root, &|_| {}).map_err(|e| format!("model_names.json: {e}"))?;
-    if root.join("game_assets").join("maps").join("item_catalog.json").is_file() {
-        crate::editor_index::item_catalog(root, None).map_err(|e| format!("item_catalog.json: {e}"))?;
-    }
+    crate::editor_index::item_catalog(root, None).map_err(|e| format!("item_catalog.json: {e}"))?;
     set_progress("Updating level names", 0, 0);
     crate::map_index::level_labels(root).map_err(|e| format!("level_labels.json: {e}"))?;
     set_progress("Updating table and layout names", 0, 0);
@@ -1257,8 +1298,11 @@ fn derive_assets(root: &Path, member_paths: &[String], tmp: &Path, report: &mut 
                 }
                 let data_dir = root.join("game_data");
                 let assets_dir = tmp.join("game_assets");
-                crate::convert::convert_model(root, &data_dir, &assets_dir, &src, maps_cache.as_ref().unwrap())?;
-                Ok(Some("models"))
+                if crate::convert::convert_model(root, &data_dir, &assets_dir, &src, maps_cache.as_ref().unwrap())?.is_some() {
+                    return Ok(Some("models"));
+                }
+                let raw = fs::read(&src).map_err(|e| e.to_string())?;
+                Ok((crate::pictures::export(&raw, drel, &assets_dir)? > 0).then_some("textures"))
             }
             "bffnt" => {
                 let out_dir = tmp.join("game_assets/fonts");

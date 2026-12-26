@@ -18,6 +18,7 @@ dqxi <command> [options]          (global: --root <repo>  --workers <n>)
   extract-arcs [--source DIR] [--out DIR]
         explode the SARC (.arc) UI archives         (replaces tools/extract_arcs.py)
   convert [--textures] [--layouts] [--scripts] [--tables] [--audio] [--models] [--all]
+  pictures                              (after convert: item icons, 2D sprites, banners)
         standard-format assets into game_assets/    (replaces tools/convert_assets.py;
         families are ported one by one, the rest are reported as not ported yet)
   decompile-scripts (--all | FILE.cnut [-o OUT])
@@ -402,6 +403,10 @@ fn run(items: Vec<String>) -> Result<(), String> {
         "editor-data" => {
             args.finish()?;
             dqxi_formats::editor_data::build_all(&root, &log)?;
+        }
+        "pictures" => {
+            args.finish()?;
+            dqxi_formats::pictures::export_all(&root, &log)?;
         }
         "map2d" => {
             let what = args.positional().unwrap_or_else(|| "export".into());

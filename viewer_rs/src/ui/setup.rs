@@ -44,6 +44,7 @@ const BUILD_STEPS: &[(&str, &str)] = &[
     ("arcs", "Open the UI archives"),
     ("spica", "Model material maps"),
     ("assets", "Convert textures, models, layouts, tables, audio"),
+    ("pictures", "Item icons, 2D sprites and other pictures"),
     ("scripts", "Decompile the game scripts"),
     ("script_index", "Script function index (Scripts view)"),
     ("maps", "Decode the level maps"),
@@ -55,7 +56,7 @@ const BUILD_STEPS: &[(&str, &str)] = &[
     ("talk", "What NPCs say (Level Editor talk list)"),
     ("map_index", "Level names, encounters, free flags"),
     ("map2d", "2D-mode maps (Level Editor 2D view)"),
-    ("editor_data", "Level Editor add menu and script links"),
+    ("editor_data", "Level Editor add menus, item and music names"),
     ("titles", "Readable table names"),
     ("layouts", "Layout catalogue"),
     ("anim_compat", "Which animations fit which model"),
@@ -209,6 +210,8 @@ pub struct Setup {
     build_finished: bool,
     /// after the wizard closes: reload every index (new data on disk) and maybe start the tour
     pub reload: bool,
+    /// adding what an older setup left out of a finished project; the editor opens by itself afterwards
+    repair: bool,
     pub tour: bool,
 }
 
@@ -223,7 +226,7 @@ pub fn needed(root: &Path) -> bool {
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .is_some_and(|v| v.get("complete").and_then(Value::as_bool) == Some(false));
-    !have || unfinished
+    !have || unfinished || dqxi_formats::pictures::missing(root)
 }
 
 impl Setup {
@@ -247,9 +250,14 @@ impl Setup {
             build_error: None,
             build_finished: false,
             reload: false,
+            repair: false,
             tour: false,
         };
-        if open {
+        if open && dqxi_formats::pictures::missing(root) {
+            s.repair = true;
+            s.page = Page::Build;
+            s.run(vec!["run".into()], Action::Build);
+        } else if open {
             s.check();
         }
         s
@@ -414,6 +422,7 @@ impl Setup {
                 if ok && self.build_finished {
                     self.reload = true;
                     self.page = Page::Language;
+                    self.open = !std::mem::take(&mut self.repair);
                 } else if self.build_error.is_none() {
                     self.build_error = Some("The build stopped. Start it again to continue where it left off.".into());
                 }
@@ -803,6 +812,10 @@ impl Setup {
         let all_done = self.ok("data");
         if all_done && !running {
             Self::status_line(ui, true, "The game data is built.");
+        } else if self.repair {
+            Self::body(ui, "The setup of version 0.2.0 left out the item icons, monster pictures and other 2D pictures. \
+                            They are added to your project now, which takes a minute or two. Your edits are not touched, \
+                            and the editor opens when it is done.");
         } else {
             Self::body(ui, &format!("This unpacks your dump into game_data/ and converts everything into the formats the \
                             editor reads (game_assets/). It takes roughly {} depending on the PC \

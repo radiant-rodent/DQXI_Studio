@@ -805,6 +805,7 @@ impl ViewerApp {
         crate::ui::panels::editor::level_events::reset_flag_names();
         crate::ui::panels::retail_events::reset_level_cache();
         crate::data::new_ids::reset_cache();
+        self.versions = crate::data::versions::GameVersions::read(&self.dirs.root);
         let (tx, rx) = channel();
         Data::spawn_indexers(self.dirs.clone(), tx);
         self.boot_rx = rx;

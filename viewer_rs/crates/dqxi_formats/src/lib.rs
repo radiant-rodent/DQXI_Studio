@@ -9,6 +9,7 @@ pub mod ctr;
 pub mod extract;
 pub mod json;
 pub mod pack;
+pub mod pictures;
 pub mod paths;
 pub mod sarc;
 pub mod bflim;

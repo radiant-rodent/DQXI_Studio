@@ -38,6 +38,7 @@ fn steps(root: &Path) -> Vec<(&'static str, &'static str, Vec<String>)> {
         ("arcs", "Open the UI archives", v(&["extract-arcs"])),
         ("spica", "Model material maps", v(&["model-maps"])),
         ("assets", "Convert textures, models, layouts, tables, audio", v(&["convert", "--all"])),
+        ("pictures", "Item icons, 2D sprites and other pictures", v(&["pictures"])),
         ("scripts", "Decompile the game scripts", v(&["decompile-scripts", "--all"])),
         ("script_index", "Script function index (Scripts view)", v(&["tool", "tools.script_build", "index"])),
         ("maps", "Decode the level maps", v(&["maps-export", "--all"])),
@@ -49,7 +50,7 @@ fn steps(root: &Path) -> Vec<(&'static str, &'static str, Vec<String>)> {
         ("talk", "What NPCs say (Level Editor talk list)", v(&["tool", "tools.npc_talk"])),
         ("map_index", "Level names, encounters, free flags", v(&["map-index"])),
         ("map2d", "2D-mode maps (Level Editor 2D view)", v(&["map2d", "export"])),
-        ("editor_data", "Level Editor add menu and script links", v(&["editor-data"])),
+        ("editor_data", "Level Editor add menus, item and music names", v(&["editor-data"])),
         ("titles", "Readable table names", v(&["table-titles"])),
         ("layouts", "Layout catalogue", v(&["layout-catalog"])),
         ("anim_compat", "Which animations fit which model", v(&["anim-compat"])),
@@ -170,7 +171,7 @@ pub fn status(root: &Path) -> Value {
         d.sort();
         d
     };
-    let complete = state.get("complete").and_then(Value::as_bool).unwrap_or(have_data);
+    let complete = state.get("complete").and_then(Value::as_bool).unwrap_or(have_data) && !dqxi_formats::pictures::missing(root);
     json!({
         "native": true,
         "version": {"active": dqxi_formats::game_version::active(root), "installed": dqxi_formats::game_version::installed(root)},
@@ -216,19 +217,30 @@ fn verify_hashes(root: &Path) -> Option<String> {
 fn run_build(root: &Path, workers: Option<usize>, redo: bool, only: &[String]) -> i32 {
     let rom = paths::rom(root);
     let rc = check_rom(&rom);
-    if rc["ok"] != json!(true) {
+    let rom_ok = rc["ok"] == json!(true);
+    let mut state = if redo { json!({}) } else { load_state(root) };
+    // the dump is only read by the first step: a project past it can go on without the file
+    if !rom_ok && state["done"].get("rom").is_none() {
         say(format!("@@fail rom {}", rc["problem"].as_str().unwrap_or("")));
         return 2;
     }
-    let mut state = if redo { json!({}) } else { load_state(root) };
     let rom_s = rom.to_string_lossy().into_owned();
-    if state.get("rom").and_then(Value::as_str).is_some_and(|r| !r.is_empty() && r != rom_s) {
+    if rom_ok && state.get("rom").and_then(Value::as_str).is_some_and(|r| !r.is_empty() && r != rom_s) {
         state = json!({}); // another dump: start over
     }
-    state["rom"] = json!(rom_s);
+    if rom_ok {
+        state["rom"] = json!(rom_s);
+    }
     if !state.get("done").is_some_and(Value::is_object) {
         state["done"] = json!({});
     }
+    // projects built before the picture step existed: the later steps use the pictures or were completed with it
+    if dqxi_formats::pictures::missing(root)
+        && let Some(done) = state["done"].as_object_mut() {
+            for step in ["pictures", "map_index", "map2d", "editor_data"] {
+                done.remove(step);
+            }
+        }
     // a partial re-run (--only) keeps the project's state: a project set up before this file existed (or by the
     // old Python setup) has no "done" list, and must not turn incomplete because one step was re-run
     let have_data = root.join("game_data").join("romfs").is_dir() && root.join("game_assets").join("maps").is_dir();

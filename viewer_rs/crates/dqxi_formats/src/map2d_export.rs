@@ -65,6 +65,43 @@ fn object_name(stem: &str) -> Option<&'static str> {
     }
 }
 
+/// Readable names of the light and effect sheets (`map2d.EFFECT_NAMES`).
+fn effect_name(stem: &str) -> Option<&'static str> {
+    Some(match stem {
+        "g0800" | "g0806" | "g0811" | "g0812" => "Lamp glow",
+        "g0801" | "g0813" => "Small glow",
+        "g0803" | "g0814" | "g0841" | "g0842" => "Window glow",
+        "g0804" | "g0805" => "Smoke puffs",
+        "g0808" | "g0809" => "Water shimmer",
+        "g0810" => "Falling water",
+        "g0815" => "Red glow",
+        "g0816" => "Statue glow",
+        "g0817" => "Windmill",
+        "g0818" => "Smoke column",
+        "g0819" => "Dust clouds",
+        "g0820" => "Window light",
+        "g0821" => "Stained glass",
+        "g0823" | "g0824" | "g0831" => "Rift spark",
+        "g0825" | "g0826" | "g0829" => "Dark fissure",
+        "g0827" | "g0828" | "g0830" => "Dark fissures",
+        "g0832" => "Light orb",
+        "g0833" | "g0834" => "Glowing eyes",
+        "g0835" | "g0836" => "Mist",
+        "g0837" | "g0859" => "Light beam",
+        "g0838" => "Darkness",
+        "g0839" => "Tall light rays",
+        "g0840" => "Sun glow",
+        "g0843" | "g0844" => "Grated window light",
+        "g0845" | "g0860" | "g0861" => "Colour wash",
+        "g0849" | "g0850" | "g0854" => "Light rays",
+        "g0851" | "g0852" | "g0853" => "Glow shaft",
+        "g0855" => "Diagonal light beam",
+        "g0856" => "Clouds",
+        "g0857" => "Gears",
+        _ => return None,
+    })
+}
+
 struct Paths {
     data: PathBuf,
     bg: PathBuf,
@@ -142,6 +179,26 @@ fn chp_sections(d: &[u8]) -> R<Vec<(String, (usize, usize))>> {
         }
     }
     Ok(out)
+}
+
+/// `map2d.chip_anims`: the tile animations of a .chp and the draw depth of the characters per walkable level.
+fn chip_anims(d: &[u8]) -> R<(Py, Py)> {
+    let s = chp_sections(d)?;
+    let mut anims = Vec::new();
+    if let (Ok((ao, asz)), Ok((data, dsz))) = (section(&s, "AnimRGBA"), section(&s, "AnimData")) {
+        for at in (0..asz / 8).map(|k| ao + 8 * k) {
+            let (len, first, count) = (rd16(d, at)?, rd16(d, at + 2)? as usize, rd16(d, at + 4)? as usize);
+            let mut frames = Vec::new();
+            for o in (first..first + count).filter(|f| 8 * f + 8 <= dsz).map(|f| data + 8 * f) {
+                frames.push(Py::from(vec![rd16(d, o)?, rd16(d, o + 2)?, rd16(d, o + 4)? >> 8]));
+            }
+            let mut a = Py::dict();
+            a.set("len", len).set("frames", Py::List(frames));
+            anims.push(a);
+        }
+    }
+    let depth = section(&s, "CharacterDepth").ok().and_then(|(o, n)| d.get(o..o + n)).unwrap_or(&[]);
+    Ok((Py::List(anims), Py::List(depth.iter().map(|b| Py::Int(*b as i64)).collect())))
 }
 
 fn section(s: &[(String, (usize, usize))], key: &str) -> R<(usize, usize)> {
@@ -521,6 +578,9 @@ fn export_level(p: &Paths, level: &str) -> LevelResult {
                     ),
                 )
                 .set("chips", Py::List(cm.chips.iter().map(|c| Py::from(vec![c[0], c[1], c[3], c[4], c[5]])).collect()));
+            let raw = fs::read(p.bg.join(level).join(format!("{level}.chp"))).map_err(|e| e.to_string())?;
+            let (anims, depth) = chip_anims(&raw)?;
+            meta.set("anims", anims).set("char_depth", depth);
             write_text(&out.join("chipmap.json"), &dumps_tight(&meta, true)).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -645,6 +705,57 @@ fn sprite_frames(p: &Paths) -> R<Py> {
         }
     }
     Ok(out)
+}
+
+/// `map2d.sprite_anims`: animation stem (g0850 for the sheets g0850a, g0850b ...) -> its .bspa animations.
+fn sprite_anims(p: &Paths) -> Py {
+    let mut out = Py::dict();
+    let mut seen = HashSet::new();
+    for sheet in names_sorted(&p.models2d, Path::is_dir) {
+        for f in names_sorted(&p.models2d.join(&sheet), Path::is_file) {
+            let Some(stem) = f.strip_suffix(".bspa") else { continue };
+            if seen.contains(stem) {
+                continue;
+            }
+            let Some(mut anims) = fs::read(p.models2d.join(&sheet).join(&f)).ok().and_then(|d| crate::level_extras::parse_bspa(&d).ok()) else { continue };
+            if let Ok(img) = crate::texture_write::read_png_rgba(&p.sprites.join(format!("{sheet}.png"))) {
+                mark_additive(&mut anims, &img);
+            }
+            out.set(stem, anims);
+            seen.insert(stem.to_string());
+        }
+    }
+    out
+}
+
+/// A layer without alpha keys does not say how it is blended: an opaque picture on black is additive.
+fn mark_additive(anims: &mut Py, (w, h, px): &(usize, usize, Vec<u8>)) {
+    let Py::List(anims) = anims else { return };
+    for anim in anims {
+        let Some(Py::List(layers)) = anim.get_mut("layers") else { continue };
+        for layer in layers {
+            if layer.get("alpha").is_some() {
+                continue;
+            }
+            let rect = layer.get("frames").and_then(Py::as_list).unwrap_or(&[]).iter().find_map(|k| {
+                let v: Vec<usize> = k.as_list()?.iter().map(|n| n.as_int().unwrap_or(0) as usize).collect();
+                (v.len() > 4 && v[3] > 0 && v[4] > 0).then(|| (v[1], v[2], v[3], v[4]))
+            });
+            let Some((x, y, rw, rh)) = rect else { continue };
+            let (mut seen, mut dark, mut opaque) = (0usize, 0usize, 0usize);
+            for (cx, cy) in (y..(y + rh).min(*h)).flat_map(|cy| (x..(x + rw).min(*w)).map(move |cx| (cx, cy))) {
+                let q = &px[(cy * w + cx) * 4..][..4];
+                opaque += usize::from(q[3] == 255);
+                if q[3] > 16 {
+                    seen += 1;
+                    dark += usize::from(q[..3].iter().all(|c| *c < 40));
+                }
+            }
+            if opaque as f64 / (rw * rh) as f64 > 0.5 && dark as f64 / seen.max(1) as f64 > 0.15 {
+                layer.set("add", true);
+            }
+        }
+    }
 }
 
 // ------------------------------------------------------------------------------------------ level2d objects
@@ -839,8 +950,27 @@ fn objects(p: &Paths, t: &Tables, level: &str) -> R<Vec<Py>> {
                         obj.set("kind", "exit").set("destination_map", word & 0xFFFF).set("locator", word >> 16);
                         obj.set("fields", fields(&[("destination_map", 0x10), ("locator", 0x12)]));
                     } else if k == "+0x178" && es == 20 {
-                        obj.set("kind", "point").set("x", r16(4)?).set("y", r16(6)?);
-                        layout = Some(&[("x", 0x04), ("y", 0x06)]);
+                        let variant = *rec.get(1).ok_or("index out of range")?;
+                        let (id, level, time) = (r16(2)?, r16(0x0A)?, r16(0x0C)?);
+                        let stem = t.names.get(id as usize).cloned().unwrap_or_else(|| format!("#{id}"));
+                        let when = match time >> 8 {
+                            1 => "day".into(),
+                            2 => "night".into(),
+                            3 => "always".into(),
+                            _ => format!("0x{time:04X}"),
+                        };
+                        let what = effect_name(&stem).map_or_else(|| format!("Effect {stem}"), String::from);
+                        obj.set("kind", "effect")
+                            .set("x", r16(4)?)
+                            .set("y", r16(6)?)
+                            .set("sprite", if variant < 26 { format!("{stem}{}", (b'a' + variant) as char) } else { stem.clone() })
+                            .set("sprite_type", stem)
+                            .set("sprite_id", id)
+                            .set("variant", variant)
+                            .set("level", level)
+                            .set("time", time)
+                            .set("label", format!("{what} ({when})"));
+                        layout = Some(&[("head", 0), ("sprite_id", 2), ("x", 0x04), ("y", 0x06), ("level", 0x0A), ("time", 0x0C)]);
                     } else if k == "+0x300" && es == 20 {
                         obj.set("kind", "point").set("x", r16(2)?).set("y", r16(4)?);
                         layout = Some(&[("x", 0x02), ("y", 0x04)]);
@@ -979,7 +1109,11 @@ pub fn export(root: &Path, log: &dyn Fn(String)) -> R<()> {
 
     let mut sp = Py::dict();
     sp.set("format", "DQXI_SPRITES2D").set("npc_sprites", npc_sprites(&p)?).set("frames", sprite_frames(&p)?);
+    sp.set("anims", sprite_anims(&p)).set("names", sprite_names(&p)?);
     write_text(&p.scenes.join("sprites2d.json"), &dumps_compact(&sp, true)).map_err(|e| e.to_string())?;
+    if !crate::level_extras::registry(root).items().is_empty() {
+        crate::level_extras::refresh_sprites2d(root)?; // the animations of the project's own effect sheets
+    }
 
     let names = map_names(&p)?;
     let donors = bg_donors(&p, &names)?;

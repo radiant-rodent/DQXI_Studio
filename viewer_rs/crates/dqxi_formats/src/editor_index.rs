@@ -18,6 +18,25 @@ fn rel_win(p: &Path, root: &Path) -> String {
 
 // ------------------------------------------------------------------------------------ item catalog
 
+/// Category and sub-category of an item from its type byte (`item_kind`).
+fn category_of_kind(kind: i64) -> Option<(&'static str, &'static str)> {
+    Some(match kind {
+        0 | 37..=39 => ("Consumables", "Consumables"),
+        1..=8 => ("Materials", ["Ores", "Wood", "Cloth", "Gems", "Leather", "Bones", "Stones", "Misc"][kind as usize - 1]),
+        9 => ("Key Items", "Key Items"),
+        10 => ("Recipes", "Recipe Books"),
+        11..=20 => (
+            "Weapons",
+            ["Swords", "Knives", "Axes", "Wands", "Boomerangs", "Greatswords", "Claws", "Spears", "Whips", "Heavy Wands"][kind as usize - 11],
+        ),
+        21..=27 => ("Armour", ["Shields", "Greatshields", "Hats", "Helmets", "Clothes", "Armour", "Robes"][kind as usize - 21]),
+        28..=34 => ("Accessories", ["Earrings", "Necklaces", "Rings", "Gloves", "Bracers", "Boots", "Charms"][kind as usize - 28]),
+        35 => ("Other", "Other"),
+        36 => ("Accessories", "Tockle Gear"),
+        _ => return None,
+    })
+}
+
 fn guess_category(icon: &str) -> &'static str {
     for (prefix, cat) in [
         ("w_", "Weapons"),
@@ -109,7 +128,11 @@ pub fn item_catalog(root: &Path, table: Option<&Path>) -> Result<String, String>
             }
         let (cat, sub) = match prev {
             Some(p) => (p.get("cat").cloned().unwrap_or(Py::Null), p.get("sub").cloned().unwrap_or(Py::Null)),
-            None => (Py::Str(guess_category(&icon).into()), Py::Str(guess_category(&icon).into())),
+            None => {
+                let guess = guess_category(&icon);
+                let (cat, sub) = category_of_kind(int_of(t.value(row, "item_kind")?)).unwrap_or((guess, guess));
+                (Py::Str(cat.into()), Py::Str(sub.into()))
+            }
         };
         let mut e = Py::dict();
         e.set("id", row as i64)

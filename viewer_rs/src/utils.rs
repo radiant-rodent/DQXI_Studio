@@ -71,7 +71,10 @@ impl Dirs {
         let reference = translate_root(&root);
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
         let assets = root.join("game_assets");
-        let choose = |new: PathBuf, old: PathBuf| if new.exists() { new } else { old };
+        let choose = |new: PathBuf, old: PathBuf| {
+            // a new project has neither yet: keep the path the setup is about to create
+            if old.exists() && !new.exists() { old } else { new }
+        };
         Self {
             textures: choose(assets.join("textures"), root.join("game_textures")),
             models: choose(assets.join("models"), root.join("game_models")),
