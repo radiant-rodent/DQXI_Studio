@@ -104,7 +104,7 @@ pub fn commands() -> Vec<(String, String, &'static str)> {
         ("output".into(), "Toggle output dock".into(), "Ctrl+J"),
         ("folder".into(), "Open project folder".into(), ""),
         ("tour".into(), "Start the tour".into(), ""),
-        ("setup".into(), "Setup wizard (game dump, toolkit, emulator)".into(), ""),
+        ("setup".into(), "Setup wizard (game dump, language, emulator)".into(), ""),
         ("tool:select".into(), "Tool: Select".into(), "Q"),
         ("tool:move".into(), "Tool: Move".into(), "W"),
         ("tool:rotate".into(), "Tool: Rotate".into(), "E"),
@@ -1806,6 +1806,24 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
                 shell.keys_open = true;
                 ui.close();
             }
+            ui.separator();
+            if menu_item(ui, "Guides", "", true) {
+                crate::ui::widgets::open_in_browser(&crate::updates::doc_url("README.md"));
+                ui.close();
+            }
+            if menu_item(ui, "Search for updates", "", true) {
+                let root = app.dirs.root.clone();
+                app.updates.ask(&root);
+                ui.close();
+            }
+            if menu_item(ui, "About and credits", "", true) {
+                app.about_open = true;
+                ui.close();
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.label(theme::faint_label(format!("DQXI Studio {}", crate::updates::VERSION)));
+            });
         });
         ui.add_space(16.0);
         // workspace tabs
@@ -1914,6 +1932,8 @@ fn search_field(ui: &mut egui::Ui, width: f32) -> egui::Response {
     resp.on_hover_text("Open a level, model, sound, table\u{2026} by name, or search everywhere, dialogue and code included")
 }
 
+const PATCH_PICK: &str = "game_patch_file";
+
 /// "Game: <version>" picker: the retail game or a patched one (tools/game_version.py).
 fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
     let busy = app.version_job.running();
@@ -1926,56 +1946,73 @@ fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
         format!("{}  \u{25BC}", app.versions.active_label())
     };
     let color = if app.versions.is_patched() { theme::ACCENT } else { theme::TEXT_DIM };
-    let outdated = app.versions.list.iter().any(|v| v.outdated);
+    let outdated = app.versions.list.iter().any(|v| v.newer.is_some());
     let response = ui.menu_button(egui::RichText::new(label).color(color), |ui| {
+        ui.set_max_width(430.0);
         ui.label(theme::faint_label("Which game the whole project reads and edits"));
         let unsaved = app.unsaved();
         if !unsaved.is_empty() {
             ui.label(theme::dim_label(format!("Save or close {} unsaved document(s) first.", unsaved.len())));
         }
         if let Some(to) = app.versions.unfinished.clone() {
-            ui.label(theme::dim_label(format!("A switch to {to} was interrupted: pick it again to finish.")));
+            ui.label(theme::dim_label(format!("A switch to {} was interrupted: pick it again to finish.", app.versions.label(&to))));
         }
-        ui.separator();
-        let list = app.versions.list.clone();
-        for v in list {
+        let free = !busy && unsaved.is_empty();
+        for v in app.versions.list.clone() {
+            ui.separator();
             let current = v.name == app.versions.active;
             ui.horizontal(|ui| {
-                let enabled = v.installed && !busy && unsaved.is_empty();
                 if ui
-                    .add_enabled(enabled, egui::Button::selectable(current, v.label.clone()))
+                    .add_enabled(v.installed && free, egui::Button::selectable(current, v.label.clone()))
                     .on_hover_text(v.summary.clone())
                     .clicked()
                 {
                     app.switch_version(&v.name);
                     ui.close();
                 }
+                if let Some(kind) = dqxi_formats::game_version::made_by(&v.name) {
+                    ui.label(egui::RichText::new(kind).size(11.0).color(if v.name == dqxi_formats::wtt::NAME { theme::OK } else { theme::ACCENT }));
+                }
                 if v.name != "original" {
-                    let text = if !v.installed {
-                        "Import"
-                    } else if v.outdated {
-                        "Update"
-                    } else {
-                        "Re-import"
+                    let (text, tip) = match (v.installed, &v.newer) {
+                        (true, Some(tag)) if !tag.is_empty() => (format!("Update to {tag}"), "Get the newer patch. Your edits are carried over"),
+                        (true, Some(_)) => ("Update".into(), "The patch file changed since it was imported: import it again"),
+                        (true, None) => ("Re-import".into(), "Read the patch again and rebuild this version"),
+                        (false, _) if v.online => ("Download and use".into(), "Downloads the newest patch from its maker's GitHub page"),
+                        (false, _) => ("Import".into(), "Read the patch file and build this version"),
                     };
-                    let tip = if v.outdated {
-                        "The patch file changed since it was imported: import it again"
-                    } else {
-                        "Read the patch file again and rebuild this version"
-                    };
-                    if ui.add_enabled(!busy && unsaved.is_empty(), egui::Button::new(text)).on_hover_text(tip).clicked() {
-                        app.import_version(&v.name);
+                    if ui.add_enabled_ui(free, |ui| crate::ui::widgets::btn_small(ui, &text)).inner.on_hover_text(tip).clicked() {
+                        app.import_version(&v.name, None);
                         ui.close();
                     }
                 }
             });
-            ui.label(theme::faint_label(v.summary.clone()));
+            if let Some(o) = dqxi_formats::game_version::origin(&v.name) {
+                ui.label(theme::faint_label(o));
+            }
+            if v.name == dqxi_formats::wtt::NAME && ui.link("World Tree Translation on GitHub").clicked() {
+                crate::ui::widgets::open_in_browser(dqxi_formats::wtt::PAGE);
+            }
+            if v.installed && !v.detail.is_empty() {
+                ui.label(theme::faint_label(v.detail.clone()));
+            }
         }
         ui.separator();
+        if ui.add_enabled(free, egui::Button::new("Import another patch\u{2026}")).on_hover_text("A LayeredFS .zip, .dq11patch, .dqxipatch or patched .3ds on your PC").clicked() {
+            let filter = "Game patches (*.zip;*.dqxipatch;*.dq11patch;*.3ds;*.cci)|*.zip;*.dqxipatch;*.dq11patch;*.3ds;*.cci";
+            crate::ui::file_pick::open(ui.ctx(), PATCH_PICK, "Choose the patch file", crate::ui::file_pick::Pick::File(filter));
+            ui.close();
+        }
         ui.label(theme::faint_label("Edits in mod/ belong to the version they were made on."));
     });
+    if let Some(file) = crate::ui::file_pick::take(PATCH_PICK) {
+        let stem = std::path::Path::new(&file).file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+        let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+        // never over a built-in version
+        app.import_version(&format!("file_{}", name.trim_matches('_')), Some(&file));
+    }
     if outdated {
-        response.response.on_hover_text("The translation patch changed: open to update");
+        response.response.on_hover_text("A newer translation patch is available: open to update");
     } else {
         response.response.on_hover_text("Game version the project reads and edits. Click to switch.");
     }

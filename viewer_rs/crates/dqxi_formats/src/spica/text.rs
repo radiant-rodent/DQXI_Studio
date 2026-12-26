@@ -79,7 +79,7 @@ fn v3(v: [f32; 3]) -> String { format!("<{}, {}, {}>", net_f32(v[0]), net_f32(v[
 fn v4(v: [f32; 4]) -> String { format!("<{}, {}, {}, {}>", net_f32(v[0]), net_f32(v[1]), net_f32(v[2]), net_f32(v[3])) }
 
 /// a plain enum's ToString: its name, or the number when no member has that value
-fn name(names: &[&str], v: u32) -> String { names.get(v as usize).map(|s| s.to_string()).unwrap_or_else(|| v.to_string()) }
+pub(crate) fn name(names: &[&str], v: u32) -> String { names.get(v as usize).map(|s| s.to_string()).unwrap_or_else(|| v.to_string()) }
 
 /// a [Flags] enum's ToString: the member names in value order joined by ", ", or the number when bits stay unnamed
 fn flags(members: &[(u32, &str)], v: u32) -> String {
@@ -114,7 +114,7 @@ const ATTR_NAME: [&str; 22] = [
     "UserAttribute8", "UserAttribute9", "UserAttribute10", "UserAttribute11", "Interleave",
 ];
 const ATTR_FORMAT: [&str; 4] = ["Byte", "Ubyte", "Short", "Float"];
-const TARGET_TYPE: [&str; 54] = [
+pub(crate) const TARGET_TYPE: [&str; 54] = [
     "Bone", "MaterialConstant0", "MaterialConstant1", "MaterialConstant2", "MaterialConstant3", "MaterialConstant4", "MaterialConstant5",
     "MaterialEmission", "MaterialAmbient", "MaterialDiffuse", "MaterialSpecular0", "MaterialSpecular1", "MaterialMapper0BorderCol",
     "MaterialMapper0Texture", "MaterialMapper1BorderCol", "MaterialMapper1Texture", "MaterialMapper2BorderCol", "MaterialMapper2Texture",
@@ -125,12 +125,12 @@ const TARGET_TYPE: [&str; 54] = [
     "CameraTwist", "CameraUpVector", "CameraViewRotation", "CameraZNear", "CameraZFar", "CameraFovY", "CameraAspectRatio", "CameraHeight",
     "MeshNodeVisibility", "ModelVisibility", "FogColor", "MeshIndexNodeVisibility",
 ];
-const PRIM_TYPE: [&str; 10] = ["Float", "Integer", "Vector2D", "Vector3D", "Transform", "RGBA", "Texture", "QuatTransform", "Boolean", "MtxTransform"];
-const INTERP: [&str; 3] = ["Step", "Linear", "Hermite"];
+pub(crate) const PRIM_TYPE: [&str; 10] = ["Float", "Integer", "Vector2D", "Vector3D", "Transform", "RGBA", "Texture", "QuatTransform", "Boolean", "MtxTransform"];
+pub(crate) const INTERP: [&str; 3] = ["Step", "Linear", "Hermite"];
 const QUANT: [&str; 9] = [
     "Hermite128", "Hermite64", "Hermite48", "UnifiedHermite96", "UnifiedHermite48", "UnifiedHermite32", "StepLinear64", "StepLinear32", "Constant",
 ];
-const LOOP: [&str; 4] = ["None", "Repeat", "MirroredRepeat", "RelativeRepeat"];
+pub(crate) const LOOP: [&str; 4] = ["None", "Repeat", "MirroredRepeat", "RelativeRepeat"];
 
 fn s(g: &Graph, id: Id, f: &str) -> String { g.get(id, f).str().map(|s| s.to_string()).unwrap_or_default() }
 fn u(g: &Graph, id: Id, f: &str) -> u32 { g.get(id, f).as_u32() }

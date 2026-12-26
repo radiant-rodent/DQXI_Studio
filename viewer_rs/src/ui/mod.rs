@@ -1,6 +1,8 @@
 //! Shared UI helpers: text views with syntax colouring, JSON tree, images.
 
+pub mod about;
 pub mod asset_jobs;
+pub mod choose_folder;
 pub mod code_docs;
 pub mod code_symbols;
 pub mod code_view;

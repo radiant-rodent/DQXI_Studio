@@ -20,9 +20,10 @@ const REFERENCE_HASHES: [(&str, &str); 2] = [
     ("exheader.bin", "2e3524a5f34e1a809cf97576fab9da39ca0111c6d1af2bf45923b907896e5529"),
 ];
 const NEEDED_FREE_GB: f64 = 25.0;
-const TRANSLATE_URL: &str = "https://github.com/radiant-rodent/dq-xi-3ds-translation-tool.git";
+/// The Azahar release the emulator page downloads: the one the playtests were made with.
+const AZAHAR: (&str, &str) = ("azahar-emu/azahar", "2126.2");
 
-/// Steps that may fail without stopping the setup (both need the .NET SpicaRef tool).
+/// Steps that may fail without stopping the setup.
 const OPTIONAL: [&str; 2] = ["spica", "anim_compat"];
 
 /// (id, label, dqxi arguments); "hashes" is done in-process, OPTIONAL steps may fail.
@@ -113,7 +114,7 @@ pub fn check_rom(path: &Path) -> Value {
 }
 
 #[cfg(windows)]
-fn free_bytes(p: &Path) -> u64 {
+pub fn free_bytes(p: &Path) -> u64 {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -127,18 +128,8 @@ fn free_bytes(p: &Path) -> u64 {
 }
 
 #[cfg(not(windows))]
-fn free_bytes(_p: &Path) -> u64 {
+pub fn free_bytes(_p: &Path) -> u64 {
     u64::MAX
-}
-
-fn on_path(exe: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
-    let exts: Vec<String> = if cfg!(windows) {
-        std::env::var("PATHEXT").unwrap_or(".EXE;.BAT;.CMD".into()).split(';').map(|s| s.to_lowercase()).collect()
-    } else {
-        vec![String::new()]
-    };
-    std::env::split_paths(&path).any(|d| exts.iter().any(|e| d.join(format!("{exe}{e}")).is_file()) || d.join(exe).is_file())
 }
 
 fn state_path(root: &Path) -> PathBuf {
@@ -156,7 +147,6 @@ fn save_state(root: &Path, state: &Value) {
 }
 
 pub fn status(root: &Path) -> Value {
-    let toolkit = paths::translate(root);
     let rom = paths::rom(root);
     let state = load_state(root);
     let free_gb = free_bytes(root) as f64 / (1u64 << 30) as f64;
@@ -183,11 +173,9 @@ pub fn status(root: &Path) -> Value {
     let complete = state.get("complete").and_then(Value::as_bool).unwrap_or(have_data);
     json!({
         "native": true,
-        "toolkit": {"ok": paths::is_toolkit(&toolkit), "optional": true, "path": toolkit.to_string_lossy(), "git": on_path("git"),
-                    "clone_to": root.join("third_party").join("dq-xi-3ds-translation-tool").to_string_lossy(), "url": TRANSLATE_URL},
+        "version": {"active": dqxi_formats::game_version::active(root), "installed": dqxi_formats::game_version::installed(root)},
         "rom": rom_v,
         "disk": {"free_gb": (free_gb * 10.0).round() / 10.0, "ok": free_gb >= NEEDED_FREE_GB || have_data, "needed_gb": NEEDED_FREE_GB},
-        "dotnet": on_path("dotnet"),
         "emulator": {"ok": emu_ready, "source": emu_source},
         "data": {"ok": have_data && complete, "steps_done": done, "total_steps": steps(root).len()},
     })
@@ -267,6 +255,7 @@ fn run_build(root: &Path, workers: Option<usize>, redo: bool, only: &[String]) -
             0
         } else {
             let status = Command::new(&exe)
+                .args(crate::SELF_ARGS.get().into_iter().flatten())
                 .arg("--root")
                 .arg(root)
                 .arg("--workers")
@@ -305,7 +294,69 @@ fn run_build(root: &Path, workers: Option<usize>, redo: bool, only: &[String]) -
     0
 }
 
-/// `dqxi setup <check | set-rom PATH | set-toolkit PATH | get-toolkit | emulator [--source DIR] | run [--redo] [--only ID ...]>`;
+/// Switches the project to a game version, importing it first when needed: `@@progress <done> <total> <what>` lines.
+fn translate(root: &Path, name: &str) -> i32 {
+    use dqxi_formats::game_version as gv;
+    let args: Vec<String> = if gv::installed(root).iter().any(|v| v == name) {
+        ["use", name].map(String::from).into()
+    } else {
+        ["import", name, "--use"].map(String::from).into()
+    };
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let out = std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Some((what, done, total)) = gv::progress() {
+                    say(format!("@@progress {done} {total} {what}"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+        });
+        let out = gv::run_cli(root, &args);
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    });
+    print!("{}", out.stdout);
+    eprint!("{}", out.stderr);
+    out.code
+}
+
+/// Azahar from its own GitHub release into the project (`third_party/`), then the usual setup.
+fn download_emulator(root: &Path) -> Result<(), String> {
+    use dqxi_formats::{game_version, net};
+    let (repo, tag) = AZAHAR;
+    say(format!("looking up Azahar {tag}"));
+    let list = net::releases(repo)?;
+    let asset = list
+        .iter()
+        .find(|r| r.tag.trim_start_matches('v') == tag)
+        .and_then(|r| r.assets.iter().find(|a| a.name.contains("windows") && !a.name.contains("libretro") && a.name.ends_with(".zip")))
+        .ok_or_else(|| format!("Azahar {tag} is not on its download page any more; download it yourself and choose its folder"))?;
+    let dir = root.join("third_party").join("azahar_download");
+    let _ = std::fs::remove_dir_all(&dir); // what an interrupted download left
+    let zip = dir.join("azahar.zip");
+    let last = std::cell::Cell::new(0);
+    net::download(asset, &zip, &|n, total| {
+        if n >> 20 != last.get() {
+            last.set(n >> 20);
+            say(format!("@@progress {} {} Downloading Azahar (MB)", n >> 20, total >> 20));
+        }
+    })?;
+    let files = game_version::read_zip_entries(&std::fs::read(&zip).map_err(|e| e.to_string())?)?;
+    let mut source = None;
+    for (name, data) in files {
+        let dst = paths::join_parts(&dir.join("app"), &paths::safe_parts(&name));
+        std::fs::create_dir_all(dst.parent().unwrap_or(&dir)).and_then(|()| std::fs::write(&dst, data)).map_err(|e| format!("{}: {e}", dst.display()))?;
+        if dst.file_name().is_some_and(|n| n == "azahar.exe") {
+            source = dst.parent().map(Path::to_path_buf);
+        }
+    }
+    let res = dqxi_formats::emu::setup(root, Some(&source.ok_or("the Azahar download holds no azahar.exe")?), &|l| say(l));
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+/// `dqxi setup <check | set-rom PATH | set-toolkit PATH | translate original|wtt|en | emulator [--source DIR | --download] | run [--redo] [--only ID ...]>`;
 /// returns the exit code.
 pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
     // the steps run with the project as working directory: a relative --root would nest
@@ -342,31 +393,15 @@ pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
             say(format!("Translation toolkit set: {}", p.display()));
             0
         }
-        Some("get-toolkit") => {
-            let dest = root.join("third_party").join("dq-xi-3ds-translation-tool");
-            if paths::is_toolkit(&dest) {
-                let _ = save_local(root, "translate_root", &dest.to_string_lossy());
-                say(format!("Already there: {}", dest.display()));
-                return 0;
-            }
-            if !on_path("git") {
-                eprintln!("git is not installed. Install it from https://git-scm.com/download/win, or download the toolkit as a ZIP from {} and choose its folder.", TRANSLATE_URL.trim_end_matches(".git"));
-                return 1;
-            }
-            let _ = std::fs::create_dir_all(dest.parent().unwrap());
-            say(format!("Cloning {TRANSLATE_URL} -> {}", dest.display()));
-            let ok = Command::new("git").args(["clone", "--depth", "1", TRANSLATE_URL]).arg(&dest).status().is_ok_and(|s| s.success());
-            if !ok || !paths::is_toolkit(&dest) {
-                eprintln!("git clone failed; check your internet connection.");
-                return 1;
-            }
-            let _ = save_local(root, "translate_root", &dest.to_string_lossy());
-            say(format!("Translation toolkit ready: {}", dest.display()));
-            0
-        }
+        Some("translate") if args.len() == 2 => translate(root, &args[1]),
         Some("emulator") => {
             let source = args.iter().position(|a| a == "--source").and_then(|i| args.get(i + 1)).map(PathBuf::from);
-            match dqxi_formats::emu::setup(root, source.as_deref(), &|l| say(l)) {
+            let res = if args.iter().any(|a| a == "--download") {
+                download_emulator(root)
+            } else {
+                dqxi_formats::emu::setup(root, source.as_deref(), &|l| say(l))
+            };
+            match res {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("{e}");
@@ -383,7 +418,7 @@ pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
             run_build(root, workers, redo, &only)
         }
         _ => {
-            eprintln!("usage: dqxi setup check | set-rom PATH | set-toolkit PATH | get-toolkit | emulator [--source DIR] | run [--redo] [--only ID ...]");
+            eprintln!("usage: dqxi setup check | set-rom PATH | set-toolkit PATH | translate original|wtt|en | emulator [--source DIR | --download] | run [--redo] [--only ID ...]");
             2
         }
     }

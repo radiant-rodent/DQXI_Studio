@@ -1,5 +1,5 @@
 //! Skeleton, skin weights and skeletal animations of one model, read from the
-//! `DQRG` file written by `SpicaRef rig <model.bch> <motion.bch> <out.bin>`.
+//! `DQRG` file written by `dqxi_formats::rig::rig_file`.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -328,21 +328,19 @@ impl Skin {
 mod tests {
     use super::*;
 
-    /// Runs the real exporter on a retail character; skipped when the game data
-    /// or the SpicaRef build is not present.
+    /// Runs the real exporter on a retail character; skipped when the game data is not present.
     #[test]
     fn a_character_skins_and_animates_without_exploding() {
         let root = crate::utils::project_root();
-        let exe = root.join("tools/spica_ref/bin/Release/net9.0/SpicaRef.exe");
         let model = root.join("game_data/packs/3d/model/cha01000a_h/cha01000a_h.bch");
         let motion = root.join("game_data/packs/3d/motion/pc001_001_fld/motion_fld.bch");
         let obj = root.join("game_assets/models/packs/3d/model/cha01000a_h/cha01000a_h/cha01000a_h.obj");
-        if !(exe.is_file() && model.is_file() && motion.is_file() && obj.is_file()) {
+        if !(model.is_file() && motion.is_file() && obj.is_file()) {
             return;
         }
         let out = std::env::temp_dir().join("dqxi_rig_test.bin");
-        let status = std::process::Command::new(&exe).arg("rig").arg(&model).arg(&motion).arg(&out).output().unwrap();
-        assert!(status.status.success());
+        let read = |p| std::fs::read(p).unwrap();
+        std::fs::write(&out, dqxi_formats::rig::rig_file(&read(&model), Some(&read(&motion))).unwrap()).unwrap();
         let rig = Rig::load(&out).unwrap();
         let mesh = crate::render::mesh::load_obj(&obj).unwrap();
         let skin = rig.bind_to(&mesh.vertices);

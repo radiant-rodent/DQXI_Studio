@@ -545,6 +545,8 @@ pub struct ViewerApp {
     pub quit_prompt: bool,
     /// the user confirmed leaving; the next close request goes through
     pub quit_ok: bool,
+    pub updates: crate::updates::Updates,
+    pub about_open: bool,
     /// game versions (retail / English patch), see tools/game_version.py
     pub versions: crate::data::versions::GameVersions,
     pub version_job: crate::ui::tool_job::ToolJob,
@@ -631,6 +633,8 @@ impl ViewerApp {
             opened: Vec::new(),
             quit_prompt: false,
             quit_ok: false,
+            updates: crate::updates::Updates::new(&root_for_versions),
+            about_open: false,
             versions: crate::data::versions::GameVersions::read(&root_for_versions),
             version_job: Default::default(),
             version_progress: None,
@@ -717,8 +721,8 @@ impl ViewerApp {
             .start(&root, &format!("switch to {label}"), "tools.game_version", vec!["use".into(), name.into()], None);
     }
 
-    /// (Re)imports a patched version from its patch file, then switches to it.
-    pub fn import_version(&mut self, name: &str) {
+    /// (Re)imports a patched version, then switches to it: from `file`, else from its patch file or newest release.
+    pub fn import_version(&mut self, name: &str, file: Option<&str>) {
         if self.version_job.running() {
             return;
         }
@@ -730,7 +734,7 @@ impl ViewerApp {
             &root,
             &format!("import {name}"),
             "tools.game_version",
-            vec!["import".into(), name.into(), "--use".into()],
+            ["import", name, "--use"].into_iter().chain(file.into_iter().flat_map(|f| ["--from", f])).map(String::from).collect(),
             None,
         );
     }
@@ -841,7 +845,7 @@ impl ViewerApp {
     }
 
     // -- navigation ------------------------------------------------------
-    fn set_section(&mut self, section: Section) {
+    pub fn set_section(&mut self, section: Section) {
         if self.section != section {
             if self.nav_back.last() != Some(&self.section) {
                 self.nav_back.push(self.section);
@@ -1046,6 +1050,12 @@ impl eframe::App for ViewerApp {
         self.poll_boot();
         self.poll_version_job();
         self.version_progress_ui(&ctx);
+        if self.updates.poll(&ctx) && !self.version_job.running() {
+            self.versions = crate::data::versions::GameVersions::read(&self.dirs.root);
+        }
+        if !self.setup.busy() && self.version_progress.is_none() {
+            crate::ui::about::show(self, &ctx);
+        }
         if (!self.booted() && self.boot_error.is_none()) || self.version_job.running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }

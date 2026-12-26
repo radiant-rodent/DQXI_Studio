@@ -71,6 +71,12 @@ const CAVE_B: u32 = 0x724374;
 const CAVE_C: u32 = 0x724F28;
 const CAVE_C_END: u32 = 0x724F98;
 const MEMCPY: u32 = 0x116C10;
+/// What the World Tree patch leaves free behind the bytes Luma3DS overwrites: 128 bytes, and 48 at the end
+/// (the last 20 of them for `table_extend`'s kill guard).
+const TIGHT: u32 = 0x724240;
+const TIGHT_END: u32 = 0x7242C0;
+const TIGHT_B: u32 = 0x724FD0;
+pub const TIGHT_GUARD: u32 = 0x724FE8;
 
 fn rot(v: u32, r: u32) -> u32 {
     v.rotate_left(2 * r)
@@ -336,6 +342,75 @@ fn stub() -> Result<(Vec<(u32, Vec<u8>)>, HashMap<&'static str, u32>), String> {
     Ok((pieces, labels))
 }
 
+/// The same stub in 152 instead of 180 bytes, for code with little room. The arrays lie so that each move ends a
+/// fixed step before the next one, and the two memclr hooks sit in one straight run of code (0x109A60, 0x109AD0),
+/// so the first clears the whole extension for both.
+fn stub_tight() -> Result<(Vec<(u32, Vec<u8>)>, HashMap<&'static str, u32>), String> {
+    let step = new("forged") - new("obtained") - OLD_BITS / 8;
+    let (hi_o, lo_o) = split(old("obtained"), 0x4000)?;
+    let (e1, e2) = split(old("forged") - EXT_START, 0x900)?;
+    if new("treasure") - new("forged") - OLD_BITS / 8 != step {
+        return Err("the save extension's arrays moved".into());
+    }
+
+    let mut a = Piece::new(TIGHT);
+    a.label("hook_copy");
+    a.add(R0, R5, hi_o)?;
+    a.add(R0, R0, lo_o)?;
+    a.add(R1, R0, new("obtained") - old("obtained"))?;
+    a.b(Target::Label("move90"), true, AL);
+    a.add(R1, R1, step)?;
+    a.add(R0, R1, old("forged") - new("forged"))?;
+    a.b(Target::Label("move90"), true, AL);
+    a.add(R1, R1, step)?;
+    a.add(R0, R1, old("treasure") - new("treasure"))?;
+    a.mov(R2, TREASURE_OLD_BITS / 32)?;
+    a.b(Target::Label("move_loop"), true, AL);
+    a.w(0xE1A0_0005); // mov r0, r5
+    a.w(POP_EPILOGUE);
+    a.label("move90");
+    a.mov(R2, OLD_BITS / 32)?;
+    a.label("move_loop");
+    a.w(0xE590_0000 | (R0 << 16) | (R3 << 12)); // ldr r3, [r0]
+    a.w(0xE590_0000 | (R1 << 16) | (IP << 12)); // ldr ip, [r1]
+    a.w(0xE180_0000 | (IP << 16) | (IP << 12) | R3); // orr ip, ip, r3
+    a.w(0xE480_0004 | (R1 << 16) | (IP << 12)); // str ip, [r1], #4
+    a.mov(R3, 0)?;
+    a.w(0xE480_0004 | (R0 << 16) | (R3 << 12)); // str r3, [r0], #4
+    a.subs(R2, R2, 1)?;
+    a.b(Target::Label("move_loop"), false, NE);
+    a.w(BX_LR);
+    a.label("clr_obtained_memclr");
+    a.w(PUSH_R0_LR);
+    a.b(Target::Abs(MEMCLR), true, AL);
+    a.b(Target::Label("clr_obtained_after"), false, AL);
+    a.label("clr_obtained_memcpy");
+    a.w(PUSH_R0_LR);
+    a.b(Target::Abs(MEMCPY), true, AL);
+    a.label("clr_obtained_after");
+    a.w(POP_R0_LR);
+    a.add(R0, R0, EXT_START - old("obtained"))?;
+    a.label("clr_tail");
+    a.mov(R1, EXT_SIZE)?;
+    a.b(Target::Abs(MEMCLR), false, AL);
+
+    let mut b = Piece::new(TIGHT_B);
+    b.label("clr_forged_memcpy");
+    b.w(PUSH_R0_LR);
+    b.b(Target::Abs(MEMCPY), true, AL);
+    b.w(POP_R0_LR);
+    b.sub(R0, R0, e1)?;
+    b.sub(R0, R0, e2)?;
+    b.b(Target::Label("clr_tail"), false, AL);
+
+    let mut labels = HashMap::new();
+    for p in [&a, &b] {
+        labels.extend(p.labels.iter().copied());
+    }
+    let pieces = [&a, &b].iter().map(|p| Ok((p.at, p.bytes(&labels)?))).collect::<Result<Vec<_>, String>>()?;
+    Ok((pieces, labels))
+}
+
 /// `installed`.
 pub fn installed(code: &[u8]) -> Result<bool, String> {
     if word(code, COPY_EPILOGUE) == COPY_EPILOGUE_WORD {
@@ -384,16 +459,23 @@ pub fn install(code: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
         put(&mut out, lo_a, (lw & !0xFFF) | enc_imm(nlo)?);
         log.push(format!("{hi_a:#x} {arr} {base}+{off:#x} -> +{new_off:#x}"));
     }
-    let (pieces, lab) = stub()?;
-    let limits: HashMap<u32, u32> = [(CAVE, CAVE_END), (CAVE_B, CAVE_B + 12), (CAVE_C, CAVE_C_END)].into();
+    let limits: HashMap<u32, u32> =
+        [(CAVE, CAVE_END), (CAVE_B, CAVE_B + 12), (CAVE_C, CAVE_C_END), (TIGHT, TIGHT_END), (TIGHT_B, TIGHT_GUARD)].into();
+    let free = |pieces: &[(u32, Vec<u8>)]| {
+        pieces.iter().all(|(at, data)| code[(at - BASE) as usize..][..data.len()].iter().all(|&b| b == 0))
+    };
+    let (mut pieces, mut lab) = stub()?;
+    if !free(&pieces) {
+        (pieces, lab) = stub_tight()?;
+        if !free(&pieces) {
+            return Err("this game version's patch leaves no room in the game code for the bigger save data that new items and chests need".into());
+        }
+    }
     for (at, data) in &pieces {
         if at + data.len() as u32 > limits[at] {
             return Err(format!("stub at {at:#x} is {} bytes, room {}", data.len(), limits[at] - at));
         }
         let o = (at - BASE) as usize;
-        if out[o..o + data.len()].iter().any(|&b| b != 0) {
-            return Err(format!("the cave {at:#x} is not free"));
-        }
         out[o..o + data.len()].copy_from_slice(data);
     }
     put(&mut out, COPY_EPILOGUE, branch(COPY_EPILOGUE, lab["hook_copy"], false, AL));
@@ -407,10 +489,13 @@ pub fn install(code: &[u8]) -> Result<(Vec<u8>, Vec<String>), String> {
             ("obtained", _) => "clr_obtained_memcpy",
             _ => "clr_forged_memcpy",
         };
-        put(&mut out, at, branch(at, lab[name], true, AL));
+        // the tight stub has no hook of its own for the second memclr of the same function
+        if let Some(&to) = lab.get(name) {
+            put(&mut out, at, branch(at, to, true, AL));
+        }
     }
     let stubs: Vec<String> = pieces.iter().map(|(a, d)| format!("{a:#x}+{}", d.len())).collect();
-    log.push(format!("{} sites moved; stubs at {}; copy hook, {} reset hooks", SITES.len(), stubs.join(", "), RESET_SITES.len()));
+    log.push(format!("{} sites moved; stubs at {}; copy hook, {} reset hooks", SITES.len(), stubs.join(", "), RESET_SITES.iter().filter(|s| word(&out, s.0) != word(code, s.0)).count()));
     Ok((out, log))
 }
 
@@ -432,6 +517,9 @@ mod tests {
         }
         if let Ok(c) = std::fs::read(r.join("versions/en/code/code.decompressed.bin")) {
             out.push(("en", c));
+        }
+        if let Ok(c) = std::fs::read(std::env::var("DQXI_WTT_CODE").map(PathBuf::from).unwrap_or(r.join("versions/wtt/code/code.decompressed.bin"))) {
+            out.push(("wtt", c));
         }
         out
     }
@@ -469,6 +557,103 @@ mod tests {
             }
         }
         assert_eq!(SITES.iter().filter(|s| s.2 == "treasure").count(), 2);
+    }
+
+    /// Runs the few instruction forms the stubs use, from `pc` until it returns to 0; memory is one object at 0.
+    fn run(pieces: &[(u32, Vec<u8>)], mut pc: u32, regs: [u32; 16], mem: &mut [u8]) {
+        let mut r = regs;
+        let (mut z, mut stack) = (false, vec![0xAAu32; 8]); // what the epilogue pops: r4-r10, then pc
+        stack[0] = 0;
+        r[14] = 0;
+        let ld = |m: &[u8], a: u32| u32::from_le_bytes(m[a as usize..][..4].try_into().unwrap());
+        for _ in 0..10_000 {
+            if pc == 0 {
+                return;
+            }
+            if pc == MEMCLR || pc == MEMCPY {
+                let (d, n) = (r[0] as usize, if pc == MEMCLR { r[1] } else { r[2] } as usize);
+                if pc == MEMCLR { mem[d..d + n].fill(0) } else { mem.copy_within(r[1] as usize..r[1] as usize + n, d) }
+                (r[0], r[1], r[2], r[3], r[12]) = (0xBAD, 0xBAD, 0xBAD, 0xBAD, 0xBAD); // callee may change these
+                pc = r[14];
+                continue;
+            }
+            let (at, d) = pieces.iter().find(|(at, d)| *at <= pc && pc < at + d.len() as u32).unwrap_or_else(|| panic!("ran to {pc:#x}"));
+            let w = ld(d, pc - at);
+            let (rn, rd) = ((w >> 16 & 15) as usize, (w >> 12 & 15) as usize);
+            let next = pc + 4;
+            match w {
+                POP_EPILOGUE => {
+                    pc = stack[0];
+                    continue;
+                }
+                PUSH_R0_LR => stack.extend([r[14], r[0]]),
+                POP_R0_LR => (r[0], r[14]) = (stack.pop().unwrap(), stack.pop().unwrap()),
+                BX_LR => {
+                    pc = r[14];
+                    continue;
+                }
+                0xE1A0_0005 => r[0] = r[5],
+                _ if w >> 25 & 7 == 5 => {
+                    if w >> 28 == AL || !z {
+                        if w >> 24 & 1 == 1 {
+                            r[14] = next;
+                        }
+                        pc = pc.wrapping_add(8).wrapping_add(((w << 8) as i32 >> 6) as u32);
+                        continue;
+                    }
+                }
+                _ => match w & 0xFFF0_0000 {
+                    0xE280_0000 => r[rd] = r[rn].wrapping_add(dec_imm(w & 0xFFF)),
+                    0xE240_0000 => r[rd] = r[rn].wrapping_sub(dec_imm(w & 0xFFF)),
+                    0xE250_0000 => {
+                        r[rd] = r[rn].wrapping_sub(dec_imm(w & 0xFFF));
+                        z = r[rd] == 0;
+                    }
+                    0xE3A0_0000 => r[rd] = dec_imm(w & 0xFFF),
+                    0xE180_0000 => r[rd] = r[rn] | r[(w & 15) as usize],
+                    0xE590_0000 => r[rd] = ld(mem, r[rn] + (w & 0xFFF)),
+                    0xE480_0000 => {
+                        mem[r[rn] as usize..][..4].copy_from_slice(&r[rd].to_le_bytes());
+                        r[rn] += w & 0xFFF;
+                    }
+                    _ => panic!("{pc:#x}: {w:#010x}"),
+                },
+            }
+            pc = next;
+        }
+        panic!("no end");
+    }
+
+    #[test]
+    fn the_tight_stub_does_the_same() {
+        let (full, fl) = stub().unwrap();
+        let (tight, tl) = stub_tight().unwrap();
+        assert!(tight.iter().map(|p| p.1.len()).sum::<usize>() + 20 <= 128 + 48);
+        let mut seed = 7u32;
+        let start: Vec<u8> = (0..0x9000).map(|_| { seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345); (seed >> 16) as u8 }).collect();
+        let base = 0x100; // the save object
+        // (hook, r0, r1, r2): what the game passes at each site
+        let copy = [("hook_copy", 0, 0, 0)];
+        let reset = [("clr_obtained_memclr", base + old("obtained"), 0x168, 0), ("clr_forged_memclr", base + old("forged"), 0x168, 0)];
+        let load_o = [("clr_obtained_memcpy", base + old("obtained"), 0x8000, 0x168)];
+        let load_f = [("clr_forged_memcpy", base + old("forged"), 0x8000, 0x168)];
+        for calls in [&copy[..], &reset[..], &load_o[..], &load_f[..]] {
+            let after = |pieces: &[(u32, Vec<u8>)], lab: &HashMap<&'static str, u32>| {
+                let mut m = start.clone();
+                for &(hook, r0, r1, r2) in calls {
+                    let mut r = [0x5555u32; 16];
+                    (r[0], r[1], r[2], r[5]) = (r0, r1, r2, base);
+                    // no hook: the game's own memclr runs
+                    match lab.get(hook) {
+                        Some(&pc) => run(pieces, pc, r, &mut m),
+                        None => m[r0 as usize..(r0 + r1) as usize].fill(0),
+                    }
+                }
+                m
+            };
+            let (a, b) = (after(&full, &fl), after(&tight, &tl));
+            assert!(a == b && a != start, "{}", calls[0].0);
+        }
     }
 
     #[test]

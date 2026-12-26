@@ -1,6 +1,6 @@
 //! Rigged glTF (.glb) export for Blender: `tools/export_glb.py` + `tools/glb_face_composite.py`.
 //!
-//! SpicaRef (tools/spica_ref, .NET) writes the skeleton, skin weights, textures and the motion sets that work on the
+//! [`crate::glb_write`] writes the skeleton, skin weights, textures and the motion sets that work on the
 //! rig (game_assets/animations/compat.json). Its glTF writer samples one texture unit of a multi-texture face
 //! material (the eye atlas), so the mouth lands on the atlas' black separator; the model export already bakes eyes,
 //! mouth and skin into one `<skin>_composite.png` with its own per-corner UVs. [`face_composite`] copies those onto
@@ -9,14 +9,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::json::{self, Py};
+use crate::glb_write::ClipRequest;
 use crate::tools::ToolOut;
-
-fn spica_exe(root: &Path) -> PathBuf {
-    crate::anim_compat::spica_exe(root)
-}
 
 /// The model family's motion-set prefix (same rule as the viewer's model_anim.rs): cha01xxx -> pc001_, m043x -> m043_.
 pub fn motion_key(model: &str) -> Option<String> {
@@ -126,10 +122,6 @@ pub fn export(root: &Path, stem: &str, o: &Options) -> Result<(PathBuf, Vec<Stri
     if !compat_path.is_file() {
         return Err("game_assets/animations/compat.json missing: run dqxi anim-compat".into());
     }
-    let exe = spica_exe(root);
-    if !exe.is_file() {
-        return Err("build tools/spica_ref first: dotnet build tools/spica_ref -c Release".into());
-    }
     let compat = json::load_file(&compat_path)?;
     let packs = root.join("game_data").join("packs");
     let out_dir = o.out.clone().unwrap_or_else(|| root.join("game_assets").join("blender"));
@@ -166,7 +158,7 @@ pub fn export(root: &Path, stem: &str, o: &Options) -> Result<(PathBuf, Vec<Stri
         }
     }
     let mut msg = vec![];
-    let mut lines = vec![];
+    let mut clips = vec![];
     for s in &chosen {
         let Some(bch) = set_bch(&packs, s) else {
             msg.push(format!("   skip {s}: no BCH found"));
@@ -175,38 +167,21 @@ pub fn export(root: &Path, stem: &str, o: &Options) -> Result<(PathBuf, Vec<Stri
         // action names "<set>/<clip>": the same clip name occurs in many sets
         let label = s.rsplit('/').next().unwrap_or(s);
         match sets.get(s) {
-            Some(Py::Str(star)) if star == "*" => lines.push(format!("{}\t*\t{label}", bch.display())),
-            Some(Py::List(clips)) => {
-                for c in clips {
-                    lines.push(format!("{}\t{}\t{label}", bch.display(), c.as_str().unwrap_or("")));
+            Some(Py::Str(star)) if star == "*" => clips.push(ClipRequest { bch, only: None, label: label.to_string() }),
+            Some(Py::List(names)) => {
+                for c in names {
+                    clips.push(ClipRequest { bch: bch.clone(), only: Some(c.as_str().unwrap_or("").to_string()), label: label.to_string() });
                 }
             }
             _ => {}
         }
     }
-    let lst = out_dir.join(format!("{stem}.anims.txt"));
-    fs::write(&lst, lines.join("\n")).map_err(|e| format!("{}: {e}", lst.display()))?;
     let out = out_dir.join(format!("{stem}.glb"));
-    let mut cmd = Command::new(&exe);
-    cmd.arg("gltf").arg(model_bch(&packs, stem)?).arg(&out).arg(&lst);
-    if o.outlines {
-        cmd.arg("--outlines");
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let r = cmd.output().map_err(|e| format!("cannot run SpicaRef: {e}"));
-    let _ = fs::remove_file(&lst);
-    let r = r?;
-    let stdout = String::from_utf8_lossy(&r.stdout);
-    let mut notes: Vec<String> = stdout.lines().filter(|l| l.contains("->")).map(str::to_string).collect();
-    if !r.status.success() || !out.is_file() {
-        let err = String::from_utf8_lossy(&r.stderr);
-        let tail = &err[err.len().saturating_sub(2000)..];
-        return Err(format!("{stem}: SpicaRef gltf failed\n{tail}"));
-    }
+    let bch = model_bch(&packs, stem)?;
+    let data = fs::read(&bch).map_err(|e| format!("{}: {e}", bch.display()))?;
+    let (glb, summary) = crate::glb_write::build(&data, stem, &clips, o.outlines).map_err(|e| format!("{stem}: {e}"))?;
+    fs::write(&out, glb).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut notes = vec![format!("{summary} -> {}", out.display())];
     match face_composite(root, &out) {
         Ok(face) if !face.is_empty() => notes.push(face),
         Ok(_) => {}
@@ -333,7 +308,7 @@ impl Glb {
     }
 }
 
-/// Swaps the model export's baked face composites into a SpicaRef .glb (`glb_face_composite.apply`). Returns
+/// Swaps the model export's baked face composites into an exported .glb (`glb_face_composite.apply`). Returns
 /// "baked face composite on <meshes>", or "" when there is nothing to do.
 pub fn face_composite(root: &Path, glb: &Path) -> Result<String, String> {
     let stem = glb.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

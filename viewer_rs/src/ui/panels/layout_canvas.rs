@@ -239,7 +239,7 @@ pub struct CanvasViewCfg<'a> {
     pub show_screen_frame: bool,
     pub show_grid: bool,
     pub show_gizmos: bool,
-    pub en_autofit: bool,
+    pub engine: crate::data::game_font::TextEngine,
     pub clip: bool,
     pub dim_outside: bool,
     pub bg: CanvasBg,
@@ -405,7 +405,7 @@ fn draw_game_text(
     sheets: &[egui::TextureId],
     scale: f32,
     fade: f32,
-    en_autofit: bool,
+    engine: crate::data::game_font::TextEngine,
 ) {
     if text.text.is_empty() || font.height <= 0.0 || font.width <= 0.0 {
         return;
@@ -430,7 +430,7 @@ fn draw_game_text(
         text.size,
         text.char_space,
         text.line_space,
-        en_autofit,
+        engine,
     );
     let sx = fitted.sx * scale;
     let sy = fitted.sy * scale;
@@ -711,7 +711,7 @@ pub fn show_canvas(
             match &font {
                 Some(f) if sheets.len() == f.sheets.len() => {
                     let sheets: Vec<egui::TextureId> = sheets.into_iter().flatten().collect();
-                    draw_game_text(&scene_painter, &pts, text, f, &sheets, scale, fade, cfg.en_autofit);
+                    draw_game_text(&scene_painter, &pts, text, f, &sheets, scale, fade, cfg.engine);
                 }
                 _ => draw_text(&scene_painter, &pts, text, scale, fade),
             }

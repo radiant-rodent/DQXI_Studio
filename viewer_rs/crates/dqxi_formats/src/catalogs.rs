@@ -324,6 +324,25 @@ fn parse_bffnt(d: &[u8]) -> Result<Font, String> {
     Ok(f)
 }
 
+/// The font's kerning table (`KRNG`): pixels added between two characters. The game's text writer applies it
+/// to every pair it draws.
+pub fn font_kerning(d: &[u8]) -> HashMap<(u16, u16), i16> {
+    let mut out = HashMap::new();
+    let u16_ = |o: usize| d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let Some(at) = d.windows(4).rposition(|w| w == b"KRNG") else { return out };
+    // offsets in the table count 16-bit units from the end of the block's header
+    let base = at + 8;
+    for i in 0..u16_(base).unwrap_or(0) as usize {
+        let (Some(first), Some(off)) = (u16_(base + 2 + 4 * i), u16_(base + 4 + 4 * i)) else { break };
+        let row = base + 2 * off as usize;
+        for k in 0..u16_(row).unwrap_or(0) as usize {
+            let (Some(second), Some(v)) = (u16_(row + 2 + 4 * k), u16_(row + 4 + 4 * k)) else { break };
+            out.insert((first, second), v as i16);
+        }
+    }
+    out
+}
+
 pub(crate) fn export_font(path: &Path, out_dir: &Path) -> Result<Py, String> {
     use crate::pica_tex::{decode_tiled, Fmt};
     let data = std::fs::read(path).map_err(|e| e.to_string())?;

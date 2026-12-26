@@ -2,7 +2,7 @@
 //!
 //! [`path_field`] is the one helper panels use for any "choose a file" input: a text box (still
 //! editable, and drop targets keep working) plus a "Browse…" button that opens the system dialog.
-//! The dialog runs in a hidden PowerShell process on its own thread, so the window never freezes;
+//! The dialog runs on its own thread, so the window never freezes;
 //! the chosen path lands in the field on the next frame.
 
 use std::collections::{HashMap, HashSet};
@@ -24,8 +24,22 @@ static CHOSEN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 /// Fields whose dialog is open right now.
 static OPEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-fn ps_quote(s: &str) -> String {
-    s.replace('\'', "''")
+/// Shows the dialog and waits for the answer.
+fn ask(title: &str, pick: Pick) -> Option<String> {
+    let mut d = rfd::FileDialog::new().set_title(title);
+    let chosen = match pick {
+        Pick::Folder => d.pick_folder(),
+        Pick::File(filter) => {
+            // "name (*.a;*.b)|*.a;*.b|name|*.c": names and patterns in turn
+            let parts: Vec<&str> = filter.split('|').collect();
+            for p in parts.chunks_exact(2).filter(|p| p[1] != "*.*") {
+                let ext: Vec<&str> = p[1].split(';').map(|x| x.trim_start_matches("*.")).collect();
+                d = d.add_filter(p[0].split(" (").next().unwrap_or(p[0]), &ext);
+            }
+            d.add_filter("All files", &["*"]).pick_file()
+        }
+    };
+    chosen.map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Opens the dialog for `key` (ignored while one is already open for it).
@@ -36,37 +50,12 @@ pub fn open(ctx: &egui::Context, key: &str, title: &str, pick: Pick) {
             return;
         }
     }
-    let script = match pick {
-        Pick::File(filter) => format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $d = New-Object System.Windows.Forms.OpenFileDialog; \
-             $d.Filter = '{}|All files (*.*)|*.*'; $d.Title = '{}'; \
-             if ($d.ShowDialog() -eq 'OK') {{ $d.FileName }}",
-            ps_quote(filter),
-            ps_quote(title)
-        ),
-        Pick::Folder => format!(
-            "Add-Type -AssemblyName System.Windows.Forms; \
-             $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '{}'; \
-             if ($d.ShowDialog() -eq 'OK') {{ $d.SelectedPath }}",
-            ps_quote(title)
-        ),
-    };
     let key = key.to_string();
+    let title = title.to_string();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args(["-NoProfile", "-STA", "-Command", &script]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // no console window
-        }
-        if let Ok(out) = cmd.output() {
-            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !chosen.is_empty() {
-                CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), chosen);
-            }
+        if let Some(chosen) = ask(&title, pick) {
+            CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), chosen);
         }
         if let Some(open) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             open.remove(&key);

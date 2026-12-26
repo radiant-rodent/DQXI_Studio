@@ -152,13 +152,11 @@ fn parse_region(root: &Path, region: u32) -> R<Option<Py>> {
         let mut talks = vec![];
         for t in 0..(talks_n as usize).min(0x1000) {
             let tk = talks_at + 16 * t;
-            let variants_n = u32at(&d, tk)?;
-            let variants_at = rel(&d, tk + 4)?;
             let (cond, redir) = (u32at(&d, tk + 8)?, u32at(&d, tk + 12)?);
             let mut variants = vec![];
             let mut labels = vec![];
-            if let Some(variants_at) = variants_at.filter(|_| variants_n != 0) {
-                for v in 0..(variants_n as usize).min(0x1000) {
+            if let Some((variants_n, variants_at)) = crate::text::talk_variants(&d, tk)? {
+                for v in 0..variants_n.min(0x1000) {
                     let vr = variants_at + 12 * v;
                     let lines_n = u32at(&d, vr)?;
                     let lines_at = rel(&d, vr + 4)?;

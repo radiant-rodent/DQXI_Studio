@@ -319,6 +319,19 @@ fn load_mod(root: &Path, mod_dir: &Path, log: &dyn Fn(String)) -> Result<LoadedM
     Ok(LoadedMod { name, version, author, description, romfs_files: mod_files, code })
 }
 
+/// Whose translation the exported game contains, for the README files that travel with a mod.
+fn base_credit(version: &str) -> String {
+    match version {
+        crate::wtt::NAME => format!(
+            "Contains the English translation by the World Tree Translation team ({}), {}. They did not make this mod.\n",
+            crate::wtt::TEAM,
+            crate::wtt::PAGE
+        ),
+        "en" => "Contains the mostly AI-assisted English translation by radiant-rodent.\n".into(),
+        _ => String::new(),
+    }
+}
+
 struct Change {
     path: String,
     rel: PathBuf,
@@ -460,8 +473,9 @@ fn build_luma(
     let name = if m.name.is_empty() { "unnamed mod" } else { &m.name };
     let version = if m.version.is_empty() { "?" } else { &m.version };
     let author = if m.author.is_empty() { "?" } else { &m.author };
+    let base = base_credit(&gv::active(root));
     let readme = format!(
-        "{name} {version} by {author}\n\
+        "{name} {version} by {author}\n{base}\
          Exported for Luma3DS LayeredFS, title ID {title_id}.\n\n\
          Installation:\n\
          1. Copy the whole 'luma' folder to the root of your SD card and merge it.\n\
@@ -818,8 +832,9 @@ fn build_cia_target(
     let name = if m.name.is_empty() { "unnamed mod" } else { &m.name };
     let version = if m.version.is_empty() { "?" } else { &m.version };
     let author = if m.author.is_empty() { "?" } else { &m.author };
+    let base = base_credit(&gv::active(root));
     let readme = format!(
-        "{name} {version} by {author}\n\
+        "{name} {version} by {author}\n{base}\
          Installable CIA for Dragon Quest XI (3DS), title ID {title_id}.\n\n\
          Size: {} bytes.  Built from: {}\n",
         thousands(res.size),

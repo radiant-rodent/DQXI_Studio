@@ -12,8 +12,12 @@ pub struct VersionInfo {
     pub name: String,
     pub label: String,
     pub installed: bool,
-    /// the patch file changed since it was imported (`import <name>` again)
-    pub outdated: bool,
+    /// a newer patch than the imported one: its release tag, or "" for a changed file
+    pub newer: Option<String>,
+    /// importing it downloads the newest release
+    pub online: bool,
+    /// which patch is imported: release and date
+    pub detail: String,
     pub summary: String,
 }
 
@@ -22,6 +26,8 @@ pub struct GameVersions {
     pub active: String,
     pub unfinished: Option<String>,
     pub list: Vec<VersionInfo>,
+    /// how the active version's code lays out text, for the previews
+    pub text_engine: crate::data::game_font::TextEngine,
 }
 
 fn load(path: &Path) -> Option<Value> {
@@ -36,6 +42,9 @@ fn stamp(path: &Path) -> Option<(u64, u64)> {
     Some((m.len(), t))
 }
 
+/// The project is on an English version (previews show English default names).
+pub static ENGLISH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl GameVersions {
     pub fn read(root: &Path) -> Self {
         let dir = root.join("versions");
@@ -49,9 +58,12 @@ impl GameVersions {
             name: "original".into(),
             label: "Original (retail Japanese)".into(),
             installed: true,
-            outdated: false,
             summary: "the retail cartridge".into(),
+            ..Default::default()
         }];
+        let sources = dqxi_formats::game_version::sources(root);
+        // the built-in names, also for versions imported before they were called that
+        let builtin = |name: &str| dqxi_formats::game_version::made_by(name).and_then(|_| sources[name]["label"].as_str().map(str::to_owned));
         if let Ok(entries) = std::fs::read_dir(&dir) {
             let mut names: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
             names.sort();
@@ -71,41 +83,54 @@ impl GameVersions {
                 );
                 let src = PathBuf::from(m["source"]["path"].as_str().unwrap_or_default());
                 let recorded = (m["source"]["source_size"].as_u64(), m["source"]["source_mtime"].as_u64());
-                let outdated = match (recorded, stamp(&src)) {
+                let changed = match (recorded, stamp(&src)) {
                     ((Some(size), Some(mtime)), Some((now_size, now_mtime))) => {
                         size != now_size || mtime != now_mtime
                     }
                     _ => false,
                 };
+                let online = dqxi_formats::game_version::from_release(root, &name);
+                let have = m["source"]["release_tag"].as_str().unwrap_or_default();
+                let newest = dqxi_formats::online::known(root, &name).map(|k| k.release.tag).filter(|_| online);
+                let newer = match newest {
+                    Some(t) => (have.is_empty() || dqxi_formats::net::newer(&t, have)).then_some(t),
+                    None => changed.then(String::new),
+                };
+                // a patch without a release only has a build hash, which says nothing to the reader
+                let own = m["source"]["patch_version"].as_str().filter(|v| v.contains('.')).unwrap_or_default();
+                let release = if have.is_empty() { own } else { have };
+                let day = m["imported_at"].as_str().unwrap_or_default().split('T').next().unwrap_or_default();
                 list.push(VersionInfo {
-                    label: m["label"].as_str().unwrap_or(&name).to_string(),
+                    label: builtin(&name).unwrap_or_else(|| m["label"].as_str().unwrap_or(&name).to_string()),
+                    detail: [release, &format!("imported {day}")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", "),
                     name,
                     installed: true,
-                    outdated,
+                    newer,
+                    online,
                     summary,
                 });
             }
         }
-        // configured but not imported yet (versions/sources.json or the built-in English one)
-        let mut sources = load(&dir.join("sources.json")).unwrap_or(Value::Null);
-        if sources.get("en").is_none() {
-            sources = serde_json::json!({"en": {"label": "English translation"}});
-        }
-        if let Some(obj) = sources.as_object() {
-            for (name, cfg) in obj {
-                if list.iter().any(|v| &v.name == name) {
-                    continue;
-                }
-                list.push(VersionInfo {
-                    name: name.clone(),
-                    label: cfg["label"].as_str().unwrap_or(name).to_string(),
-                    installed: false,
-                    outdated: false,
-                    summary: "not imported yet".into(),
-                });
+        // configured but not imported yet (versions/sources.json or the built-in English ones)
+        for (name, cfg) in &sources {
+            if list.iter().any(|v| &v.name == name) {
+                continue;
             }
+            list.push(VersionInfo {
+                name: name.clone(),
+                label: cfg["label"].as_str().unwrap_or(name).to_string(),
+                online: dqxi_formats::game_version::from_release(root, name),
+                summary: "not imported yet".into(),
+                ..Default::default()
+            });
         }
+        // the human translation before the AI-assisted one, then the user's own
+        list.sort_by_key(|v| ["original", dqxi_formats::wtt::NAME, "en"].iter().position(|n| *n == v.name).unwrap_or(9));
+        let code = std::fs::read(dqxi_formats::game_version::code_path(root, Some(&active))).unwrap_or_default();
+        let text_engine = crate::data::game_font::TextEngine::of_code(&code);
+        ENGLISH.store(text_engine != crate::data::game_font::TextEngine::Retail, std::sync::atomic::Ordering::Relaxed);
         GameVersions {
+            text_engine,
             active,
             unfinished: state["switching_to"].as_str().map(str::to_owned),
             list,

@@ -36,7 +36,7 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 - Readable C for the whole executable, plus native patches checked for real 3DS hardware
 
 ### Testing
-- One-click playtest in the emulator, retail or English translation
+- One-click playtest in the emulator, Japanese or English
 - Test builds that start you right next to your edit
 
 ---
@@ -71,16 +71,35 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 
 ## Getting started
 
-**You need:** Windows, [Rust](https://rustup.rs), and a decrypted `.3ds` dump of your cartridge.
+**You need:** Windows 10 or 11, about 25 GB of free space, and a decrypted `.3ds` dump of your cartridge. Nothing else has to be installed.
 
-1. Double-click **`run_editor.bat`**. The first start builds the app (a few minutes).
-2. The setup wizard asks for your game dump and unpacks it (about 25 GB, 5 to 15 minutes).
-3. The editor opens. Pick a map and start editing.
+1. Download **`DQXI-Studio.exe`** from the [latest release](https://github.com/radiant-rodent/DQXI_Studio/releases/latest) and start it.
+2. Choose a folder for your project. The setup wizard asks for your game dump and unpacks it (5 to 15 minutes).
+3. Pick the language: the Japanese game, or one of the English fan translations below.
+4. The editor opens. Pick a map and start editing.
+
+Windows may say it does not know the program yet, because it is not signed: *More info > Run anyway*.
+New versions are offered in the app when it starts.
+
+Rather build it yourself? Clone the repository, install [Rust](https://rustup.rs) and double-click `run_editor.bat`.
 
 You can reopen the wizard any time under **Help > Setup wizard**.
 
 New here? Try **[Your first mod](docs/FIRST_MOD.md)**. Step-by-step install help is in
 [Getting started](docs/GETTING_STARTED.md).
+
+---
+
+## English translations
+
+The game was only released in Japanese. DQXI Studio can edit it with either of two separate English fan translations, and shows which is which:
+
+| Translation | Made by | How |
+|---|---|---|
+| [World Tree Translation](https://github.com/World-Tree-Translation/DragonQuestXI3DSTranslation) | colobonema, dqxdude, monkhey, Omar and Merryu | **Translated by people**, no AI |
+| [AI-assisted English](https://github.com/radiant-rodent/dq-xi-3ds-translation-tool) | radiant-rodent, the author of DQXI Studio | **Mostly AI-assisted** |
+
+DQXI Studio is not affiliated with the World Tree Translation team. Their patch is not included here: the editor downloads it from their own page when you choose it. If you share a mod built on it, please credit them.
 
 ---
 

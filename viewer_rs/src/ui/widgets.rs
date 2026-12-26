@@ -288,6 +288,11 @@ pub fn btn_primary(ui: &mut egui::Ui, label: &str, icon: Option<Icon>, badge: Op
 }
 
 /// The plain button of the app (replaces `ui.button`): secondary style, standard height.
+/// Opens a file with the program Windows uses for it.
+pub fn open_file(path: &std::path::Path) {
+    open_in_browser(&path.to_string_lossy().replace('/', "\\"));
+}
+
 /// Opens a web page in the user's default browser. eframe is built without its link feature, so
 /// `ctx.open_url` does nothing; this hands the URL to the OS instead.
 pub fn open_in_browser(url: &str) {

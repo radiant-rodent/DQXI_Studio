@@ -175,6 +175,65 @@ pub fn rename_members(pack_bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>
     if p.compressed { compress_paca(&plain) } else { Ok(plain) }
 }
 
+/// Three-way merge of a game file: `edit` was made on `was`, the result is made on `now`. Archives merge
+/// member by member (PACK and the UI's SARC); in `clash` the members both sides changed, where the edit wins.
+pub fn merge(was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    if edit == was || edit == now {
+        return Ok(now.to_vec());
+    }
+    if now == was {
+        return Ok(edit.to_vec());
+    }
+    if !(Pack::is_pack(was) && Pack::is_pack(edit) && Pack::is_pack(now)) {
+        clash.push("this file".into());
+        return Ok(edit.to_vec());
+    }
+    let (w, e, n) = (Pack::parse(was)?, Pack::parse(edit)?, Pack::parse(now)?);
+    let names = |p: &Pack| p.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+    if names(&w) != names(&e) || names(&e) != names(&n) {
+        return Err("its list of parts changed".into());
+    }
+    let mut datas = Vec::with_capacity(n.entries.len());
+    for i in 0..n.entries.len() {
+        let (a, b, c) = (w.data(&w.entries[i]), e.data(&e.entries[i]), n.data(&n.entries[i]));
+        let name = &n.entries[i].name;
+        datas.push(if b == a || b == c {
+            c.to_vec()
+        } else if a == c {
+            b.to_vec()
+        } else if name.ends_with(".arc") {
+            merge_sarc(name, a, b, c, clash)?
+        } else {
+            clash.push(name.clone());
+            b.to_vec()
+        });
+    }
+    let plain = n.relayout(&datas);
+    if n.compressed { compress_paca(&plain) } else { Ok(plain) }
+}
+
+fn merge_sarc(arc: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<String>) -> Result<Vec<u8>, String> {
+    use crate::sarc::Sarc;
+    let (w, e, n) = (Sarc::parse(was)?, Sarc::parse(edit)?, Sarc::parse(now)?);
+    let get = |s: &Sarc<'_>, name: &str| s.nodes.iter().find(|x| x.name == name).map(|x| s.data(x).to_vec());
+    if e.nodes.len() != n.nodes.len() || e.nodes.iter().any(|x| get(&n, &x.name).is_none()) {
+        return Err(format!("the list of parts in {arc} changed"));
+    }
+    let mut mine: Vec<(String, Vec<u8>)> = Vec::new();
+    for node in &e.nodes {
+        let (a, b, c) = (get(&w, &node.name), e.data(node).to_vec(), get(&n, &node.name));
+        if a.as_ref() == Some(&b) || c.as_ref() == Some(&b) {
+            continue;
+        }
+        if a != c {
+            clash.push(format!("{arc}/{}", node.name));
+        }
+        mine.push((node.name.clone(), b));
+    }
+    let reps: Vec<(&str, &[u8])> = mine.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    crate::sarc::build_sarc(now, &reps)
+}
+
 /// `pack._compress_paca`: "PACA" + u32 size stay literal, then the BLZ stream (overlapping matches) of the rest.
 pub fn compress_paca(uncompressed: &[u8]) -> Result<Vec<u8>, String> {
     let comp = blz::compress(&uncompressed[8..], true).ok_or("Data could not be compressed")?;

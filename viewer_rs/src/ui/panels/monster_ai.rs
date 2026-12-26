@@ -513,6 +513,9 @@ mod tests {
         // Malicious Abominable Showman: P0 "not alone", P1 always; skill 25 switches to P1.
         assert_eq!(cond_pair(row, 0), (8, 0));
         assert_eq!(skills[25].switch_to, Some(1));
+        if dqxi_formats::game_version::active(&dirs.root) == "wtt" {
+            return; // the skill names below are the other translation's
+        }
         assert_eq!(skills[25].label, "Switch to Phase 2"); // shown from 1: data phase 1 = Phase 2
         assert_eq!(skills[738].label, "Double Hip Press");
         assert_eq!(skills[181].label, "Do Nothing");

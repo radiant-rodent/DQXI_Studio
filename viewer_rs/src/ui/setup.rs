@@ -20,18 +20,18 @@ use crate::ui::file_pick::{self, Pick};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
     Welcome,
-    Toolkit,
     Rom,
     Build,
+    Language,
     Emulator,
     Done,
 }
 
 const PAGES: &[(Page, &str)] = &[
     (Page::Welcome, "Welcome"),
-    (Page::Toolkit, "Toolkit (optional)"),
     (Page::Rom, "Your game dump"),
     (Page::Build, "Build the game data"),
+    (Page::Language, "Language"),
     (Page::Emulator, "Emulator (optional)"),
     (Page::Done, "Ready"),
 ];
@@ -118,23 +118,17 @@ struct Stream {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
     Check,
-    GetToolkit,
-    SetToolkit,
+    Translate,
     SetRom,
     Build,
     Emulator,
 }
 
-/// The `dqxi` tool next to the running editor (or in the project's release folder).
-fn native_exe(root: &Path) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "dqxi.exe" } else { "dqxi" };
-    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(name)));
-    beside.into_iter().chain([root.join("viewer_rs").join("target").join("release").join(name)]).find(|p| p.is_file())
-}
-
 fn spawn(root: &Path, exe: &Path, args: &[String], what: Action) -> Result<Stream, String> {
     let mut cmd = Command::new(exe);
-    cmd.arg("--root")
+    // the editor is its own command-line tool
+    cmd.arg("--cli")
+        .arg("--root")
         .arg(root)
         .arg("setup")
         .args(args)
@@ -206,7 +200,8 @@ pub struct Setup {
     /// the last action's result line, shown on its page
     note: Option<(bool, String)>,
     rom_field: String,
-    toolkit_field: String,
+    /// (done, total, what) of a running download or import
+    progress: Option<(f32, f32, String)>,
     azahar_field: String,
     steps: Vec<StepState>,
     current: Option<usize>,
@@ -240,12 +235,12 @@ impl Setup {
             root: root.to_path_buf(),
             status: None,
             tool_error: None,
-            native: native_exe(root),
+            native: std::env::current_exe().ok(),
             stream: None,
             log: Vec::new(),
             note: None,
             rom_field: String::new(),
-            toolkit_field: String::new(),
+            progress: None,
             azahar_field: String::new(),
             steps: vec![StepState::Waiting; BUILD_STEPS.len()],
             current: None,
@@ -267,7 +262,7 @@ impl Setup {
         self.check();
     }
 
-    fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.stream.is_some()
     }
 
@@ -279,7 +274,7 @@ impl Setup {
             self.note = None;
         }
         let Some(exe) = self.native.clone() else {
-            self.tool_error = Some("dqxi.exe was not found next to the editor or in viewer_rs\\target\\release.".into());
+            self.tool_error = Some("DQXI Studio could not find its own program file.".into());
             self.status = None;
             return;
         };
@@ -322,17 +317,11 @@ impl Setup {
         PAGES.to_vec()
     }
 
-    /// Whether a page's requirement is met for the build (the toolkit only adds English names).
-    fn page_required_done(&self, page: Page) -> bool {
-        page == Page::Toolkit || self.page_done(page)
-    }
-
     fn page_done(&self, page: Page) -> bool {
         match page {
             Page::Welcome => true,
-            Page::Toolkit => self.ok("toolkit"),
             Page::Rom => self.ok("rom"),
-            Page::Build => self.ok("data"),
+            Page::Build | Page::Language => self.ok("data"),
             Page::Emulator => self.ok("emulator"),
             Page::Done => false,
         }
@@ -344,7 +333,7 @@ impl Setup {
             if *page == Page::Emulator {
                 break;
             }
-            if !self.page_required_done(*page) {
+            if !self.page_done(*page) {
                 return *page;
             }
         }
@@ -385,6 +374,11 @@ impl Setup {
                 self.mark(rest, StepState::Failed);
                 let why = rest.split_once(' ').map(|(_, w)| w).unwrap_or(rest).to_string();
                 self.build_error = Some(why);
+            } else if let Some(rest) = line.strip_prefix("@@progress ") {
+                let mut p = rest.splitn(3, ' ');
+                let mut n = || p.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+                let (done, total) = (n(), n());
+                self.progress = Some((done, total, p.next().unwrap_or_default().to_string()));
             } else if line == "@@finished" {
                 self.build_finished = true;
             } else if what != Action::Check {
@@ -400,6 +394,7 @@ impl Setup {
         ctx.request_repaint_after(std::time::Duration::from_millis(150));
         let Some(ok) = exit else { return };
         self.stream = None;
+        self.progress = None;
         match what {
             Action::Check => {
                 if self.status.is_none() {
@@ -418,13 +413,14 @@ impl Setup {
                 self.current = None;
                 if ok && self.build_finished {
                     self.reload = true;
-                    self.page = Page::Emulator;
+                    self.page = Page::Language;
                 } else if self.build_error.is_none() {
                     self.build_error = Some("The build stopped. Start it again to continue where it left off.".into());
                 }
                 self.check();
             }
             _ => {
+                self.reload |= what == Action::Translate;
                 let last = self.log.iter().rev().find(|l| !l.trim().is_empty()).cloned().unwrap_or_default();
                 self.note = Some((ok, last));
                 self.check();
@@ -443,7 +439,7 @@ impl Setup {
         if let Some(stream) = &self.stream
             && let Some(child) = stream.child.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                 // the build runs the tools as grandchildren: end the whole tree
-                let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()]).output();
+                dqxi_formats::procs::kill_tree(child.id());
             }
     }
 
@@ -570,9 +566,14 @@ impl Setup {
             }
         if self.busy() {
             ui.add_space(6.0);
+            if let Some((done, total, what)) = self.progress.as_ref().filter(|p| p.1 > 0.0) {
+                ui.add(egui::ProgressBar::new(done / total).text(format!("{what}  {done:.0} / {total:.0}")));
+                return;
+            }
+            let what = self.progress.as_ref().map_or("Working\u{2026}", |p| &p.2);
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(theme::dim_label("Working\u{2026}"));
+                ui.label(theme::dim_label(what));
             });
         }
     }
@@ -606,9 +607,9 @@ impl Setup {
             }
         match self.page {
             Page::Welcome => self.welcome(ui),
-            Page::Toolkit => self.toolkit(ui),
             Page::Rom => self.rom(ui),
             Page::Build => self.build(ui),
+            Page::Language => self.language(ui),
             Page::Emulator => self.emulator(ui),
             Page::Done => self.done(ui),
         }
@@ -618,7 +619,7 @@ impl Setup {
         ui.label(theme::heading("Welcome! Let's get your project ready."));
         ui.add_space(8.0);
         Self::body(ui, "DQXI Studio edits Dragon Quest XI for the 3DS: levels, characters, monsters, items, \
-                        dialogue, music and more. This repository holds the tools, not the game. Before the \
+                        dialogue, music and more. It comes without the game. Before the \
                         editor can show anything, it builds its own copy of the game data from your cartridge. \
                         This page walks you through that once; after that the editor opens straight away.");
         ui.add_space(6.0);
@@ -637,8 +638,8 @@ impl Setup {
             });
         }
         ui.add_space(8.0);
-        Self::body(ui, "Nothing is uploaded anywhere. The only download is the optional translation toolkit, and only when \
-                        you click the button for it.");
+        Self::body(ui, "Nothing else has to be installed, and nothing is uploaded anywhere. An English translation and an \
+                        emulator are optional downloads, only made when you click their buttons.");
         if let Some(free) = self.st(&["disk", "free_gb"]).and_then(Value::as_f64) {
             let ok = self.ok("disk");
             Self::status_line(ui, ok, format!("{free:.0} GB free on this drive"));
@@ -663,63 +664,68 @@ impl Setup {
         ui.add_space(8.0);
         Self::status_line(ui, false, err);
         ui.add_space(6.0);
-        Self::body(ui, "dqxi.exe is built together with the editor. Close this window and run run_editor.bat (or \
-                        build_viewer_rs.bat) again: it builds both.");
+        Self::body(ui, "DQXI Studio starts itself a second time for each setup step. If that is blocked, a virus \
+                        scanner may be holding it back: allow DQXI Studio there, or download it again.");
         if !self.log.is_empty() {
             self.log_ui(ui, 120.0);
         }
         ui.add_space(8.0);
         if ui.add_enabled(!self.busy(), egui::Button::new("Check again")).clicked() {
             self.log.clear();
-            self.native = native_exe(&self.root);
+            self.native = std::env::current_exe().ok();
             self.check();
         }
     }
 
-    fn toolkit(&mut self, ui: &mut egui::Ui) {
-        ui.label(theme::heading("The translation toolkit (optional)"));
+    /// Japanese, or one of the two English patches: who made which has to be plain before choosing.
+    fn language(&mut self, ui: &mut egui::Ui) {
+        use dqxi_formats::{game_version, wtt};
+        ui.label(theme::heading("Which game do you want to edit?"));
         ui.add_space(8.0);
-        Self::body(ui, "Not needed to build the game data. The open-source DQ XI 3DS translation tool brings \
-                        the English translation patch: once the game data is built, choose English translation \
-                        in the Game menu at the top right and the editor works on the English game. The wizard \
-                        can download it into third_party/, or you can point it at a copy you already have.");
-        let ok = self.ok("toolkit");
-        let path = self.str_of(&["toolkit", "path"]);
-        Self::status_line(ui, ok, if ok { format!("Found: {path}") } else { "Not found yet".to_string() });
-        ui.add_space(8.0);
-        if !ok {
-            let git = self.st(&["toolkit", "git"]).and_then(Value::as_bool).unwrap_or(false);
-            ui.horizontal(|ui| {
-                let b = ui.add_enabled(git && !self.busy(), theme::filled_button("Download it for me", theme::ACCENT));
-                if b.clicked() {
-                    self.run(vec!["get-toolkit".into()], Action::GetToolkit);
-                }
-                if !git {
-                    ui.label(theme::dim_label("needs git (git-scm.com)"));
-                }
-                if crate::ui::widgets::btn(ui, "Open its GitHub page").clicked() {
-                    let url = self.str_of(&["toolkit", "url"]).trim_end_matches(".git").to_string();
-                    crate::ui::widgets::open_in_browser(&url);
+        Self::body(ui, "The 3DS game only came out in Japanese. The editor can work on it as it is, or on one of two separate \
+                        English fan translations. You can switch any time in the Game menu at the top right.");
+        let built = self.ok("data");
+        let active = self.str_of(&["version", "active"]);
+        let choices = [
+            (wtt::NAME, wtt::LABEL, "Download and use"),
+            ("en", game_version::EN_LABEL, "Download and use"),
+            ("original", "Original (Japanese)", "Use this"),
+        ];
+        for (name, label, action) in choices {
+            egui::Frame::new().fill(theme::BG_RAISED).corner_radius(6.0).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).color(theme::TEXT).size(14.0).strong());
+                    if let Some(kind) = game_version::made_by(name) {
+                        ui.label(egui::RichText::new(kind).size(11.0).color(if name == wtt::NAME { theme::OK } else { theme::ACCENT }));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if active == name {
+                            ui.label(egui::RichText::new("In use").color(theme::OK));
+                        } else if ui.add_enabled(built && !self.busy(), egui::Button::new(action)).clicked() {
+                            self.log.clear();
+                            self.run(vec!["translate".into(), name.into()], Action::Translate);
+                        }
+                    });
+                });
+                ui.label(theme::dim_label(game_version::origin(name).unwrap_or("The retail game, untouched")));
+                if name == wtt::NAME {
+                    ui.label(theme::faint_label(format!("Translated by {}. Comes from their own page and stays their work.", wtt::TEAM)));
+                    if ui.link("Their GitHub page").clicked() {
+                        crate::ui::widgets::open_in_browser(wtt::PAGE);
+                    }
                 }
             });
-            ui.add_space(10.0);
-            ui.label(theme::dim_label("Or choose an existing copy (the folder that contains dq11tool):"));
-            ui.horizontal(|ui| {
-                let mut field = std::mem::take(&mut self.toolkit_field);
-                file_pick::path_field(ui, "setup_toolkit", &mut field, "folder of the translation tool", "Choose the translation tool folder", Pick::Folder, 460.0);
-                if ui.add_enabled(!field.trim().is_empty() && !self.busy(), egui::Button::new("Use this folder")).clicked() {
-                    self.run(vec!["set-toolkit".into(), field.trim().into()], Action::SetToolkit);
-                }
-                self.toolkit_field = field;
-            });
+            ui.add_space(6.0);
+        }
+        if !built {
+            ui.label(theme::dim_label("Build the game data first."));
         }
         self.note_ui(ui);
-        if self.busy() || matches!(self.note, Some((false, _))) {
+        if matches!(self.note, Some((false, _))) {
             self.log_ui(ui, 140.0);
         }
-        let done = self.page_required_done(Page::Toolkit);
-        let label = if self.page_done(Page::Toolkit) { "Next" } else { "Skip" };
-        self.nav(ui, done, label);
+        self.nav(ui, true, "Next");
     }
 
     fn rom(&mut self, ui: &mut egui::Ui) {
@@ -829,7 +835,7 @@ impl Setup {
             } else if !all_done {
                 let any = !done_ids.is_empty() || self.build_error.is_some();
                 let text = if any { "Continue the build" } else { "Start the build" };
-                let ready = self.ok("rom") && self.page_required_done(Page::Toolkit);
+                let ready = self.ok("rom");
                 if ui.add_enabled(!self.busy() && ready, theme::filled_button(text, theme::ACCENT)).clicked() {
                     self.build_error = None;
                     self.build_finished = false;
@@ -889,15 +895,16 @@ impl Setup {
             if self.azahar_field.is_empty() {
                 self.azahar_field = self.str_of(&["emulator", "source"]);
             }
-            ui.label(theme::dim_label("Your Azahar folder (the one that contains azahar.exe):"));
+            if ui.add_enabled(!self.busy(), theme::filled_button("Download and set up Azahar", theme::ACCENT)).on_hover_text("Azahar 2126.2 from github.com/azahar-emu/azahar").clicked() {
+                self.run(vec!["emulator".into(), "--download".into()], Action::Emulator);
+            }
+            ui.add_space(8.0);
+            ui.label(theme::dim_label("Or use an Azahar you already have (the folder that contains azahar.exe):"));
             let mut field = std::mem::take(&mut self.azahar_field);
             file_pick::path_field(ui, "setup_azahar", &mut field, r"C:\azahar", "Choose the Azahar folder", Pick::Folder, 460.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(!field.trim().is_empty() && !self.busy(), theme::filled_button("Set up the emulator", theme::ACCENT)).clicked() {
+                if ui.add_enabled(!field.trim().is_empty() && !self.busy(), egui::Button::new("Use this folder")).clicked() {
                     self.run(vec!["emulator".into(), "--source".into(), field.trim().into()], Action::Emulator);
-                }
-                if crate::ui::widgets::btn(ui, "Download Azahar").clicked() {
-                    crate::ui::widgets::open_in_browser("https://github.com/azahar-emu/azahar/releases");
                 }
             });
             self.azahar_field = field;
@@ -939,7 +946,7 @@ impl Setup {
         ui.add_space(14.0);
         ui.label(theme::faint_label(
             "Run this wizard again any time: Help \u{2192} Setup wizard. Paths are kept in local_paths.json; \
-             the command-line version is viewer_rs\\target\\release\\dqxi setup.",
+             the command-line version is DQXI-Studio.exe --cli setup.",
         ));
     }
 }

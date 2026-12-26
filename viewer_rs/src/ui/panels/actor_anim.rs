@@ -6,7 +6,7 @@
 //! from `res_model3d` -> `res_skelton_param`, see `model_anim::game_motion_packs`) with the standard actions in
 //! `fd_move.bxon`, and often a variant pack (`npc002_002_001_fld`) whose `fd_ptn.bxon` adds the character's own
 //! extras (ExAct00.., e.g. a dancer's dances); both are ActionSequenceBin: per action name the clip sequence the game
-//! plays. The action is looked up in the variant pack first, then the family pack, and the rig built from that pack. The rig comes from `SpicaRef rig`
+//! plays. The action is looked up in the variant pack first, then the family pack, and the rig built from that pack. The rig comes from `dqxi_formats::rig`
 //! (cached in build/rig_cache, shared with the Models panel); the posed vertices are skinned on the CPU and written
 //! over the placed model's buffer. All actors with the same model and clip share one pose.
 
@@ -35,7 +35,7 @@ pub fn pose_action(pose: u32) -> &'static str {
     POSE_ACTIONS.get(pose as usize).copied().unwrap_or("Nut")
 }
 
-/// Rigs loading at once (each first load runs SpicaRef for a second or two).
+/// Rigs loading at once (each first load reads the files for a second or two).
 const MAX_LOADING: usize = 3;
 
 enum RigState {

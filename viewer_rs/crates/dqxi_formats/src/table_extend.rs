@@ -526,38 +526,50 @@ fn branch(at: u32, target: u32, link: bool) -> u32 {
     (if link { 0xEB00_0000 } else { 0xEA00_0000 }) | ((target.wrapping_sub(at + 8) >> 2) & 0xFF_FFFF)
 }
 
+fn kill_stub(at: u32) -> Vec<u8> {
+    let stub = [0xE59F_2008, 0xE151_0002, 0x212F_FF1E, branch(at + 12, KILL_INCREMENT, false), space("monster").0];
+    stub.iter().flat_map(|w: &u32| w.to_le_bytes()).collect()
+}
+
+/// Where the guard goes: its usual place, or the end of the code when the game version's patch uses that.
+const KILL_GUARDS: [u32; 2] = [KILL_GUARD, crate::save_ext::TIGHT_GUARD];
+
 /// `install_kill_guard`: skip the save's kill counter for monster ids >= 1,043.
 pub fn install_kill_guard(code: &[u8]) -> Result<(Vec<u8>, String), String> {
     let mut out = code.to_vec();
-    let stub = [0xE59F_2008, 0xE151_0002, 0x212F_FF1E, branch(KILL_GUARD + 12, KILL_INCREMENT, false), space("monster").0];
-    let stub_bytes: Vec<u8> = stub.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
-    let o = (KILL_GUARD - BASE) as usize;
-    if out[o..o + 20].iter().any(|&b| b != 0) && out[o..o + 20] != stub_bytes[..] {
-        return Err(format!("{KILL_GUARD:#x} is not free in this code.bin"));
-    }
-    out[o..o + 20].copy_from_slice(&stub_bytes);
     let call = word(&out, KILL_CALLER);
-    if call != branch(KILL_CALLER, KILL_INCREMENT, true) && call != branch(KILL_CALLER, KILL_GUARD, true) {
+    if let Some(at) = KILL_GUARDS.into_iter().find(|&g| call == branch(KILL_CALLER, g, true)) {
+        return Ok((out, format!("kill counter guard already at {at:#x}")));
+    }
+    if call != branch(KILL_CALLER, KILL_INCREMENT, true) {
         return Err(format!("{KILL_CALLER:#x} is not the kill-counter call"));
     }
-    put32(&mut out, (KILL_CALLER - BASE) as usize, branch(KILL_CALLER, KILL_GUARD, true));
-    Ok((out, format!("kill counter guard at {KILL_GUARD:#x}, call {KILL_CALLER:#x} redirected")))
+    let slot = |g: u32| (g - BASE) as usize..(g - BASE) as usize + 20;
+    let at = KILL_GUARDS
+        .into_iter()
+        .find(|&g| code[slot(g)].iter().all(|&b| b == 0) || code[slot(g)] == kill_stub(g)[..])
+        .ok_or("this game version's patch leaves no room in the game code for the kill counter guard new monsters need")?;
+    out[slot(at)].copy_from_slice(&kill_stub(at));
+    put32(&mut out, (KILL_CALLER - BASE) as usize, branch(KILL_CALLER, at, true));
+    Ok((out, format!("kill counter guard at {at:#x}, call {KILL_CALLER:#x} redirected")))
 }
 
-/// `uninstall_kill_guard`: restore the kill-counter call and zero `KILL_GUARD` when monster count returns to retail.
+/// `uninstall_kill_guard`: restore the kill-counter call and zero the guard when monster count returns to retail.
 pub fn uninstall_kill_guard(code: &[u8]) -> Result<(Vec<u8>, String), String> {
     let mut out = code.to_vec();
-    let stub = [0xE59F_2008, 0xE151_0002, 0x212F_FF1E, branch(KILL_GUARD + 12, KILL_INCREMENT, false), space("monster").0];
-    let stub_bytes: Vec<u8> = stub.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
-    let o = (KILL_GUARD - BASE) as usize;
     let call = word(&out, KILL_CALLER);
-    if call == branch(KILL_CALLER, KILL_GUARD, true) {
-        put32(&mut out, (KILL_CALLER - BASE) as usize, branch(KILL_CALLER, KILL_INCREMENT, true));
+    let mut from = KILL_GUARD;
+    for at in KILL_GUARDS {
+        let o = (at - BASE) as usize;
+        if call == branch(KILL_CALLER, at, true) {
+            put32(&mut out, (KILL_CALLER - BASE) as usize, branch(KILL_CALLER, KILL_INCREMENT, true));
+            from = at;
+        }
+        if out[o..o + 20] == kill_stub(at)[..] {
+            out[o..o + 20].fill(0);
+        }
     }
-    if out[o..o + 20] == stub_bytes[..] {
-        out[o..o + 20].fill(0);
-    }
-    Ok((out, format!("kill counter guard removed from {KILL_GUARD:#x}")))
+    Ok((out, format!("kill counter guard removed from {from:#x}")))
 }
 
 type Extra = fn(&[u8]) -> Result<(Vec<u8>, String), String>;

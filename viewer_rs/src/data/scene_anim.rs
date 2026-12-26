@@ -2,8 +2,8 @@
 //! mesh visibility, and embedded skeletal animations) for 3D maps (`3d/bg/*.bch`)
 //! and placed 3D props/gimmicks (`3d/model/*.bch`).
 //!
-//! Extracted on demand via `SpicaRef sceneanim <file.bch> <out.json>` and cached
-//! under `build/scene_anim_cache/`. Embedded skeletal animations reuse `SpicaRef rig`
+//! Extracted on demand (`dqxi_formats::rig::scene_anim`) and cached
+//! under `build/scene_anim_cache/`. Embedded skeletal animations reuse the rig files
 //! (`data/rig.rs` + `build/rig_cache/`).
 
 use std::collections::HashMap;
@@ -541,26 +541,12 @@ fn cache_fresh(cache: &Path, bch: &Path) -> bool {
 pub fn load_scene_anim(root: &Path, bch: &Path) -> Result<SceneAnim, String> {
     let out = cache_file(root, bch);
     if !cache_fresh(&out, bch) {
-        let exe = dqxi_formats::anim_compat::spica_exe(root);
-        if !exe.is_file() {
-            return Err("SpicaRef.exe not built".to_string());
-        }
         if let Some(dir) = out.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let tmp = out.with_extension("tmp");
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("sceneanim").arg(bch).arg(&tmp);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let output = cmd.output().map_err(|e| format!("SpicaRef sceneanim failed: {e}"))?;
-        if !output.status.success() || !tmp.is_file() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-        }
+        let data = std::fs::read(bch).map_err(|e| format!("{}: {e}", bch.display()))?;
+        std::fs::write(&tmp, dqxi_formats::rig::scene_anim(&data)?.to_string()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     }
     let text = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;

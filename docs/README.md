@@ -8,7 +8,7 @@
 | [Your first mod](FIRST_MOD.md) | Change an item and a line of dialogue, then play it |
 | [DQXI Studio](EDITOR.md) | What each part of the editor does |
 | [Export](EXPORT.md) | Luma folder, `.3ds` and CIA; putting a mod on a console |
-| [Game versions](GAME_VERSIONS.md) | Retail Japanese game or the English patch |
+| [Game versions](GAME_VERSIONS.md) | The Japanese game, or one of two English translations |
 
 ## Reference
 

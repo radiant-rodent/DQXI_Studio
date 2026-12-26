@@ -770,10 +770,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             if crate::ui::widgets::btn(ui, "Open in default player").clicked() {
-                                let _ = std::process::Command::new("cmd")
-                                    .args(["/C", "start", ""])
-                                    .arg(&stream.path)
-                                    .spawn();
+                                crate::ui::widgets::open_file(&stream.path);
                             }
                             if crate::ui::widgets::btn(ui, "Copy WAV path").clicked() {
                                 ui.ctx().copy_text(stream.path.to_string_lossy().into_owned());
@@ -1002,10 +999,7 @@ fn show_center(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     app.status = "copied WAV path".into();
                 }
                 if icons::icon_button(ui, Icon::External, false, true, "Open WAV externally").clicked() {
-                    let _ = std::process::Command::new("cmd")
-                        .args(["/C", "start", ""])
-                        .arg(&path)
-                        .spawn();
+                    crate::ui::widgets::open_file(&path);
                 }
             });
         });

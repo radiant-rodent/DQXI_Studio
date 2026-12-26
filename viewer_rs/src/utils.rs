@@ -11,29 +11,7 @@ use eframe::egui;
 // project layout
 // ---------------------------------------------------------------------------
 pub fn project_root() -> PathBuf {
-    if let Ok(p) = std::env::var("DQXI_PROJECT_ROOT") {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return p;
-        }
-    }
-    // the repository is the folder holding tools/ and viewer_rs/ (a fresh clone has no game
-    // data yet, so game folders cannot be the marker); the exe's own checkout wins
-    let is_repo = |p: &Path| p.join("tools").is_dir() && p.join("viewer_rs").is_dir();
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.as_path();
-        while let Some(parent) = dir.parent() {
-            if is_repo(parent) {
-                return parent.to_path_buf();
-            }
-            dir = parent;
-        }
-    }
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    if let Some(parent) = manifest.parent().filter(|p| is_repo(p)) {
-        return parent.to_path_buf();
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    crate::workspace::find().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// The translation toolkit checkout; same lookup order as tools/local_paths.py.

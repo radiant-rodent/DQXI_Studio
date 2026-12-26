@@ -21,6 +21,43 @@ const NARROW_BITMAP: [u32; 8] = [
     0x1F5E_FFF7,
 ];
 
+/// How the active game version lays out text. Each English patch has its own code for text that is too long;
+/// the retail game has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextEngine {
+    #[default]
+    Retail,
+    /// the AI-assisted patch: narrow glyph sets, `fit` marks in the layouts, word wrap
+    En,
+    /// the World Tree Translation: word wrap, else one-line text drawn narrower
+    Wtt,
+}
+
+impl TextEngine {
+    /// Told by the code itself, so a version made on top of one of the patches is recognised too.
+    pub fn of_code(code: &[u8]) -> TextEngine {
+        const BASE: usize = 0x10_0000;
+        const RETAIL_CALL: u32 = 0xEB06_C2B1; // the call at the end of the text box's width calculation
+        let word = code.get(0x53_F5A0 - BASE..0x53_F5A4 - BASE).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        let bitmap: Vec<u8> = NARROW_BITMAP.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if code.get(0x72_4000 - BASE..0x72_5000 - BASE).is_some_and(|t| t.windows(bitmap.len()).any(|w| w == bitmap)) {
+            TextEngine::En
+        } else if word.is_some_and(|w| w != RETAIL_CALL) {
+            TextEngine::Wtt
+        } else {
+            TextEngine::Retail
+        }
+    }
+
+    pub fn note(self) -> &'static str {
+        match self {
+            TextEngine::Retail => "The original game's rule: a line breaks where the text box ends.",
+            TextEngine::En => "This patch wraps long text at spaces and swaps in narrower letters.",
+            TextEngine::Wtt => "World Tree Translation's rule: long text wraps at spaces, or is drawn up to 30% narrower.",
+        }
+    }
+}
+
 fn has_narrow_glyph(cp: u32) -> bool {
     cp < 256 && ((NARROW_BITMAP[(cp >> 5) as usize] >> (cp & 31)) & 1) != 0
 }
@@ -47,6 +84,7 @@ pub struct GameFont {
     pub sheets: Vec<PathBuf>,
     default: Glyph,
     glyphs: HashMap<u32, Glyph>,
+    kerning: HashMap<(u16, u16), i16>,
 }
 
 /// One glyph placed in text space: `rect` in font pixels from the line origin
@@ -82,7 +120,11 @@ impl GameFont {
             })
             .unwrap_or_default();
         let sheets = (0..num("sheets") as usize).map(|i| dir.join(format!("{stem}_sheet{i}.png"))).collect();
+        let kerning = std::fs::read(root.join("game_data/romfs/font").join(format!("{stem}.bffnt")))
+            .map(|d| dqxi_formats::catalogs::font_kerning(&d))
+            .unwrap_or_default();
         Some(GameFont {
+            kerning,
             cell_w: num("cell_w"),
             cell_h: num("cell_h"),
             cols: num("cols") as u32,
@@ -102,12 +144,21 @@ impl GameFont {
         self.glyphs.get(&(ch as u32))
     }
 
+    /// Pixels the font adds between two characters (0 at the start of a line).
+    pub fn kern(&self, prev: Option<char>, ch: char) -> f32 {
+        let Some(p) = prev.and_then(|p| u16::try_from(p as u32).ok()) else { return 0.0 };
+        u16::try_from(ch as u32).ok().and_then(|c| self.kerning.get(&(p, c))).copied().unwrap_or(0) as f32
+    }
+
     /// Glyphs of one line, starting at x = 0 (font pixels, `char_space` in font pixels).
     pub fn place_line(&self, line: &str, char_space: f32) -> (Vec<Placed>, f32) {
+        let mut prev = None;
         let mut x = 0.0;
         let mut out = Vec::new();
         let per_sheet = (self.cols * self.rows).max(1);
         for ch in line.chars() {
+            x += self.kern(prev, ch);
+            prev = Some(ch);
             let Some(g) = self.glyph(ch) else {
                 x += self.default.char_w + char_space;
                 continue;
@@ -147,6 +198,66 @@ impl GameFont {
         } else {
             (x - char_space).max(0.0)
         }
+    }
+
+    /// Drawn width of a line, kerning included, in font pixels.
+    pub fn line_width(&self, line: &str, char_space: f32) -> f32 {
+        let mut prev = None;
+        let kern: f32 = line.chars().map(|c| self.kern(prev.replace(c), c)).sum();
+        self.measure_line_width(line, char_space) + kern
+    }
+
+    /// The writer's own rule for a line wider than its box: it goes on in the next line, in the middle of a word.
+    fn char_wrap(&self, line: &str, sx: f32, char_space_px: f32, max_w: f32) -> Vec<String> {
+        if max_w <= 0.0 || sx <= 0.0 {
+            return vec![line.to_string()];
+        }
+        let (mut out, mut cur, mut x, mut prev) = (Vec::new(), String::new(), 0.0f32, None);
+        for ch in line.chars() {
+            let adv = self.glyph(ch).map_or(self.default.char_w, |g| g.char_w) * sx;
+            let add = adv + if cur.is_empty() { 0.0 } else { self.kern(prev, ch) * sx + char_space_px };
+            // a hundredth of a pixel for rounding
+            if !cur.is_empty() && x + add > max_w + 0.01 {
+                out.push(std::mem::take(&mut cur));
+                x = adv;
+            } else {
+                x += add;
+            }
+            cur.push(ch);
+            prev = Some(ch);
+        }
+        out.push(cur);
+        out
+    }
+
+    /// World Tree Translation's word wrap: at the last space of a line that is too wide. `None` when a word
+    /// alone is too wide.
+    fn wtt_wrap(&self, text: &str, sx: f32, char_space_px: f32, max_w: f32) -> Option<Vec<String>> {
+        let cs = char_space_px / sx.max(1e-6);
+        let mut out = Vec::new();
+        for raw in text.split('\n') {
+            let mut rest: Vec<char> = raw.chars().collect();
+            loop {
+                let (mut space, mut cut) = (None, None);
+                for i in 0..rest.len() {
+                    let s: String = rest[..=i].iter().collect();
+                    // a hyphen inside a word is a place to break too; the patch drops it there
+                    let hyphen = rest[i] == '-' && i > 0 && rest[i - 1] != ' ' && rest.get(i + 1).is_some_and(|c| *c > '@');
+                    if (rest[i] == ' ' || hyphen) && i > 0 {
+                        space = Some(i);
+                    }
+                    if i > 0 && self.line_width(&s, cs) * sx > max_w {
+                        cut = Some(space?);
+                        break;
+                    }
+                }
+                let Some(at) = cut else { break };
+                out.push(rest[..at].iter().collect());
+                rest.drain(..=at);
+            }
+            out.push(rest.into_iter().collect());
+        }
+        Some(out)
     }
 
     /// Remaps eligible Latin-1 characters into narrow glyph plane `0xE100 + (level << 8) + cp`
@@ -228,12 +339,12 @@ impl GameFont {
         size_y: f32,
         char_space: f32,
         line_space: f32,
-        en_autofit: bool,
+        engine: TextEngine,
     ) -> FittedText {
         let sx_base = size_x / self.width.max(1.0);
         let sy_base = size_y / self.height.max(1.0);
         let line_h_base = self.line_feed * sy_base + line_space;
-        let allow_wrap = en_autofit && pane_w > 0.0 && pane_h >= 1.8 * line_h_base.max(1.0);
+        let allow_wrap = engine == TextEngine::En && pane_w > 0.0 && pane_h >= 1.8 * line_h_base.max(1.0);
 
         let place_lines_vec = |strs: &[String], sx: f32, sy: f32, cs: f32, ls: f32, level: u8, scale_x: f32, scale_y: f32| -> FittedText {
             let cs_font = if sx > 0.0 { cs / sx } else { 0.0 };
@@ -255,9 +366,32 @@ impl GameFont {
             }
         };
 
-        if !en_autofit {
-            let raw: Vec<String> = text.split('\n').map(str::to_string).collect();
-            return place_lines_vec(&raw, sx_base, sy_base, char_space, line_space, 0, 1.0, 1.0);
+        if engine != TextEngine::En {
+            let raw: Vec<&str> = text.split('\n').collect();
+            let mut sx = sx_base;
+            if engine == TextEngine::Wtt && pane_w > 0.0 {
+                let cs_font = char_space / sx_base.max(1e-6);
+                let widest = raw.iter().max_by(|a, b| self.line_width(a, cs_font).total_cmp(&self.line_width(b, cs_font))).copied().unwrap_or("");
+                let w = self.line_width(widest, cs_font) * sx_base;
+                if w > pane_w {
+                    let height = |n: usize| line_h_base * n as f32 - line_space;
+                    if height(2) > pane_h {
+                        // room for one line only: narrower letters, the gaps between them stay
+                        let gaps = char_space * widest.chars().count().saturating_sub(1) as f32;
+                        let ratio = (pane_w - gaps) / (w - gaps);
+                        if ratio >= 0.7 {
+                            sx *= ratio;
+                            // fitted exactly: the box's own line break must not strike on a rounding error
+                            let lines: Vec<String> = raw.iter().map(|l| l.to_string()).collect();
+                            return place_lines_vec(&lines, sx, sy_base, char_space, line_space, 0, ratio, 1.0);
+                        }
+                    } else if let Some(lines) = self.wtt_wrap(text, sx_base, char_space, pane_w).filter(|l| height(l.len()) <= pane_h) {
+                        return place_lines_vec(&lines, sx_base, sy_base, char_space, line_space, 0, 1.0, 1.0);
+                    }
+                }
+            }
+            let lines: Vec<String> = raw.iter().flat_map(|l| self.char_wrap(l, sx, char_space, pane_w)).collect();
+            return place_lines_vec(&lines, sx, sy_base, char_space, line_space, 0, 1.0, 1.0);
         }
 
         match mode {
@@ -383,22 +517,25 @@ mod tests {
     #[test]
     fn en_autofit_narrows_battle_bind_and_swap_labels() {
         let root = crate::utils::Dirs::detect().root;
+        if dqxi_formats::game_version::active(&root) != "en" {
+            return; // measured with that patch's own font
+        }
         let Some(font) = GameFont::load(&root, "2D9.bffnt") else { return };
 
-        let flee = font.fit_layout_text("Can't flee", AutofitMode::SingleLine, 64.0, 16.0, 11.0, 11.0, 0.0, 0.0, true);
+        let flee = font.fit_layout_text("Can't flee", AutofitMode::SingleLine, 64.0, 16.0, 11.0, 11.0, 0.0, 0.0, TextEngine::En);
         assert_eq!(flee.narrow_level, 2);
         assert!(flee.block_w <= 64.0 * 0.98 + 1e-4);
         assert_eq!(flee.scale_x, 1.0);
 
-        let armour = font.fit_layout_text("No Armour", AutofitMode::SingleLine, 59.0, 16.0, 11.0, 11.0, 0.0, 0.0, true);
+        let armour = font.fit_layout_text("No Armour", AutofitMode::SingleLine, 59.0, 16.0, 11.0, 11.0, 0.0, 0.0, TextEngine::En);
         assert_eq!(armour.narrow_level, 3);
         assert!(armour.block_w <= 59.0 * 0.98 + 1e-4);
 
-        let bashful = font.fit_layout_text("Bashful", AutofitMode::SingleLine, 54.0, 16.0, 11.0, 11.0, 0.0, 0.0, true);
+        let bashful = font.fit_layout_text("Bashful", AutofitMode::SingleLine, 54.0, 16.0, 11.0, 11.0, 0.0, 0.0, TextEngine::En);
         assert_eq!(bashful.narrow_level, 1);
         assert!(bashful.block_w <= 54.0 * 0.98 + 1e-4);
 
-        let swap_all = font.fit_layout_text("Swap All", AutofitMode::SingleLine, 45.0, 16.0, 11.0, 11.0, 0.0, 0.0, true);
+        let swap_all = font.fit_layout_text("Swap All", AutofitMode::SingleLine, 45.0, 16.0, 11.0, 11.0, 0.0, 0.0, TextEngine::En);
         assert_eq!(swap_all.narrow_level, 3);
         assert!(swap_all.block_w <= 45.0 * 0.98 + 1e-4);
 
@@ -411,7 +548,7 @@ mod tests {
             11.0,
             0.0,
             0.0,
-            true,
+            TextEngine::En,
         );
         assert_eq!(long_lbl.narrow_level, 4);
         assert!(long_lbl.scale_x >= 0.55 && long_lbl.scale_x < 1.0, "got scale_x={}", long_lbl.scale_x);

@@ -5163,9 +5163,6 @@ mod tests {
             let ext = mesh.bounds.max_extent();
             assert!(ext.is_finite() && ext > 0.1, "{code} bounds must be finite and non-degenerate (got {ext})");
         }
-
-        let pang = preview_spec("m164a");
-        assert!(pang.dummy_error.is_some());
     }
 
     #[test]

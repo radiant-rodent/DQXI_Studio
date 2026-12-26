@@ -245,6 +245,13 @@ fn find(d: &[u8], pat: &[u8], from: usize) -> Option<usize> {
     d[from..].windows(pat.len()).position(|w| w == pat).map(|p| p + from)
 }
 
+/// The variants of the talk at `talk`: (count, offset). None when it has none, or when its record is damaged and
+/// points out of the file: World Tree Translation 1.1 has two of those (r010, characters 138 and 150).
+pub(crate) fn talk_variants(d: &[u8], talk: usize) -> Result<Option<(usize, usize)>, String> {
+    let n = u32_at(d, talk)? as usize;
+    Ok(rel(d, talk + 4)?.filter(|at| n > 0 && at.saturating_add(n.saturating_mul(12)) <= d.len()).map(|at| (n, at)))
+}
+
 /// End offset of the block that starts at `start`.
 pub fn block_end(d: &[u8], start: usize) -> usize {
     find(d, MARK, start).unwrap_or(d.len())
@@ -359,12 +366,8 @@ fn walk_character_ie(d: &[u8]) -> Result<FoundMap, String> {
         }
         for t in 0..talks_n.min(0x1000) as usize {
             let talk = talks + 16 * t;
-            let variants_n = u32_at(d, talk)?;
-            let Some(variants) = rel(d, talk + 4)? else { continue };
-            if variants_n == 0 {
-                continue;
-            }
-            for v in 0..variants_n.min(0x1000) as usize {
+            let Some((variants_n, variants)) = talk_variants(d, talk)? else { continue };
+            for v in 0..variants_n.min(0x1000) {
                 let variant = variants + 12 * v;
                 let lines_n = u32_at(d, variant)?;
                 let Some(lines) = rel(d, variant + 4)? else { continue };
@@ -952,8 +955,8 @@ pub fn dump_char(d: &[u8], ch: usize) -> Result<Py, String> {
             let tk = talks_at + 16 * t;
             let (cond, redirect) = (u32_at(d, tk + 8)?, u32_at(d, tk + 12)?);
             let mut variants = vec![];
-            if let Some(variants_at) = rel(d, tk + 4)? {
-                for v in 0..u32_at(d, tk)? as usize {
+            if let Some((variants_n, variants_at)) = talk_variants(d, tk)? {
+                for v in 0..variants_n {
                     let vr = variants_at + 12 * v;
                     let mut lines = vec![];
                     if let Some(lines_at) = rel(d, vr + 4)? {

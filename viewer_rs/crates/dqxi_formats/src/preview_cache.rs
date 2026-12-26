@@ -1,11 +1,13 @@
 //! Preview pictures for the Level card's gallery, made on demand from the game files on this PC (mod/ first, so
 //! custom maps and replaced pictures show as they are in the mod). Port of `tools/preview_cache.py`:
 //!
+//! ```text
 //!     preview_cache list [--mod mod]                       what the gallery can show (JSON)
 //!     preview_cache make [--mod mod] [--only bg2d|map3d|map2d] [--force]
 //!                                                          decode missing / outdated pictures into
 //!                                                          <out>/{bg2d,map3d,map2d}/ (one JSON line per file)
 //!     preview_cache music <BGM_T03> [--mod mod]            decode one music track into <out>/music/<name>.wav
+//! ```
 //!
 //! `--out` is the previews folder (default build/previews). 2D backdrops are the largest texture of
 //! `2d/battle2/background/<stem>_<time><letter>.bch` (daytime first), cut out of its padded texture; maps are

@@ -1,6 +1,6 @@
 # DQXI Studio
 
-DQXI Studio is the editor in `viewer_rs/`. Start it with `run_editor.bat`.
+DQXI Studio is the editor in `viewer_rs/`. Start `DQXI-Studio.exe` (or `run_editor.bat` in a clone).
 
 ## Layout
 
@@ -76,7 +76,7 @@ Every table opens with readable names instead of raw ids. **Save to mod** writes
 ## Game versions
 
 The *Game* menu at the right of the menu bar switches between the retail Japanese game and the
-English patch, if you set one up. See [Game versions](GAME_VERSIONS.md).
+English translations, if you set one up. See [Game versions](GAME_VERSIONS.md).
 
 ## Export & Play
 

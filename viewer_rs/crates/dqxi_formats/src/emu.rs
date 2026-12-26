@@ -553,35 +553,14 @@ pub fn install_save(paths: &Paths, name: Option<&str>) -> Result<(), String> {
 /// Stops running instances of the project's test emulator (matched by executable path; any other Azahar,
 /// such as the user's own, is never touched).
 pub fn kill_test_emulators(paths: &Paths) {
-    let quoted = paths.exe.display().to_string().replace('\'', "''");
-    let script = format!(
-        "Get-Process azahar -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{quoted}' }} | Stop-Process -Force"
-    );
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let _ = cmd.status();
+    crate::procs::kill_by_path(&paths.exe);
 }
 
 /// `python -m tools.emu ctl stop`: ends a step-by-step session the developer harness started.
 pub fn stop_ctl_session(paths: &Paths) -> Option<String> {
     let text = fs::read_to_string(&paths.session).ok()?;
     let pid = serde_json::from_str::<Value>(&text).ok()?.get("pid")?.as_u64()?;
-    let mut cmd = std::process::Command::new("taskkill");
-    cmd.args(["/PID", &pid.to_string(), "/F"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let _ = cmd.status();
+    crate::procs::kill(pid as u32);
     let _ = fs::remove_file(&paths.session);
     Some(format!("stopped session pid {pid}"))
 }

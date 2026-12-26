@@ -1550,6 +1550,11 @@ mod tests {
         Dirs::detect()
     }
 
+    /// Rows are looked up by their Japanese names, which a translated project does not have.
+    fn japanese() -> bool {
+        dqxi_formats::game_version::active(&dirs().root) == "original"
+    }
+
     /// The original table, or `None` when the game data is not extracted on this
     /// machine (the test then says so instead of failing the whole suite).
     fn doc(rel: &str) -> Option<TableDoc> {
@@ -1573,6 +1578,9 @@ mod tests {
     /// Medicinal herb row has to read back as id 2332, buy 8, sell 4.
     #[test]
     fn item_rows_carry_the_documented_values() {
+        if !japanese() {
+            return;
+        }
         let Some(doc) = doc("syscmn/item.json") else { return };
         let schema = doc.schema.clone().expect("schema for syscmn/item.json");
         let price = schema.field("buy_price").expect("buy_price").clone();
@@ -1742,6 +1750,9 @@ mod tests {
     /// expose the same attack/defence fields on every variant.
     #[test]
     fn equipment_rows_name_their_attack_and_defence() {
+        if !japanese() {
+            return;
+        }
         let Some(doc) = doc("syscmn/item.json") else { return };
         let schema = doc.schema.clone().expect("item schema");
         let name = schema.field("name").expect("name").clone();
@@ -1801,6 +1812,9 @@ mod tests {
     /// The passive-skill effect is readable from the row's own text.
     #[test]
     fn passive_skill_rows_describe_their_effect() {
+        if !japanese() {
+            return;
+        }
         let Some(doc) = doc("gamecmn/passive_skill.json") else { return };
         let schema = doc.schema.clone().expect("passive schema");
         let name = schema.field("name").expect("name").clone();
@@ -1816,6 +1830,9 @@ mod tests {
     /// numeric column from enemy_base.
     #[test]
     fn row_keyed_references_show_monster_names() {
+        if !japanese() {
+            return;
+        }
         let dirs = dirs();
         let mut index = TableIndex::default();
         index.schemas.load(&dirs.root);
@@ -1843,12 +1860,12 @@ mod tests {
     /// A table with no schema must still open and be editable by offset.
     #[test]
     fn unnamed_tables_stay_editable() {
-        let Some(mut doc) = doc("gamecmn/quest_param.json") else { return };
-        assert!(!doc.has_schema(), "quest_param.json is not meant to be named yet");
+        let Some(mut doc) = doc("gamecmn/enemy_category.json") else { return };
+        assert!(!doc.has_schema(), "enemy_category.json is not meant to be named yet");
         let field = doc
             .fields()
             .iter()
-            .find(|f| !f.read_only)
+            .find(|f| !f.read_only && matches!(doc.value(0, f), Value::Int(_)))
             .cloned()
             .expect("at least one editable raw column");
         let old = doc.value(0, &field);

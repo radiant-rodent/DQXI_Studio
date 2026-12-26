@@ -18,6 +18,7 @@ use crate::paths;
 use crate::tools::ToolOut;
 
 pub const ORIGINAL: &str = "original";
+pub const EN_LABEL: &str = "AI-assisted English";
 pub const BASE: u32 = 0x0010_0000;
 const MOD_STASHED: [&str; 2] = ["romfs", "code"];
 const PAD_SEGMENTS: [(&str, u32, usize); 3] = [
@@ -194,17 +195,40 @@ pub fn sources(root: &Path) -> Map<String, Value> {
     cfg.insert(
         "en".into(),
         json!({
-            "label": "English translation",
+            "label": EN_LABEL,
             "source": translate.join("docs").join("patch").join("DQXI_EN.dq11patch").to_string_lossy().into_owned(),
             "repo": translate.to_string_lossy().into_owned(),
         }),
     );
+    cfg.insert(crate::wtt::NAME.into(), json!({"label": crate::wtt::LABEL}));
     if let Some(Value::Object(m)) = read_json(&sources_path(root)) {
-        for (k, v) in m {
+        for (k, mut v) in m {
+            if k == "en" && v["label"].as_str() == Some("English translation") {
+                v["label"] = EN_LABEL.into(); // the name before there was a second English patch
+            }
             cfg.insert(k, v);
         }
     }
     cfg
+}
+
+/// Who made a version's patch and how, shown wherever the version can be picked. `None` for the retail
+/// game and for patches the user imported themself.
+pub fn origin(name: &str) -> Option<&'static str> {
+    match name {
+        "en" => Some("Mostly AI-assisted translation, by radiant-rodent (the author of DQXI Studio)"),
+        crate::wtt::NAME => Some("Made by human translators, no AI: the World Tree Translation team (not affiliated with DQXI Studio)"),
+        _ => None,
+    }
+}
+
+/// The same in two words, for a mark beside the name.
+pub fn made_by(name: &str) -> Option<&'static str> {
+    match name {
+        "en" => Some("mostly AI"),
+        crate::wtt::NAME => Some("human-made"),
+        _ => None,
+    }
 }
 
 pub fn manifest_path(root: &Path, name: &str) -> PathBuf {
@@ -814,7 +838,7 @@ fn apply_ips(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// Minimal pure-Rust ZIP reader (Stored + Deflate) for LayeredFS `.zip` archives.
-fn read_zip_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn read_zip_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     // Locate End of Central Directory (PK\x05\x06)
     let min_eocd = raw.len().saturating_sub(65557);
     let mut eocd = None;
@@ -845,7 +869,8 @@ fn read_zip_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         let extra_len = u16::from_le_bytes([raw[pos + 30], raw[pos + 31]]) as usize;
         let comment_len = u16::from_le_bytes([raw[pos + 32], raw[pos + 33]]) as usize;
         let lh_off = u32::from_le_bytes(raw[pos + 42..pos + 46].try_into().unwrap()) as usize;
-        let name = String::from_utf8_lossy(&raw[pos + 46..pos + 46 + name_len]).into_owned();
+        // some Windows tools write backslashes, for folders too (Azahar's own release zip)
+        let name = String::from_utf8_lossy(&raw[pos + 46..pos + 46 + name_len]).replace('\\', "/");
         pos += 46 + name_len + extra_len + comment_len;
         if name.ends_with('/') {
             continue;
@@ -964,6 +989,13 @@ fn read_source(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, O
     let low = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let (files, mut code, mut info) = if low.ends_with(".dq11patch") {
         read_dq11patch(root, path)?
+    } else if low.ends_with(".zip") || low.ends_with(".dqxipatch") {
+        let entries = read_zip_entries(&fs::read(path).map_err(|e| e.to_string())?)?;
+        if crate::wtt::is_package(&entries) {
+            crate::wtt::read_package(root, entries, &|i, n| set_progress("Applying the patch to your game files", i, n))?
+        } else {
+            read_layeredfs(root, path)?
+        }
     } else if low.ends_with(".3ds") || low.ends_with(".cci") {
         read_3ds(root, path)?
     } else {
@@ -1554,7 +1586,7 @@ fn extract_branch_target(line: &str) -> Option<u32> {
     u32::from_str_radix(&hex_part[..end], 16).ok()
 }
 
-fn analyse_code(root: &Path, code: &[u8], repo: &Path) -> Result<Value, String> {
+fn analyse_code(root: &Path, code: &[u8], repo: &Path, prefix: &str) -> Result<Value, String> {
     let orig = fs::read(retail_code_path(root)).map_err(|e| e.to_string())?;
     if code.len() != orig.len() {
         return Err("patched code.bin has a different size; code-set sizes are not supported".into());
@@ -1649,7 +1681,7 @@ fn analyse_code(root: &Path, code: &[u8], repo: &Path) -> Result<Value, String> 
             let mut m = Map::new();
             m.insert("address".into(), Value::from(a));
             m.insert("size".into(), Value::from(b - a));
-            m.insert("name".into(), Value::String(format!("EN_{mod_name}_{a:08X}")));
+            m.insert("name".into(), Value::String(format!("{prefix}_{mod_name}_{a:08X}")));
             m.insert("mode".into(), Value::String("arm".into()));
             m.insert("kind".into(), Value::String("cave".into()));
             m.insert("note".into(), Value::String(label));
@@ -1766,6 +1798,92 @@ fn gc_store(root: &Path) {
     }
 }
 
+/// The newest released patch file of a version; without a connection the last one downloaded.
+fn fetch_online(root: &Path, name: &str, label: &str) -> Result<PathBuf, String> {
+    set_progress(&format!("Looking for the newest {label} patch"), 0, 0);
+    let what = format!("Downloading the {label} patch (KB)");
+    let step = |a: u64, b: u64| set_progress(&what, (a >> 10) as usize, (b >> 10) as usize);
+    match crate::online::check(root, name) {
+        Ok(r) => crate::online::fetch(root, name, &r, &step),
+        Err(e) => match sources(root).get(name).and_then(|s| s["source"].as_str()).map(PathBuf::from) {
+            Some(p) if p.is_file() => Ok(p),
+            _ => Err(e),
+        },
+    }
+}
+
+/// Whether importing `name` without a file downloads its newest release. The translation tool's own checkout
+/// (its author's working copy) wins over the release.
+pub fn from_release(root: &Path, name: &str) -> bool {
+    let local = || {
+        let src = sources(root).get(name).and_then(|s| s["source"].as_str()).map(PathBuf::from);
+        src.is_some_and(|p| p.is_file() && !p.starts_with(crate::online::dir(root)))
+    };
+    crate::online::repo(name).is_some() && (name == crate::wtt::NAME || !local())
+}
+
+/// Carries the edits in a version's stashed mod/ over to a newer patch: a file edited on the old patch gets
+/// the parts the new patch changed, unless both changed the same part (then the edit stays and is reported).
+fn rebase_mod(root: &Path, name: &str, old: &Value, old_code: Option<&[u8]>, files: &BTreeMap<String, Vec<u8>>, code: Option<&[u8]>) -> Vec<String> {
+    let dir = versions_dir(root).join(name).join("mod");
+    let mut notes = Vec::new();
+    let mut edits = Vec::new();
+    let romfs = dir.join("romfs");
+    walk_files(&romfs, &mut edits);
+    let backup = versions_dir(root).join(name).join("mod_before_update").join(now_iso().replace(':', "-"));
+    let save = |rel: &Path, old: &[u8], new: &[u8]| -> Result<(), String> {
+        let keep = backup.join(rel);
+        fs::create_dir_all(keep.parent().unwrap_or(&backup)).map_err(|e| e.to_string())?;
+        fs::write(&keep, old).map_err(|e| e.to_string())?;
+        fs::write(dir.join(rel), new).map_err(|e| e.to_string())
+    };
+    for p in edits {
+        let rel = p.strip_prefix(&romfs).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+        let key = format!("game_data/romfs/{rel}");
+        let retail = || fs::read(root.join(&key)).ok(); // the retail tree is in place during an import
+        let was = match manifest_file(old, &key).flatten() {
+            Some(d) => fs::read(blob_path(root, d)).ok(),
+            None => retail(),
+        };
+        let now = files.get(&format!("/{rel}")).cloned().or_else(retail);
+        let (Some(was), Some(now), Ok(edit)) = (was, now, fs::read(&p)) else { continue };
+        if was == now {
+            continue;
+        }
+        let mut clash = Vec::new();
+        let merged = crate::pack::merge(&was, &edit, &now, &mut clash);
+        match merged {
+            Ok(data) => {
+                if data != edit && let Err(e) = save(&Path::new("romfs").join(&rel), &edit, &data) {
+                    notes.push(format!("{rel}: {e}"));
+                }
+                notes.extend(clash.into_iter().map(|m| format!("{rel}: you and the new patch both changed {m}; your version was kept")));
+            }
+            Err(e) => notes.push(format!("{rel}: kept as you edited it, without the new patch's changes ({e})")),
+        }
+    }
+    let file = dir.join("code").join("code.bin");
+    if let Ok(edit) = fs::read(&file) {
+        let retail = fs::read(retail_code_path(root)).unwrap_or_default();
+        let (was, now) = (old_code.unwrap_or(&retail), code.unwrap_or(&retail));
+        if was != now && was.len() == edit.len() && now.len() == edit.len() {
+            let mine = runs(was, &edit, 0);
+            if mine.iter().all(|&(a, b)| was[a..b] == now[a..b]) {
+                let mut merged = now.to_vec();
+                for (a, b) in mine {
+                    merged[a..b].copy_from_slice(&edit[a..b]);
+                }
+                if let Err(e) = save(Path::new("code/code.bin"), &edit, &merged) {
+                    notes.push(format!("code.bin: {e}"));
+                }
+            } else {
+                notes.push("code.bin: you and the new patch changed the same game code. Your code.bin was kept, so it still has the old patch's code: redo your code edits to get the new one".into());
+            }
+        }
+    }
+    notes
+}
+
 pub fn import_version(
     root: &Path,
     name: &str,
@@ -1776,6 +1894,13 @@ pub fn import_version(
     if name == ORIGINAL || name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
         return Err("version names are lower-case letters, digits and _ (not 'original')".into());
     }
+    let fetched = if source.is_none() && from_release(root, name) {
+        let shown = sources(root).get(name).and_then(|s| s["label"].as_str().map(String::from)).unwrap_or_default();
+        Some(fetch_online(root, name, &shown)?)
+    } else {
+        None
+    };
+    let source = source.or(fetched.as_deref());
     let mut cfg = sources(root);
     let mut entry = cfg
         .get(name)
@@ -1795,12 +1920,11 @@ pub fn import_version(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("no source for '{name}'; pass --from"))?
         .to_string();
-    entry.entry("label").or_insert_with(|| Value::String(name.into()));
     let repo = entry
         .get("repo")
         .and_then(|v| v.as_str())
         .map(PathBuf::from)
-        .unwrap_or_else(|| paths::translate(root));
+        .unwrap_or_default(); // only the toolkit's own patch has notes about its code
 
     let mut out = String::new();
     let previous = active(root);
@@ -1812,6 +1936,9 @@ pub fn import_version(
     out.push_str(&format!("reading {src_str} ...\n"));
     set_progress("Reading the patch", 0, 0);
     let (files, code, mut info) = read_source(root, Path::new(&src_str))?;
+    // a patch the user brought may say what it is called
+    let own = info.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
+    entry.entry("label").or_insert(Value::String(own));
     out.push_str(&format!(
         "  {} RomFS file(s) changed, code.bin {}\n",
         files.len(),
@@ -1837,6 +1964,7 @@ pub fn import_version(
 
     let mut original_m = load_manifest(root, ORIGINAL)?;
     let old_m = read_json(&manifest_path(root, name));
+    let old_code = fs::read(versions_dir(root).join(name).join("code").join("code.decompressed.bin")).ok();
     {
         let orig_files = original_m.get_mut("files").and_then(|v| v.as_object_mut()).unwrap();
         for (rel, d) in &base_files {
@@ -1905,7 +2033,7 @@ pub fn import_version(
         let vdir = versions_dir(root).join(name).join("code");
         fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
         fs::write(vdir.join("code.decompressed.bin"), code_bytes).map_err(|e| e.to_string())?;
-        let changes = analyse_code(root, code_bytes, &repo)?;
+        let changes = analyse_code(root, code_bytes, &repo, &name.to_uppercase())?;
         write_json_indent1(&versions_dir(root).join(name).join("code_changes.json"), &changes)?;
         out.push_str("  disassembling (asm/) ...\n");
         set_progress("Disassembling the patched code", 0, 0);
@@ -1943,6 +2071,9 @@ pub fn import_version(
     write_json_indent1(&manifest_path(root, ORIGINAL), &original_m)?;
 
     info.insert("path".into(), Value::String(src_str.clone()));
+    if fetched.is_some() && let Some(k) = crate::online::known(root, name) {
+        info.insert("release_tag".into(), k.release.tag.into());
+    }
     let mut manifest = Map::new();
     manifest.insert("name".into(), Value::String(name.into()));
     manifest.insert("label".into(), entry["label"].clone());
@@ -1982,6 +2113,12 @@ pub fn import_version(
             }
         }
     }
+    // the retail tree is in place and the old patch's files are still in the store
+    if let Some(old) = &old_m {
+        for n in rebase_mod(root, name, old, old_code.as_deref(), &files, code.as_deref()) {
+            out.push_str(&format!("  your edits: {n}\n"));
+        }
+    }
     gc_store(root);
     if use_after || previous == name {
         let (msg, _) = switch(root, name, false, false)?;
@@ -2014,7 +2151,7 @@ pub fn status_dict(root: &Path) -> Result<Value, String> {
             let m = load_manifest(root, &n)?;
             item.insert(
                 "label".into(),
-                Value::String(m.get("label").and_then(|v| v.as_str()).unwrap_or(&n).to_string()),
+                cfg.get(&n).map(|c| c["label"].clone()).filter(Value::is_string).unwrap_or_else(|| n.as_str().into()),
             );
             item.insert("imported_at".into(), m.get("imported_at").cloned().unwrap_or(Value::Null));
             item.insert(
@@ -2091,7 +2228,11 @@ pub fn run_cli(root: &Path, args: &[String]) -> ToolOut {
                 } else if !is_inst {
                     let avail = if v["available"].as_bool().unwrap_or(false) { "found" } else { "missing" };
                     let src = v["source"].as_str().unwrap_or("None");
-                    line.push_str(&format!("  (not imported; source {avail}: {src})"));
+                    if avail == "missing" && crate::online::SOURCES.iter().any(|s| s.0 == name) {
+                        line.push_str(&format!("  (not imported; `import {name}` downloads it)"));
+                    } else {
+                        line.push_str(&format!("  (not imported; source {avail}: {src})"));
+                    }
                 }
                 lines.push(line);
             }

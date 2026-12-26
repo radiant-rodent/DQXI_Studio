@@ -4,6 +4,7 @@
 //! keeps the Python tool's output byte for byte; `tools/parity.py` proves it on the full game.
 
 pub mod blz;
+pub mod bps;
 pub mod ctr;
 pub mod extract;
 pub mod json;
@@ -57,6 +58,12 @@ pub mod audio_write;
 pub mod spica;
 pub mod check_armv6k;
 pub mod game_version;
+pub mod net;
+pub mod wtt;
+pub mod rig;
+pub mod online;
+pub mod procs;
+pub mod glb_write;
 pub mod code_edit;
 pub mod romfs_write;
 pub mod luma_check;

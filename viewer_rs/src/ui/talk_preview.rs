@@ -244,7 +244,9 @@ impl Fonts<'_> {
 
 /// Glyphs of `text` at `origin` (screen), font pixel scale (sx, sy); returns the advance in screen pixels.
 #[allow(clippy::too_many_arguments)]
-fn glyphs(meshes: &mut [egui::Mesh], font: &GameFont, text: &str, origin: egui::Pos2, sx: f32, sy: f32, char_space: f32, top: egui::Color32, bottom: egui::Color32) -> f32 {
+fn glyphs(meshes: &mut [egui::Mesh], font: &GameFont, prev: Option<char>, text: &str, origin: egui::Pos2, sx: f32, sy: f32, char_space: f32, top: egui::Color32, bottom: egui::Color32) -> f32 {
+    let kern = text.chars().next().map_or(0.0, |c| font.kern(prev, c));
+    let origin = origin + egui::vec2(kern * sx, 0.0);
     let (placed, width) = font.place_line(text, char_space);
     for g in placed {
         let Some(mesh) = meshes.get_mut(g.sheet) else { continue };
@@ -265,13 +267,69 @@ fn glyphs(meshes: &mut [egui::Mesh], font: &GameFont, text: &str, origin: egui::
         }
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 1, base + 3]);
     }
-    width * sx
+    (width + kern) * sx
+}
+
+fn run_text(run: &Run) -> String {
+    match run {
+        Run::Char(c) => c.to_string(),
+        Run::Var(slot) => var_text(*slot),
+        Run::Ruby(base, _) => base.clone(),
+    }
+}
+
+/// Width of a line of runs in font pixels.
+fn runs_width(font: &GameFont, line: &[Run], char_space: f32) -> f32 {
+    font.line_width(&line.iter().map(run_text).collect::<String>(), char_space)
+}
+
+/// World Tree Translation's message window: a line too wide for the window goes on at its last space, as long
+/// as the message then still has three lines at most.
+fn wtt_message_wrap(font: &GameFont, lines: Vec<Vec<Run>>, text: &TextDraw) -> Vec<Vec<Run>> {
+    // the patch's own table: (pane width, font width) -> usable width
+    let limit = match (text.pane_w.round() as i32, text.size_x.round() as i32) {
+        (350, 15) => 327.0,
+        (320, 15) => 298.0,
+        _ => return lines,
+    };
+    if text.char_space != 0.0 || font.width <= 0.0 {
+        return lines;
+    }
+    let sx = text.size_x / font.width;
+    let mut out = Vec::new();
+    for line in &lines {
+        let mut rest = line.clone();
+        loop {
+            let (mut space, mut cut) = (None, None);
+            for i in 1..rest.len() {
+                if rest[i] == Run::Char(' ') {
+                    space = Some(i);
+                }
+                if runs_width(font, &rest[..=i], 0.0) * sx > limit {
+                    cut = Some(space);
+                    break;
+                }
+            }
+            match cut {
+                None => break,
+                Some(None) => return lines,
+                Some(Some(at)) => {
+                    out.push(rest[..at].to_vec());
+                    rest.drain(..=at);
+                }
+            }
+        }
+        out.push(rest);
+    }
+    if out.len() <= 3 { out } else { lines }
 }
 
 /// What a `{PLAYER}`-like value shows as in the preview.
 fn var_text(slot: u8) -> String {
+    let english = crate::data::versions::ENGLISH.load(std::sync::atomic::Ordering::Relaxed);
     match dialogues::ARG_NAMES.iter().find(|(_, s)| *s == slot) {
-        Some(("PLAYER", _)) => "\u{30a4}\u{30ec}\u{30d6}\u{30f3}".to_string(), // イレブン, the hero's default name
+        // the hero's default name: Eleven, イレブン
+        Some(("PLAYER", _)) => if english { "Eleven" } else { "\u{30a4}\u{30ec}\u{30d6}\u{30f3}" }.to_string(),
         Some((name, _)) => format!("<{name}>"),
         None => "<?>".to_string(),
     }
@@ -297,15 +355,7 @@ fn draw_lines(painter: &egui::Painter, pane: egui::Rect, text: &TextDraw, font: 
     let mut widest = 0.0f32;
     for (i, line) in lines.iter().enumerate().take(fit) {
         // measure first (alignment), then draw
-        let measure = |run: &Run| -> f32 {
-            let s = match run {
-                Run::Char(c) => c.to_string(),
-                Run::Var(slot) => var_text(*slot),
-                Run::Ruby(base, _) => base.clone(),
-            };
-            font.place_line(&s, char_space).1 * sx + char_space * sx
-        };
-        let width: f32 = line.iter().map(measure).sum();
+        let width = runs_width(font, line, char_space) * sx;
         widest = widest.max(width / scale.max(0.001));
         let mut x = match text.h_align {
             1 => pane.left(),
@@ -313,17 +363,20 @@ fn draw_lines(painter: &egui::Painter, pane: egui::Rect, text: &TextDraw, font: 
             _ => pane.center().x - width / 2.0,
         };
         let y = y0 + i as f32 * line_h;
+        let mut prev: Option<char> = None;
         for run in line {
+            let before = prev;
+            prev = run_text(run).chars().last();
             match run {
                 Run::Char(c) => {
-                    x += glyphs(&mut meshes, font, &c.to_string(), egui::pos2(x, y), sx, sy, char_space, text.top, text.bottom) + char_space * sx;
+                    x += glyphs(&mut meshes, font, before, &c.to_string(), egui::pos2(x, y), sx, sy, char_space, text.top, text.bottom) + char_space * sx;
                 }
                 Run::Var(slot) => {
                     let tint = egui::Color32::from_rgb(255, 214, 120);
-                    x += glyphs(&mut meshes, font, &var_text(*slot), egui::pos2(x, y), sx, sy, char_space, tint, tint) + char_space * sx;
+                    x += glyphs(&mut meshes, font, before, &var_text(*slot), egui::pos2(x, y), sx, sy, char_space, tint, tint) + char_space * sx;
                 }
                 Run::Ruby(base, reading) => {
-                    let w = glyphs(&mut meshes, font, base, egui::pos2(x, y), sx, sy, char_space, text.top, text.bottom);
+                    let w = glyphs(&mut meshes, font, before, base, egui::pos2(x, y), sx, sy, char_space, text.top, text.bottom);
                     if !ruby {
                         x += w + char_space * sx;
                         continue;
@@ -332,7 +385,7 @@ fn draw_lines(painter: &egui::Painter, pane: egui::Rect, text: &TextDraw, font: 
                     let (rx, ry) = (sx * 0.5, sy * 0.5);
                     let rw = font.place_line(reading, 0.0).1 * rx;
                     let top = y - font.height * ry * 0.82;
-                    glyphs(&mut meshes, font, reading, egui::pos2(x + (w - rw) / 2.0, top), rx, ry, 0.0, text.top, text.bottom);
+                    glyphs(&mut meshes, font, None, reading, egui::pos2(x + (w - rw) / 2.0, top), rx, ry, 0.0, text.top, text.bottom);
                     x += w + char_space * sx;
                 }
             }
@@ -442,6 +495,11 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui, mode2d: bool, speaker: &str,
             if !ruby && lines.iter().flatten().any(|r| matches!(r, Run::Ruby(..))) {
                 notes.push("the game's 2D talk window shows no furigana (checked in the emulator); 3D mode does".into());
             }
+            let lines = if app.versions.text_engine == crate::data::game_font::TextEngine::Wtt {
+                wtt_message_wrap(&font, lines.clone(), text)
+            } else {
+                lines.clone()
+            };
             let (fit, widest) = draw_lines(&painter, pane, text, &font, &sheets, &lines, scale, ruby);
             if lines.len() > fit {
                 notes.push(format!("{} lines in this box: the window shows {fit}, the rest scrolls in after a button press", lines.len()));

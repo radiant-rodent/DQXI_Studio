@@ -1,118 +1,96 @@
 //! DQXI Studio - native, GPU-accelerated project browser and editor.
+//! `DQXI-Studio --cli <command>` runs the `dqxi` command line instead of the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod data;
+mod icon;
 mod math;
 mod render;
 mod theme;
 mod ui;
+mod updates;
 mod utils;
+mod workspace;
 #[cfg(test)]
 mod tests;
 
 use eframe::egui;
 
-fn main() -> eframe::Result<()> {
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--cli") {
+        std::process::exit(command_line(args[1..].to_vec()));
+    }
+    report_crashes();
+    updates::clean_up();
+    let ask = args.iter().any(|a| a == "--choose-folder");
+    let root = if ask { None } else { workspace::find() };
+    let Some(root) = root else {
+        run("DQXI Studio", [760.0, 520.0], |cc| Box::new(ui::choose_folder::ChooseFolder::new(cc)));
+        return;
+    };
+    if let Err(e) = workspace::prepare(&root) {
+        fatal(&format!("The project folder {} could not be prepared.\n\n{e}", root.display()));
+        return;
+    }
+    run("DQXI Studio", [1560.0, 940.0], |cc| Box::new(app::ViewerApp::new(cc)));
+}
+
+fn run(title: &str, size: [f32; 2], make: impl FnOnce(&eframe::CreationContext<'_>) -> Box<dyn eframe::App>) {
+    let icon = egui::IconData { rgba: icon::rgba(64), width: 64, height: 64 };
     let options = eframe::NativeOptions {
         depth_buffer: 24,   // the 3D viewport needs a real depth buffer
         multisampling: 4,   // smooth mesh edges
         viewport: egui::ViewportBuilder::default()
-            .with_title("DQXI Studio")
-            .with_inner_size([1560.0, 940.0])
-            .with_min_inner_size([1120.0, 700.0])
-            .with_icon(std::sync::Arc::new(icon())),
+            .with_title(title)
+            .with_inner_size(size)
+            .with_min_inner_size([size[0].min(1120.0), size[1].min(700.0)])
+            .with_icon(std::sync::Arc::new(icon)),
         ..Default::default()
     };
-    eframe::run_native(
-        "dqxi-explorer",
-        options,
-        Box::new(|cc| Ok(Box::new(app::ViewerApp::new(cc)))),
-    )
-}
-
-/// Anti-aliased 64×64 "XI" monogram icon (dark rounded squircle, gold accent bar,
-/// crisp off-white X and gold I), 4×4 supersampled for razor-sharp edges at 16/32/64px.
-fn icon() -> egui::IconData {
-    let size = 64usize;
-    let mut rgba = vec![0u8; size * size * 4];
-
-    fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
-        let qx = (px - cx).abs() - (hw - r);
-        let qy = (py - cy).abs() - (hh - r);
-        let out = qx.max(0.0).hypot(qy.max(0.0));
-        let inside = qx.max(qy).min(0.0);
-        out + inside - r
-    }
-
-    fn point_in_poly(px: f32, py: f32, pts: &[(f32, f32)]) -> bool {
-        let mut inside = false;
-        let mut j = pts.len() - 1;
-        for i in 0..pts.len() {
-            let (xi, yi) = pts[i];
-            let (xj, yj) = pts[j];
-            if ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi) {
-                inside = !inside;
-            }
-            j = i;
-        }
-        inside
-    }
-
-    const X_POLY: &[(f32, f32)] = &[
-        (15.0, 20.0), (22.0, 20.0), (27.0, 29.0), (32.0, 20.0), (39.0, 20.0),
-        (31.0, 33.0), (40.0, 48.0), (33.0, 48.0), (27.0, 37.5), (21.0, 48.0),
-        (14.0, 48.0), (23.0, 33.0),
-    ];
-
-    let bg: [f32; 3] = [0x17 as f32, 0x1b as f32, 0x24 as f32];
-    let border: [f32; 3] = [0x3d as f32, 0x46 as f32, 0x5b as f32];
-    let gold: [f32; 3] = [0xe8 as f32, 0xb8 as f32, 0x4b as f32];
-    let white: [f32; 3] = [0xe8 as f32, 0xeb as f32, 0xf2 as f32];
-
-    for y in 0..size {
-        for x in 0..size {
-            let mut acc = [0.0f32; 4];
-            for sy in 0..4 {
-                for sx in 0..4 {
-                    let px = x as f32 + (sx as f32 + 0.5) * 0.25;
-                    let py = y as f32 + (sy as f32 + 0.5) * 0.25;
-                    let d_outer = sd_rounded_box(px, py, 32.0, 32.0, 30.0, 30.0, 14.0);
-                    if d_outer > 0.0 {
-                        continue;
-                    }
-                    let col = if d_outer > -2.4 {
-                        border
-                    } else if sd_rounded_box(px, py, 32.0, 11.6, 20.0, 1.6, 1.5) <= 0.0 {
-                        gold
-                    } else if sd_rounded_box(px, py, 47.25, 34.0, 3.25, 14.0, 1.5) <= 0.0 {
-                        gold
-                    } else if point_in_poly(px, py, X_POLY) {
-                        white
-                    } else {
-                        bg
-                    };
-                    acc[0] += col[0];
-                    acc[1] += col[1];
-                    acc[2] += col[2];
-                    acc[3] += 255.0;
-                }
-            }
-            let idx = (y * size + x) * 4;
-            if acc[3] > 0.0 {
-                let cov = acc[3] / (16.0 * 255.0);
-                // un-premultiply RGB so alpha-blended edges stay clean
-                let inv = 255.0 / acc[3];
-                rgba[idx] = (acc[0] * inv).round().clamp(0.0, 255.0) as u8;
-                rgba[idx + 1] = (acc[1] * inv).round().clamp(0.0, 255.0) as u8;
-                rgba[idx + 2] = (acc[2] * inv).round().clamp(0.0, 255.0) as u8;
-                rgba[idx + 3] = (cov * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    egui::IconData {
-        rgba,
-        width: size as u32,
-        height: size as u32,
+    if let Err(e) = eframe::run_native("dqxi-explorer", options, Box::new(|cc| Ok(make(cc)))) {
+        fatal(&format!("The window could not be opened: {e}\n\nDQXI Studio needs a graphics driver with OpenGL. Updating the driver usually helps."));
     }
 }
 
+/// `--cli`: the output goes to whoever started this (a pipe, or the terminal it was typed in).
+fn command_line(mut args: Vec<String>) -> i32 {
+    #[cfg(all(windows, not(debug_assertions)))]
+    // SAFETY: plain calls without pointers
+    unsafe {
+        use windows_sys::Win32::System::Console::*;
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+    if !args.iter().any(|a| a == "--root") {
+        match workspace::find() {
+            Some(root) => args.splice(0..0, ["--root".to_string(), root.to_string_lossy().into_owned()]),
+            None => {
+                eprintln!("no project folder yet: start DQXI Studio once, or pass --root <folder>");
+                return 2;
+            }
+        };
+    }
+    dqxi_cli::main(args, &["--cli"])
+}
+
+fn fatal(text: &str) {
+    eprintln!("{text}");
+    rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("DQXI Studio").set_description(text).show();
+}
+
+/// There is no console to read a crash from: it goes to a file, and the first one is shown.
+fn report_crashes() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        before(info);
+        let text = format!("DQXI Studio {}\n{info}\n\n{}\n", updates::VERSION, std::backtrace::Backtrace::force_capture());
+        let log = std::env::temp_dir().join("DQXI-Studio-crash.txt");
+        let _ = std::fs::write(&log, text);
+        if !cfg!(debug_assertions) && std::thread::current().name() == Some("main") {
+            fatal(&format!("DQXI Studio ran into a problem and has to close.\n\nDetails: {}", log.display()));
+        }
+    }));
+}

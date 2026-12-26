@@ -543,10 +543,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 app.status = "copied texture path".into();
             }
             if icons::icon_button(ui, Icon::External, false, true, "Open PNG with default app").clicked() {
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", ""])
-                    .arg(&tex.path)
-                    .spawn();
+                crate::ui::widgets::open_file(&tex.path);
             }
         });
     });

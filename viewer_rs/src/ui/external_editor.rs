@@ -11,6 +11,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::theme;
+use crate::ui::file_pick::{self, Pick};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -21,8 +22,6 @@ struct Editors {
 }
 
 static STATE: Mutex<Option<Editors>> = Mutex::new(None);
-/// Result of a "Browse..." dialog running on its own thread: (kind, chosen exe).
-static BROWSED: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 fn file(root: &Path) -> PathBuf {
     root.join("editor_projects").join("external_editors.json")
@@ -77,39 +76,29 @@ pub fn launch(root: &Path, kind: &str, file: &Path) -> Result<(), String> {
         .map_err(|e| format!("could not start {exe}: {e}"))
 }
 
-fn browse(kind: &str, ctx: egui::Context) {
-    let kind = kind.to_string();
-    std::thread::spawn(move || {
-        let script = "Add-Type -AssemblyName System.Windows.Forms; \
-            $d = New-Object System.Windows.Forms.OpenFileDialog; \
-            $d.Filter = 'Programs (*.exe)|*.exe|All files (*.*)|*.*'; \
-            $d.Title = 'Choose your editor'; \
-            if ($d.ShowDialog() -eq 'OK') { $d.FileName }";
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args(["-NoProfile", "-STA", "-Command", script]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // no console window
+/// Takes over a program chosen in the "Browse..." window.
+fn take_browsed(root: &Path) {
+    for kind in ["image", "audio", "model"] {
+        if let Some(exe) = file_pick::take(&pick_key(kind)) {
+            with(root, |e| *slot(e, kind) = exe);
+            save(root);
         }
-        if let Ok(out) = cmd.output() {
-            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !chosen.is_empty() {
-                *BROWSED.lock().unwrap_or_else(|e| e.into_inner()) = Some((kind, chosen));
-                ctx.request_repaint();
-            }
-        }
-    });
+    }
+}
+
+fn pick_key(kind: &str) -> String {
+    format!("external_editor_{kind}")
+}
+
+fn browse(kind: &str, ctx: &egui::Context) {
+    file_pick::open(ctx, &pick_key(kind), "Choose your editor", Pick::File("Programs (*.exe)|*.exe"));
 }
 
 /// Draws the "Edit in <program>" button and a small settings toggle. Returns true when the user
 /// clicked Edit and an editor is set - the caller prepares the file and calls [`launch`].
 /// With no editor chosen yet the button opens the chooser instead.
 pub fn row(ui: &mut egui::Ui, root: &Path, kind: &str, noun: &str) -> bool {
-    if let Some((k, exe)) = BROWSED.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        with(root, |e| *slot(e, &k) = exe);
-        save(root);
-    }
+    take_browsed(root);
     let open_id = ui.make_persistent_id(("external_editor_setup", kind));
     let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
     let exe = configured(root, kind);
@@ -149,7 +138,7 @@ pub fn row(ui: &mut egui::Ui, root: &Path, kind: &str, noun: &str) -> bool {
                     .desired_width(ui.available_width() - 150.0),
             );
             if crate::ui::widgets::btn(ui, "Browse\u{2026}").clicked() {
-                browse(kind, ui.ctx().clone());
+                browse(kind, ui.ctx());
             }
             if crate::ui::widgets::btn(ui, "Done").clicked() {
                 open = false;
@@ -169,10 +158,7 @@ pub fn row(ui: &mut egui::Ui, root: &Path, kind: &str, noun: &str) -> bool {
 
 /// Compact grid of all external editor paths for the Preferences window.
 pub fn settings_ui(ui: &mut egui::Ui, root: &Path) {
-    if let Some((k, exe)) = BROWSED.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        with(root, |e| *slot(e, &k) = exe);
-        save(root);
-    }
+    take_browsed(root);
     egui::Grid::new("prefs_external_editors")
         .num_columns(2)
         .spacing([12.0, 6.0])
@@ -192,7 +178,7 @@ pub fn settings_ui(ui: &mut egui::Ui, root: &Path) {
                             .desired_width(240.0),
                     );
                     if crate::ui::widgets::btn(ui, "Browse\u{2026}").clicked() {
-                        browse(kind, ui.ctx().clone());
+                        browse(kind, ui.ctx());
                     }
                     if !text.is_empty() && crate::ui::widgets::btn_small(ui, "Clear").clicked() {
                         text.clear();

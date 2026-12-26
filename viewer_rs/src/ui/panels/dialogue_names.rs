@@ -64,7 +64,7 @@ fn humanize(stem: &str) -> String {
 }
 
 /// The kind of group, in words, from the bank key.
-fn base_name(meta: &BankMeta) -> String {
+pub fn base_name(meta: &BankMeta) -> String {
     let key = meta.key.as_str();
     let last = key.rsplit('/').next().unwrap_or(key);
     if key.starts_with("param/region/") {

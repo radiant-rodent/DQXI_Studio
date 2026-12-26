@@ -1,8 +1,11 @@
 //! Global search across every catalogue.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
+
 use eframe::egui;
 
 use crate::app::{Section, ViewerApp};
+use crate::data::dialogues::TextIndex;
 use crate::theme;
 use crate::utils::{elide, human_count, human_size};
 
@@ -61,7 +64,8 @@ enum Jump {
     Table(String),
     Audio(String),
     Code(String),
-    Dialogue { query: String },
+    /// a line of the game's own text: bank and string offset
+    Dialogue { bank: String, offset: u64 },
 }
 
 struct Hit {
@@ -74,7 +78,55 @@ struct Hit {
     jump: Jump,
 }
 
+/// Looks through every line of the game off the UI thread: reading all text banks takes a moment the first time.
+struct TextSearch {
+    queries: Sender<String>,
+    found: Receiver<(String, Vec<Hit>)>,
+    /// the query whose answer is still on its way
+    waiting: String,
+}
+
+impl TextSearch {
+    fn start(root: std::path::PathBuf) -> Self {
+        let (queries, asked) = channel::<String>();
+        let (tx, found) = channel();
+        std::thread::spawn(move || {
+            let mut index = TextIndex::load(&root);
+            while let Ok(mut query) = asked.recv() {
+                // typing sends one query per key: only the last one counts
+                while let Ok(newer) = asked.try_recv() {
+                    query = newer;
+                }
+                let mut hits = vec![];
+                for hit in index.search(&query, 4 * PER_SCOPE) {
+                    let Some(entry) = index.ensure_bank(hit.bank).and_then(|doc| doc.entries.get(hit.entry)).cloned() else { continue };
+                    if entry.role == "speaker" {
+                        continue;
+                    }
+                    let meta = &index.banks[hit.bank];
+                    let place = super::dialogue_names::base_name(meta);
+                    hits.push(Hit {
+                        scope: "dialogues",
+                        label: elide(&hit.text.split_whitespace().collect::<Vec<_>>().join(" "), 110),
+                        id: String::new(),
+                        detail: if hit.speaker.is_empty() { place } else { format!("{}  \u{b7}  {place}", hit.speaker) },
+                        jump: Jump::Dialogue { bank: meta.key.clone(), offset: entry.offset },
+                    });
+                    if hits.len() == PER_SCOPE {
+                        break;
+                    }
+                }
+                if tx.send((query, hits)).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { queries, found, waiting: String::new() }
+    }
+}
+
 pub struct SearchPanel {
+    text: Option<TextSearch>,
     pub query: String,
     scope: Scope,
     hits: Vec<Hit>,
@@ -86,6 +138,7 @@ pub struct SearchPanel {
 impl Default for SearchPanel {
     fn default() -> Self {
         Self {
+            text: None,
             query: String::new(),
             scope: Scope::All,
             hits: Vec::new(),
@@ -110,15 +163,38 @@ impl SearchPanel {
     }
 
     pub fn summary(&self) -> String {
-        if self.hits.is_empty() {
+        if self.searching() {
+            "searching the dialogue\u{2026}".into()
+        } else if self.query.trim().is_empty() {
             "no search yet".into()
+        } else if self.hits.is_empty() {
+            "no matches".into()
         } else {
             let total: usize = self.totals.iter().map(|(_, n)| *n).sum();
             format!("{} matches \u{b7} {:.0} ms", human_count(total), self.elapsed_ms)
         }
     }
 
-    fn run(&mut self, data: Option<&crate::app::Data>) {
+    /// Takes in the lines the text search found.
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(text) = &mut self.text else { return };
+        while let Ok((query, hits)) = text.found.try_recv() {
+            if query == text.waiting {
+                text.waiting.clear();
+                self.totals.push(("Dialogues", hits.len()));
+                self.hits.extend(hits);
+            }
+        }
+        if !text.waiting.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
+    }
+
+    fn searching(&self) -> bool {
+        self.text.as_ref().is_some_and(|t| !t.waiting.is_empty())
+    }
+
+    fn run(&mut self, root: &std::path::Path, data: Option<&crate::app::Data>) {
         let Some(data) = data else { return };
         let started = std::time::Instant::now();
         let query = self.query.trim().to_string();
@@ -272,21 +348,12 @@ impl SearchPanel {
                 });
             }
         }
-        if wanted(Scope::Dialogues) && data.dialogues.path.exists() {
-            let mut db = crate::data::dialogues::DialogueDb::new(data.dialogues.path.clone());
-            let rows = db.search_sources(&query, None, None, None, 0, PER_SCOPE);
-            let total = db.count_sources(&query, None, None, None);
-            self.totals.push(("Dialogues", total));
-            for row in rows {
-                let jp = row.jp.split_whitespace().collect::<Vec<_>>().join(" ");
-                self.hits.push(Hit {
-                    scope: "dialogues",
-                    label: elide(&jp, 110),
-                    id: format!("#{}", row.id),
-                    detail: row.status_text().to_string(),
-                    jump: Jump::Dialogue { query: row.jp.clone() },
-                });
-            }
+        if wanted(Scope::Dialogues) && query.chars().count() > 1 {
+            let text = self.text.get_or_insert_with(|| TextSearch::start(root.to_path_buf()));
+            text.waiting = query.clone();
+            let _ = text.queries.send(query);
+        } else if let Some(text) = &mut self.text {
+            text.waiting.clear();
         }
         self.elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
     }
@@ -297,8 +364,9 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         let data = app.data.as_deref();
         let panel = &mut app.panels.search;
         panel.dirty = false;
-        panel.run(data);
+        panel.run(&app.dirs.root, data);
     }
+    app.panels.search.poll(ui.ctx());
     ui.horizontal(|ui| {
         ui.label(theme::heading("Search"));
         ui.label(theme::faint_label(app.panels.search.summary()));
@@ -354,6 +422,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         let q = app.panels.search.query.trim();
         let msg = if q.is_empty() {
             "Type a query to search every catalogue at once.".to_string()
+        } else if app.panels.search.searching() {
+            "Searching the dialogue\u{2026}".to_string()
         } else {
             format!("No matches for \"{q}\".")
         };
@@ -445,7 +515,7 @@ fn clone_jump(jump: &Jump) -> Jump {
         Jump::Table(v) => Jump::Table(v.clone()),
         Jump::Audio(v) => Jump::Audio(v.clone()),
         Jump::Code(v) => Jump::Code(v.clone()),
-        Jump::Dialogue { query } => Jump::Dialogue { query: query.clone() },
+        Jump::Dialogue { bank, offset } => Jump::Dialogue { bank: bank.clone(), offset: *offset },
     }
 }
 
@@ -459,9 +529,9 @@ fn apply_jump(app: &mut ViewerApp, jump: Jump) {
         Jump::Table(name) => app.open_tables(&name),
         Jump::Audio(name) => app.open_audio(&name),
         Jump::Code(addr) => app.open_code(&addr),
-        Jump::Dialogue { query } => {
-            let snippet: String = query.chars().take(48).collect();
-            app.open_dialogues(&snippet, None);
+        Jump::Dialogue { bank, offset } => {
+            app.panels.dialogues.request_bank(&bank, Some(offset), None);
+            app.set_section(Section::Dialogues);
         }
     }
 }

@@ -1,10 +1,10 @@
 //! Animation player for the model viewport: pick a motion file, pick one of its
 //! skeletal animations and play it. The skeleton, skin weights and per-frame bone
-//! matrices come from `SpicaRef rig` (see `data/rig.rs`); skinning runs on the CPU
+//! matrices come from `dqxi_formats::rig` (see `data/rig.rs`); skinning runs on the CPU
 //! and the posed vertices are streamed into the already uploaded mesh.
 //!
 //! Only the motion packs and clips that actually work on the model's rig are listed:
-//! `game_assets/animations/compat.json` (`dqxi anim-compat`, from `SpicaRef compat`)
+//! `game_assets/animations/compat.json` (`dqxi anim-compat`)
 //! says, per distinct skeleton, which sets and clips pose it correctly.
 
 use std::collections::{HashMap, HashSet};
@@ -24,7 +24,7 @@ use crate::utils::Pool;
 
 /// The game runs its skeletal animations at 30 frames per second.
 pub(crate) const FPS: f32 = 30.0;
-/// Debounce before invoking `SpicaRef` for an uncached motion (so rapid arrow-key
+/// Debounce before building the rig of an uncached motion (so rapid arrow-key
 /// scrolling does not spawn one conversion per row). Cached rigs load immediately.
 const AUTO_LOAD_DELAY: f64 = 0.12;
 
@@ -37,7 +37,7 @@ pub struct Motion {
     pub only: Option<HashSet<String>>,
 }
 
-/// Bump when `SpicaRef rig` output changes, so stale files in build/rig_cache are not reused.
+/// Bump when the rig file's content changes, so stale files in build/rig_cache are not reused.
 const RIG_CACHE_VERSION: u32 = 5;
 
 /// game_assets/animations/compat.json: model -> skeleton -> working sets/clips.
@@ -346,29 +346,15 @@ fn cache_fresh(cache: &Path, model_bch: &Path, motion_bch: &Path) -> bool {
     newer_than(model_bch) && newer_than(motion_bch)
 }
 
-/// The skeleton, skin weights and clips of `motion_bch` bound to `model_bch`, from `SpicaRef rig`
+/// The skeleton, skin weights and clips of `motion_bch` bound to `model_bch`, from `dqxi_formats::rig`
 /// (cached in build/rig_cache per model and motion pack). Blocking: run it on the pool.
 pub(crate) fn load_rig(root: &Path, model: &str, motion_name: &str, model_bch: &Path, motion_bch: &Path) -> Result<Rig, String> {
     let out = rig_cache_file(root, model, motion_name);
     if !cache_fresh(&out, model_bch, motion_bch) {
-        let exe = dqxi_formats::anim_compat::spica_exe(root);
-        if !exe.is_file() {
-            return Err("build tools/spica_ref first: dotnet build tools/spica_ref -c Release".to_string());
-        }
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         let tmp = out.with_extension("tmp");
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.arg("rig").arg(model_bch).arg(motion_bch).arg(&tmp);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let output = cmd.output().map_err(|e| format!("cannot run SpicaRef: {e}"))?;
-        if !output.status.success() || !tmp.is_file() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-        }
+        let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+        std::fs::write(&tmp, dqxi_formats::rig::rig_file(&read(model_bch)?, Some(&read(motion_bch)?))?).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     }
     Rig::load(&out)

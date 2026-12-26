@@ -346,11 +346,8 @@ fn how_do_i(app: &mut ViewerApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(theme::heading("How do I\u{2026}"));
         if crate::ui::widgets::btn(ui, "Open the editing guide").on_hover_text("docs/reference/EDITING.md").clicked() {
-            let guide = app.dirs.root.join("docs").join("EDITING.md");
-            app.status = match std::process::Command::new("explorer").arg(&guide).spawn() {
-                Ok(_) => "opened docs/reference/EDITING.md".into(),
-                Err(e) => format!("cannot open {}: {e}", guide.display()),
-            };
+            crate::ui::widgets::open_in_browser(&crate::updates::doc_url("reference/EDITING.md"));
+            app.status = "opened the editing guide in your browser".into();
         }
     });
     egui::Grid::new("how_do_i").num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {

@@ -111,7 +111,7 @@ pub struct LayoutsPanel {
     show_screen_frame: bool,
     show_grid: bool,
     show_gizmos: bool,
-    en_autofit: bool,
+    fit_text: bool,
     clip: bool,
     dim_outside: bool,
     bg: CanvasBg,
@@ -186,7 +186,7 @@ impl Default for LayoutsPanel {
             show_screen_frame: true,
             show_grid: false,
             show_gizmos: true,
-            en_autofit: true,
+            fit_text: true,
             clip: true,
             dim_outside: false,
             bg: CanvasBg::Black,
@@ -1617,10 +1617,13 @@ fn show_toolbar(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let mut open_view_left = LIST_DOCK.shown();
                 let mut open_view_right = SIDE_DOCK.shown();
                 icons::icon_menu_button(ui, "layout_view_menu", Icon::Eye, Some("View"), "Canvas display & docks", |ui| {
+                    let engine = app.versions.text_engine;
                     let p = &mut app.panels.layouts;
                     ui.checkbox(&mut p.show_textures, "Render textures");
                     ui.checkbox(&mut p.show_gizmos, "Show selection & gizmos");
-                    ui.checkbox(&mut p.en_autofit, "Simulate EN patch text auto-fit");
+                    if engine != Default::default() {
+                        ui.checkbox(&mut p.fit_text, "Fit long text like the patch does").on_hover_text(engine.note());
+                    }
                     ui.checkbox(&mut p.show_hidden, "Show hidden panes [H]");
                     ui.checkbox(&mut p.show_labels, "Show pane name labels");
                     ui.checkbox(&mut p.show_screen_frame, "Show screen outline");
@@ -1907,7 +1910,7 @@ fn show_canvas_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
         show_screen_frame: app.panels.layouts.show_screen_frame,
         show_grid: app.panels.layouts.show_grid,
         show_gizmos: app.panels.layouts.show_gizmos,
-        en_autofit: app.panels.layouts.en_autofit,
+        engine: if app.panels.layouts.fit_text { app.versions.text_engine } else { Default::default() },
         clip: app.panels.layouts.clip,
         dim_outside: app.panels.layouts.dim_outside,
         bg: app.panels.layouts.bg,

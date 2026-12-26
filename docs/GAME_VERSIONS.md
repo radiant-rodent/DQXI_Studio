@@ -1,21 +1,45 @@
-# Game versions: retail or English translation
+# Game versions: Japanese or an English translation
 
-The project can work on the retail Japanese game (`original`) or on the game with your English
-translation patch applied (`en`). You can switch between them at any time. Every tool, the
-exporter and DQXI Studio then read and edit the version you picked.
+The project can work on the retail Japanese game or on the game with an English patch applied. You
+can switch at any time. Every tool, the exporter and DQXI Studio then read and edit the version you
+picked.
 
-`dqxi` is `viewer_rs\target\release\dqxi.exe`.
+| Version | Translation | Where it comes from |
+|---|---|---|
+| `original` | none (Japanese) | your cartridge dump |
+| `wtt` | **human-made**, by the [World Tree Translation](https://github.com/World-Tree-Translation/DragonQuestXI3DSTranslation) team (colobonema, dqxdude, monkhey, Omar and Merryu) | their newest release, downloaded when you choose it |
+| `en` | **mostly AI-assisted**, by radiant-rodent | the newest release of the [translation tool](https://github.com/radiant-rodent/dq-xi-3ds-translation-tool) |
+
+DQXI Studio is not affiliated with the World Tree Translation team. Nothing of theirs is part of this
+repository. Credit them when you share a mod built on their patch, and report translation mistakes to
+them.
+
+`dqxi` is `DQXI-Studio.exe --cli`, or `viewer_rs\target\release\dqxi.exe` in a clone.
 
 ```powershell
 dqxi tool tools.game_version status        # which version is active, what each one changes
-dqxi tool tools.game_version use en        # work on the English game
+dqxi tool tools.game_version import wtt --use  # download the World Tree patch and work on it
+dqxi tool tools.game_version use en        # work on the AI-assisted English game
 dqxi tool tools.game_version use original  # back to the retail game
 dqxi tool tools.game_version import en     # re-read the patch after the translation changed
 dqxi tool tools.game_version functions     # native functions / code caves the patch changes
 ```
 
-In DQXI Studio, use the **Game: … ▾** menu at the right of the menu bar. It switches the version,
-reloads every section, and offers **Update** when the patch file changed since the last import.
+In DQXI Studio, use the menu at the right of the menu bar that shows the current version. It switches,
+reloads every section, and offers **Update to …** when a newer patch was released. *Import another
+patch…* takes a patch file from your PC.
+
+### When a patch is updated
+
+An update rebuilds the version from the new patch. Your edits on the old one are carried over: files
+you did not touch come from the new patch, and in a file you both changed, your changed parts stay
+and the rest is updated. Where both changed the same part, yours is kept and the import says so. The
+files from before are kept in `versions/<name>/mod_before_update/`.
+
+### Previews
+
+Talk windows, layouts and text widths in the editor use the active version's fonts, kerning and
+line-break rules, because the two English patches change different parts of them.
 
 ## What a version is
 
