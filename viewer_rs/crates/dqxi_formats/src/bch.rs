@@ -594,7 +594,7 @@ fn is_monster_key(key: &str) -> bool {
 fn adds_textures(key: &str, entry: &Value) -> bool {
     key.contains("/3d/model/ani")
         && arr(entry, "tev").first().and_then(Value::as_str).is_some_and(|t| t.starts_with("Add(Texture0,Texture1,"))
-        && arr(entry, "tex_sources").iter().take(2).filter_map(Value::as_u64).eq([0, 1])
+        && s(entry, "texcoord_config") == "Config0120"
 }
 
 // ------------------------------------------------------------------ parser
@@ -2193,5 +2193,16 @@ mod tests {
                 assert_eq!(np_mod(x, b).to_bits(), m.to_bits(), "{x} {b}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod added_texture_tests {
+    /// The fish's entry as setup writes it: there is no `tex_sources` in it.
+    #[test]
+    fn fish_is_found_in_the_data_setup_writes() {
+        let e = serde_json::json!({"tev": ["Add(Texture0,Texture1,Constant)", "Modulate(Previous,PrimaryColor,Texture0)"], "texcoord_config": "Config0120"});
+        assert!(super::adds_textures("game_data/packs/3d/model/ani21000a_h/ani21000a_h.bch", &e));
+        assert!(!super::adds_textures("game_data/packs/3d/model/cha01010a_h/cha01010a_h.bch", &e));
     }
 }
