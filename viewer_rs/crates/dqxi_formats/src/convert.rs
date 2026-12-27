@@ -407,6 +407,31 @@ pub fn convert_models(root: &Path, log: &(dyn Fn(String) + Sync)) -> (Vec<Row>, 
     (rows, errors)
 }
 
+/// Models that versions before 0.2.4 exported with half of their colours missing.
+const FIXED_MODELS: [&str; 4] = ["ani01001a_h", "ani01001a_l", "ani21000a_h", "ani21000a_l"];
+
+/// Exports the models above again when they still are from an older version.
+pub fn refresh_fixed_models(root: &Path) -> Result<usize, String> {
+    let (data, assets) = (root.join("game_data"), root.join("game_assets"));
+    let old: Vec<PathBuf> = FIXED_MODELS
+        .iter()
+        .filter(|m| {
+            let mtl = assets.join(format!("models/packs/3d/model/{m}/{m}/{m}.mtl"));
+            fs::read_to_string(mtl).is_ok_and(|t| !t.contains("dqxi_tev_stage"))
+        })
+        .map(|m| data.join(format!("packs/3d/model/{m}/{m}.bch")))
+        .filter(|p| p.is_file())
+        .collect();
+    if old.is_empty() {
+        return Ok(0);
+    }
+    let maps = crate::bch::Maps::load(&assets.join("models"))?;
+    for src in &old {
+        convert_model(root, &data, &assets, src, &maps)?;
+    }
+    Ok(old.len())
+}
+
 pub static PROF_PARSE: AtomicU64 = AtomicU64::new(0);
 pub static PROF_WRITE: AtomicU64 = AtomicU64::new(0);
 

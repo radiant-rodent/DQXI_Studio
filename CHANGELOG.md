@@ -2,6 +2,10 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.2.4
+
+- Fixed the fish look showing up black and upside down in the costume preview
+
 ## 0.2.3
 
 - You can now see and change the costumes characters get from equipment (in Items)

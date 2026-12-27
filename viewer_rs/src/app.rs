@@ -572,6 +572,12 @@ impl ViewerApp {
         let renderer = GlRenderer::new(gl).expect("failed to initialise the OpenGL renderer");
         let (tx, boot_rx) = channel();
         Data::spawn_indexers(dirs.clone(), tx);
+        let root = dirs.root.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = dqxi_formats::convert::refresh_fixed_models(&root) {
+                eprintln!("could not update older model files: {e}");
+            }
+        });
         let data = Some(Box::new(Data::empty(&dirs)));
         let thumbs = ImageCache::new(Some(176), 700, Some(dirs.thumbs.clone()));
         let section = match std::env::var("DQXI_START_SECTION").unwrap_or_default().as_str() {

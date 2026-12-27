@@ -143,6 +143,8 @@ pub struct CostumePanel {
     show_normal: bool,
     pub scroll_to: bool,
     hero: HeroPreview,
+    /// which motions the game gives each model
+    families: Option<HashMap<String, (String, u8)>>,
     view: LookPreview,
     pick: Option<Pick>,
     picker: Picker,
@@ -334,7 +336,8 @@ fn names_of_files(t: &Costumes, items: &TableDoc, names: &[String], what: Pick, 
             let (id, le) = if what == Pick::Model { (l.model, l.letter) } else { (l.sprite, l.sprite_letter) };
             // looks without a model of their own only change the 2D sprite
             if let Some(f) = file_of(names, id, le).filter(|_| l.model != NONE) {
-                let name = look_name(items, k, l);
+                // the hero's 13th look is the fish he turns into for the underwater part of the story
+                let name = if (w.row, k) == (0, 12) { "Fish (underwater)".into() } else { look_name(items, k, l) };
                 out.entry(f).or_insert_with(|| if w.row == me.row { name } else { format!("{}: {name}", w.name) });
             }
         }
@@ -437,18 +440,26 @@ fn add_menu(ui: &mut egui::Ui, c: &mut CostumePanel, env: &Env, slot: u8, looks:
     }
 }
 
+/// The field motions the game plays on a model that is not a party member's own, like the fish.
+fn field_motions(root: &Path, families: &HashMap<String, (String, u8)>, model: &str) -> Option<String> {
+    let dir = root.join("game_data/packs/3d/motion");
+    super::model_anim::game_motion_packs(families, model).into_iter().find(|p| p.ends_with("_fld") && dir.join(p).is_dir())
+}
+
 fn preview(ui: &mut egui::Ui, c: &mut CostumePanel, env: &Env, (row, k): (usize, usize)) {
     let (Some(w), Some(d)) = (wearer(row), &c.doc) else { return };
     let look = &d.now.0[row][if c.show_normal { 0 } else { k }];
     let file = file_of(env.models, look.model, look.letter);
     let model = file.as_ref().and_then(|f| env.data.and_then(|d| d.models.get(&format!("{f}_h")).or_else(|| d.models.get(f))));
+    let families = c.families.get_or_insert_with(|| super::model_anim::load_game_motion_families(env.root));
+    let motions = |f: &str| field_motions(env.root, families, f).unwrap_or_else(|| format!("{}_fld", w.motions));
     let mut frame = None;
     let mut message = "Loading\u{2026}".to_string();
     if !env.data.is_some_and(|d| d.models.ready) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
     } else if let Some((f, v)) = file.as_ref().and_then(|f| Some((f, *c.own.versions.get(f)?))) {
         let bch = dqxi_formats::outfit::preview_bch(env.root, f).unwrap_or_default();
-        let stance = Stance { model: format!("own_{f}"), who: w.name, pack: format!("{}_fld", w.motions), item_pack: None, clip: "cblm_idle0", mount: Mount::Nothing, note: String::new(), bch: Some((bch, v)) };
+        let stance = Stance { model: format!("own_{f}"), who: w.name, pack: motions(f), item_pack: None, clip: "cblm_idle0", mount: Mount::Nothing, note: String::new(), bch: Some((bch, v)) };
         c.hero.request(env.root, Some(dqxi_formats::outfit::preview_model(env.root, f)), &stance, None);
         frame = c.hero.frame(ui.input(|i| i.time));
         if let Some(e) = &c.hero.error {
@@ -457,7 +468,7 @@ fn preview(ui: &mut egui::Ui, c: &mut CostumePanel, env: &Env, (row, k): (usize,
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
         }
     } else if let Some(m) = model {
-        let stance = Stance { model: m.name.clone(), who: w.name, pack: format!("{}_fld", w.motions), item_pack: None, clip: "cblm_idle0", mount: Mount::Nothing, note: String::new(), bch: None };
+        let stance = Stance { model: m.name.clone(), who: w.name, pack: motions(&m.name), item_pack: None, clip: "cblm_idle0", mount: Mount::Nothing, note: String::new(), bch: None };
         c.hero.request(env.root, Some(m.obj.clone()), &stance, None);
         frame = c.hero.frame(ui.input(|i| i.time));
         if let Some(e) = &c.hero.error {

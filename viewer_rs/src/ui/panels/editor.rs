@@ -3249,9 +3249,13 @@ pub(crate) fn get_file_thumb(app: &ViewerApp, ui: &mut egui::Ui, key: &str, obj:
         ui.ctx().request_repaint();
         return None;
     }
-    // Check disk cache first so previously rendered thumbnails appear immediately.
+    let obj_path = obj.or_else(|| app.data.as_deref().and_then(|d| d.models.get(key)).map(|m| m.obj.clone()));
+    // Check disk cache first so previously rendered thumbnails appear immediately, unless the model was exported again.
     let disk = variant_thumb_dir(app).join(format!("{key}.png"));
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let outdated = obj_path.as_ref().and_then(|o| written(&o.with_extension("mtl"))).zip(written(&disk)).is_some_and(|(m, d)| m > d);
     if disk.is_file()
+        && !outdated
         && let Ok(img) = image::open(&disk) {
             let rgba = img.to_rgba8();
             let (w, h) = rgba.dimensions();
@@ -3260,13 +3264,8 @@ pub(crate) fn get_file_thumb(app: &ViewerApp, ui: &mut egui::Ui, key: &str, obj:
             cache.textures.insert(key.to_string(), Some(tex.clone()));
             return Some(tex);
         }
-    // Look up OBJ path from the model index and load it on the background pool.
-    let obj_path = app
-        .data
-        .as_deref()
-        .and_then(|d| d.models.get(key))
-        .map(|m| m.obj.clone());
-    let Some(obj_path) = obj.or(obj_path) else {
+    // Load the model on the background pool.
+    let Some(obj_path) = obj_path else {
         if app.data.as_deref().is_some_and(|d| d.models.ready) {
             cache.textures.insert(key.to_string(), None);
         }

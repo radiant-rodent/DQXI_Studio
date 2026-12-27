@@ -590,6 +590,13 @@ fn is_monster_key(key: &str) -> bool {
     })
 }
 
+/// Animals whose colour is two textures added up, each with its own UVs: one texture alone is black in places.
+fn adds_textures(key: &str, entry: &Value) -> bool {
+    key.contains("/3d/model/ani")
+        && arr(entry, "tev").first().and_then(Value::as_str).is_some_and(|t| t.starts_with("Add(Texture0,Texture1,"))
+        && arr(entry, "tex_sources").iter().take(2).filter_map(Value::as_u64).eq([0, 1])
+}
+
 // ------------------------------------------------------------------ parser
 
 struct Vbo {
@@ -1979,7 +1986,7 @@ fn align_draws<'e>(entries: &'e [Value], meshes: &[Mesh]) -> Vec<Option<&'e Valu
 /// `_tev_material`: a monster draw's combiner as `dqxi_tev_*` lines; false keeps the plain export.
 fn tev_material(key: &str, mesh: &mut Mesh, entry: &Value, unit_uvs: &dyn Fn(&Mesh, usize) -> Option<Vec<V2>>) -> Result<bool, String> {
     let stages = arr(entry, "tev_full");
-    if stages.is_empty() || !is_monster_key(key) || mesh.has_corner_uvs() || mesh.texture_name.ends_with("_composite.png") {
+    if stages.is_empty() || !(is_monster_key(key) || adds_textures(key, entry)) || mesh.has_corner_uvs() || mesh.texture_name.ends_with("_composite.png") {
         return Ok(false);
     }
     let mut lines = Vec::new();
