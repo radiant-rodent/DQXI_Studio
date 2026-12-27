@@ -109,6 +109,23 @@ fn mirror_mod_tables(root: &Path, pack_rel: &str, staged_member: &str, built: &[
     crate::extract::write_text(&index_file, &text).map_err(|e| e.to_string())
 }
 
+/// Renews the mirrored tables from the mod's packs: after a version switch or a patch update the packs in
+/// `mod/romfs` are other ones, and a table read from an old mirror (or from the game) would hide edits.
+pub fn refresh_mirror(root: &Path) -> Result<(), String> {
+    let index_file = root.join("build").join("mod_tables").join("index.json");
+    let Some(index) = std::fs::read_to_string(&index_file).ok().and_then(|s| crate::json::loads(&s).ok()) else { return Ok(()) };
+    let mut packs: Vec<String> = index.items().iter().filter_map(|(_, v)| v.get("pack").and_then(|p| p.as_str()).map(String::from)).collect();
+    packs.sort();
+    packs.dedup();
+    for pack in packs {
+        let target = root.join("mod").join("romfs").join(&pack);
+        if let Ok(data) = std::fs::read(&target) {
+            mirror_mod_tables(root, &pack, "", &data, &target)?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Staged {
     pub pack: String,
     pub member: String,

@@ -31,6 +31,7 @@ pub mod arm_asm;
 pub mod h3d;
 pub mod squirrel;
 pub mod maps;
+pub mod merge;
 pub mod catalogs;
 pub mod faces;
 pub mod disasm;

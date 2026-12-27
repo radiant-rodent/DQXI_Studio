@@ -2,6 +2,14 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.2.2
+
+- Added an update check for translation patches
+- Your edits are kept when a translation updates. If you both changed the same text, yours stays and you get a list
+- Much faster setup, imports and updates
+- Fixed saved dialogue lines getting lost after a restart
+- Fixed music places staying Japanese after switching to a translation
+
 ## 0.2.1
 
 - Fixed missing item icons, monster pictures and other 2D pictures. Existing projects get them on the next start (takes a minute or two)

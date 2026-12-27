@@ -586,6 +586,19 @@ pub fn load_file(path: &std::path::Path) -> Result<Py, String> {
     loads(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
 }
 
+/// Reads many files on all cores, in order. Only a few are in memory at a time: a level is some megabytes.
+pub fn load_ahead(paths: &[std::path::PathBuf]) -> impl Iterator<Item = Result<Py, String>> + '_ {
+    paths.chunks(128).flat_map(|part| crate::extract::par_in_order(part, |p| load_file(p)))
+}
+
+/// [`load_ahead`] with a function for every file.
+pub fn load_each(
+    paths: &[std::path::PathBuf],
+    mut each: impl FnMut(usize, Result<Py, String>) -> Result<(), String>,
+) -> Result<(), String> {
+    load_ahead(paths).enumerate().try_for_each(|(i, doc)| each(i, doc))
+}
+
 impl Py {
     pub fn as_str(&self) -> Option<&str> {
         if let Py::Str(s) = self { Some(s) } else { None }

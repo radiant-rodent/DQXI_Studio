@@ -359,6 +359,19 @@ fn walk_character_ie(d: &[u8]) -> Result<FoundMap, String> {
         if entry + 16 > d.len() {
             break;
         }
+        // short lines without a conversation (what a passer-by calls out): 12 bytes each, the text at +4
+        if entry + 24 <= d.len()
+            && let (n, Some(list)) = (u32_at(d, entry + 16)? as usize, rel(d, entry + 20)?)
+            && n <= 0x1000
+            && list + 12 * n <= d.len()
+        {
+            for k in 0..n {
+                let pointer = list + 12 * k + 4;
+                if let Some(at) = rel(d, pointer)? {
+                    found.entry(at).or_default().push(Found { location: format!("talk[{i}]/call[{k}]"), pointer, role: "text", speaker: String::new() });
+                }
+            }
+        }
         let talks_n = u32_at(d, entry + 8)?;
         let Some(talks) = rel(d, entry + 12)? else { continue };
         if talks_n == 0 {
@@ -1395,14 +1408,38 @@ pub fn cmd_import(root: &Path, key: &str, json_path: &Path, out: Option<&Path>) 
     Ok(format!("{}: {} strings, {changed} changed, {} -> {} bytes -> {}", bank.key, texts.len(), group(bank.data.len()), group(built.len()), out.display()))
 }
 
+/// The texts the mod changes in one bank: offset in the game's own file -> text.
+pub fn mod_texts(root: &Path, key: &str, pack: &str, member: &str) -> HashMap<usize, String> {
+    let read = || -> Option<HashMap<usize, String>> {
+        let packed = std::fs::read(root.join("mod").join("romfs").join(pack.trim_start_matches('/'))).ok()?;
+        let base = std::fs::read(root.join("game_data").join("packs").join(format!("{key}.bxon"))).ok()?;
+        let p = crate::pack::Pack::parse(&packed).ok()?;
+        let edit = p.data(p.entries.iter().find(|e| e.name == member)?);
+        if edit == base { None } else { crate::merge::edited_texts(&base, edit).ok() }
+    };
+    read().unwrap_or_default()
+}
+
+/// Rebuilds a bank with the texts the mod already has (after its conversations or conditions changed).
+pub fn save_mod_texts(root: &Path, key: &str) -> Result<Vec<String>, String> {
+    let bank = import_bank(root, key, &Retail::load(root))?;
+    let edits = mod_texts(root, &bank.key, &bank.pack, &bank.member);
+    let texts = bank.entries.iter().map(|e| (e.offset, edits.get(&e.offset).unwrap_or(&e.text).clone())).collect();
+    save_bank(root, bank, texts, None)
+}
+
 /// `cmd_save_mod`: rebuild one bank (plus pending conversation structure / condition edits) and stage its pack
 /// into `<mod_dir>/romfs` (default `mod/`). Returns the printed lines.
 pub fn cmd_save_mod(root: &Path, key: &str, json_path: &Path, mod_dir: Option<&Path>) -> Result<Vec<String>, String> {
-    let mut lines = vec![];
     let retail = Retail::load(root);
     let bank = import_bank(root, key, &retail)?;
     let doc = read_bank_json(json_path)?;
     let texts = texts_from_json(&doc, Some(&bank))?;
+    save_bank(root, bank, texts, mod_dir)
+}
+
+fn save_bank(root: &Path, bank: Bank, texts: Vec<(usize, String)>, mod_dir: Option<&Path>) -> Result<Vec<String>, String> {
+    let mut lines = vec![];
     let mut built = rebuild_bank(&bank.data, &texts)?;
     let mut structure_keys: HashSet<String> = HashSet::new();
     if bank.key.ends_with("/npc_ie")

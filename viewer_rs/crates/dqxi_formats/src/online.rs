@@ -20,6 +20,20 @@ pub fn repo(name: &str) -> Option<&'static str> {
 pub struct Known {
     pub release: Release,
     pub checked: u64,
+    /// all full releases with a patch, for the changelog since the one in use
+    pub all: Vec<Release>,
+}
+
+impl Known {
+    /// The releases after `have`, newest first.
+    pub fn since(&self, have: &str) -> Vec<&Release> {
+        let mut v: Vec<&Release> = self.all.iter().filter(|r| have.is_empty() || net::newer(&r.tag, have)).collect();
+        if have.is_empty() || v.is_empty() {
+            return vec![&self.release];
+        }
+        v.sort_by(|a, b| if net::newer(&a.tag, &b.tag) { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater });
+        v
+    }
 }
 
 pub fn dir(root: &Path) -> PathBuf {
@@ -38,8 +52,9 @@ pub fn now() -> u64 {
 /// Asks GitHub for the newest full release and remembers the answer.
 pub fn check(root: &Path, name: &str) -> Result<Release, String> {
     let list = net::releases(repo(name).ok_or("this version has no download page")?)?;
+    let all: Vec<Release> = list.iter().filter(|r| usable(r)).cloned().collect();
     let r = pick(list).ok_or("the download page has no release with a patch file")?;
-    let k = Known { release: r.clone(), checked: now() };
+    let k = Known { release: r.clone(), checked: now(), all };
     let v = serde_json::to_value(&k).map_err(|e| e.to_string())?;
     crate::game_version::write_json_indent1(&dir(root).join(format!("{name}.json")), &v)?;
     Ok(r)
@@ -54,9 +69,13 @@ fn patch_asset(r: &Release) -> Option<&net::Asset> {
     ends(".zip").or_else(|| ends(".dqxipatch")).or_else(|| ends(".dq11patch"))
 }
 
+fn usable(r: &Release) -> bool {
+    !r.prerelease && patch_asset(r).is_some()
+}
+
 fn pick(list: Vec<Release>) -> Option<Release> {
     list.into_iter()
-        .filter(|r| !r.prerelease && patch_asset(r).is_some())
+        .filter(usable)
         .reduce(|a, b| if net::newer(&b.tag, &a.tag) { b } else { a })
 }
 

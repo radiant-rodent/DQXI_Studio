@@ -547,6 +547,8 @@ pub struct ViewerApp {
     pub quit_ok: bool,
     pub updates: crate::updates::Updates,
     pub about_open: bool,
+    /// the version whose last update has something to tell about the user's edits
+    pub patch_report: Option<String>,
     /// game versions (retail / English patch), see tools/game_version.py
     pub versions: crate::data::versions::GameVersions,
     pub version_job: crate::ui::tool_job::ToolJob,
@@ -635,6 +637,7 @@ impl ViewerApp {
             quit_ok: false,
             updates: crate::updates::Updates::new(&root_for_versions),
             about_open: false,
+            patch_report: None,
             versions: crate::data::versions::GameVersions::read(&root_for_versions),
             version_job: Default::default(),
             version_progress: None,
@@ -718,7 +721,7 @@ impl ViewerApp {
         dqxi_formats::game_version::clear_progress();
         let root = self.dirs.root.clone();
         self.version_job
-            .start(&root, &format!("switch to {label}"), "tools.game_version", vec!["use".into(), name.into()], None);
+            .start(&root, &format!("switch to {label}"), "tools.game_version", vec!["use".into(), name.into(), "--set-aside".into()], None);
     }
 
     /// (Re)imports a patched version, then switches to it: from `file`, else from its patch file or newest release.
@@ -746,7 +749,17 @@ impl ViewerApp {
         if result.ok {
             // the progress window stays open while the editor re-reads everything, then closes by itself
             self.reload_all();
-            self.status = format!("{}: now on {}", result.summary(), self.versions.active_label());
+            let label = self.versions.active_label();
+            let aside = result.stdout.lines().filter(|l| l.contains("changed by hand, copied to")).count();
+            let carried = result.stdout.lines().filter(|l| l.contains("your edits: carried over")).count();
+            self.status = match (aside, carried) {
+                (0, 0) => format!("Now on {label}"),
+                (0, n) => format!("Now on {label}. {n} edited file(s) got the new patch's changes"),
+                (n, _) => format!("Now on {label}. {n} file(s) changed outside the editor were copied to versions/<version>/changed_by_hand"),
+            };
+            if self.version_job.label.starts_with("import") {
+                self.patch_report = self.versions.list.iter().find(|v| v.name == self.versions.active && v.report.is_some()).map(|v| v.name.clone());
+            }
         } else {
             self.version_progress = None;
             self.status = format!("{} failed: {}", self.version_job.label, result.summary());
@@ -1053,6 +1066,7 @@ impl eframe::App for ViewerApp {
         self.version_progress_ui(&ctx);
         if self.updates.poll(&ctx) && !self.version_job.running() {
             self.versions = crate::data::versions::GameVersions::read(&self.dirs.root);
+            self.updates.offer_patch(&self.versions);
         }
         if !self.setup.busy() && self.version_progress.is_none() {
             crate::ui::about::show(self, &ctx);

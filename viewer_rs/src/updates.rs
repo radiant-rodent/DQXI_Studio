@@ -30,11 +30,13 @@ pub struct Settings {
     pub prereleases: bool,
     /// the version the user said "Later" to: not shown on its own again
     pub dismissed: String,
+    /// the same for the game patches: version name -> release
+    pub dismissed_patches: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { auto: true, prereleases: false, dismissed: String::new() }
+        Self { auto: true, prereleases: false, dismissed: String::new(), dismissed_patches: Default::default() }
     }
 }
 
@@ -53,6 +55,8 @@ enum Download {
 pub struct Updates {
     pub settings: Settings,
     pub open: bool,
+    /// the game patch whose update window is open
+    pub patch: Option<String>,
     releases: Vec<Release>,
     looking: Option<Receiver<Found>>,
     error: Option<String>,
@@ -91,7 +95,7 @@ fn settings_file() -> PathBuf {
 impl Updates {
     pub fn new(root: &Path) -> Self {
         let settings: Settings = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        let mut u = Self { settings, open: false, releases: vec![], looking: None, error: None, asked: false, download: None };
+        let mut u = Self { settings, open: false, patch: None, releases: vec![], looking: None, error: None, asked: false, download: None };
         let off = std::env::var("DQXI_NO_UPDATE_CHECK").is_ok_and(|v| v == "1");
         if u.settings.auto && !off {
             u.look(root);
@@ -121,14 +125,14 @@ impl Updates {
         self.error = None;
         let (tx, rx) = channel();
         self.looking = Some(rx);
-        let root = root.to_path_buf();
+        let (root, asked) = (root.to_path_buf(), self.asked);
         std::thread::spawn(move || {
             let _ = tx.send(Found::App(test_releases().unwrap_or_else(|| net::releases(REPO))));
-            // the translation patches in use: at most twice a day
+            // the translation patches in use: at most twice a day, unless the user asked
             for (name, _) in online::SOURCES {
                 let used = dqxi_formats::game_version::manifest_path(&root, name).is_file();
                 let old = online::known(&root, name).is_none_or(|k| online::now().saturating_sub(k.checked) > 12 * 3600);
-                if used && old && dqxi_formats::game_version::from_release(&root, name) {
+                if used && (old || asked) && dqxi_formats::game_version::from_release(&root, name) {
                     let _ = online::check(&root, name);
                 }
             }
@@ -163,6 +167,24 @@ impl Updates {
             }
         }
         reread
+    }
+
+    pub fn looking(&self) -> bool {
+        self.looking.is_some()
+    }
+
+    /// Opens the update window for the patch in use once per release.
+    pub fn offer_patch(&mut self, versions: &crate::data::versions::GameVersions) {
+        let new = versions.list.iter().find(|v| v.name == versions.active).and_then(|v| Some((&v.name, v.newer.as_ref()?)));
+        if let Some((name, _)) = new.filter(|(n, t)| self.settings.auto && !t.is_empty() && self.settings.dismissed_patches.get(*n) != Some(*t)) {
+            self.patch = Some(name.clone());
+        }
+    }
+
+    pub fn dismiss_patch(&mut self, name: &str, tag: &str) {
+        self.settings.dismissed_patches.insert(name.into(), tag.into());
+        self.save();
+        self.patch = None;
     }
 
     pub fn offered(&self) -> Option<&Release> {

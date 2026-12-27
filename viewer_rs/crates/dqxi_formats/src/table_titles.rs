@@ -133,9 +133,10 @@ pub fn build(root: &Path) -> Result<String, String> {
     let packs = root.join("game_assets").join("tables").join("packs");
     let mut files = Vec::new();
     files_rel(&packs, &mut Vec::new(), &mut files);
+    let kinds = crate::extract::par_in_order(&files, |parts| type_of(&packs.join(parts.join("/"))));
     let mut out: Vec<(String, Py)> = Vec::new();
     let mut groups: HashMap<String, usize> = HashMap::new();
-    for parts_full in files {
+    for (parts_full, kind) in files.into_iter().zip(kinds) {
         let rel = parts_full.join("/");
         let parts: Vec<&str> = rel[..rel.len() - 5].split('/').collect();
         let n = parts.len();
@@ -216,7 +217,6 @@ pub fn build(root: &Path) -> Result<String, String> {
         };
         let group = group.filter(|g| !g.is_empty()).unwrap_or_else(|| humanize(top));
         *groups.entry(group.clone()).or_default() += 1;
-        let kind = type_of(&packs.join(&rel));
         let mut e = Py::dict();
         e.set("title", title).set("group", group).set("kind", kind);
         out.push((rel, e));

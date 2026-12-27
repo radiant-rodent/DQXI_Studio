@@ -7,6 +7,7 @@
 //! PACA = "PACA" + u32 decompressed size + BLZ-compressed rest of the PACK.
 
 use crate::blz;
+use crate::merge::Clash;
 
 #[derive(Clone, Debug)]
 pub struct PackEntry {
@@ -176,8 +177,9 @@ pub fn rename_members(pack_bytes: &[u8], old: &str, new: &str) -> Result<Vec<u8>
 }
 
 /// Three-way merge of a game file: `edit` was made on `was`, the result is made on `now`. Archives merge
-/// member by member (PACK and the UI's SARC); in `clash` the members both sides changed, where the edit wins.
-pub fn merge(was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<String>) -> Result<Vec<u8>, String> {
+/// member by member (PACK and the UI's SARC) and members both sides changed by their content (`merge.rs`);
+/// in `clash` what both sides changed, where the edit wins.
+pub fn merge(was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<Clash>) -> Result<Vec<u8>, String> {
     if edit == was || edit == now {
         return Ok(now.to_vec());
     }
@@ -185,34 +187,60 @@ pub fn merge(was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<String>) -> Re
         return Ok(edit.to_vec());
     }
     if !(Pack::is_pack(was) && Pack::is_pack(edit) && Pack::is_pack(now)) {
-        clash.push("this file".into());
+        clash.push(Clash::new("the whole file"));
         return Ok(edit.to_vec());
     }
     let (w, e, n) = (Pack::parse(was)?, Pack::parse(edit)?, Pack::parse(now)?);
     let names = |p: &Pack| p.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
-    if names(&w) != names(&e) || names(&e) != names(&n) {
-        return Err("its list of parts changed".into());
-    }
-    let mut datas = Vec::with_capacity(n.entries.len());
-    for i in 0..n.entries.len() {
-        let (a, b, c) = (w.data(&w.entries[i]), e.data(&e.entries[i]), n.data(&n.entries[i]));
-        let name = &n.entries[i].name;
-        datas.push(if b == a || b == c {
-            c.to_vec()
-        } else if a == c {
-            b.to_vec()
-        } else if name.ends_with(".arc") {
-            merge_sarc(name, a, b, c, clash)?
-        } else {
-            clash.push(name.clone());
-            b.to_vec()
+    // the side that added or removed parts gives the list
+    let base = if names(&e) == names(&w) {
+        &n
+    } else if names(&n) == names(&w) {
+        &e
+    } else {
+        return Err("you and the new patch both changed its list of parts".into());
+    };
+    // the same name can be there twice: the k-th one belongs to the k-th one
+    let get = |p: &Pack, name: &str, k: usize| p.entries.iter().filter(|x| x.name == name).nth(k).map(|x| p.data(x).to_vec());
+    let mut datas = Vec::with_capacity(base.entries.len());
+    for (i, entry) in base.entries.iter().enumerate() {
+        let name = entry.name.as_str();
+        let k = base.entries[..i].iter().filter(|x| x.name == name).count();
+        datas.push(match (get(&w, name, k), get(&e, name, k), get(&n, name, k)) {
+            (Some(a), Some(b), Some(c)) => merge_part(name, &a, &b, &c, clash)?,
+            _ => base.data(entry).to_vec(),
         });
     }
-    let plain = n.relayout(&datas);
-    if n.compressed { compress_paca(&plain) } else { Ok(plain) }
+    let plain = base.relayout(&datas);
+    if base.compressed { compress_paca(&plain) } else { Ok(plain) }
 }
 
-fn merge_sarc(arc: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<String>) -> Result<Vec<u8>, String> {
+fn merge_part(name: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<Clash>) -> Result<Vec<u8>, String> {
+    if edit == was || edit == now {
+        return Ok(now.to_vec());
+    }
+    if now == was {
+        return Ok(edit.to_vec());
+    }
+    let from = clash.len();
+    if name.ends_with(".arc") {
+        return Ok(merge_sarc(name, was, edit, now, clash).unwrap_or_else(|_| {
+            clash.truncate(from);
+            clash.push(Clash { file: name.into(), ..Clash::new("the whole file") });
+            edit.to_vec()
+        }));
+    }
+    let data = crate::merge::member(name, was, edit, now, clash).unwrap_or_else(|_| {
+        clash.push(Clash::new("the whole file"));
+        edit.to_vec()
+    });
+    for c in &mut clash[from..] {
+        c.file = name.into();
+    }
+    Ok(data)
+}
+
+fn merge_sarc(arc: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<Clash>) -> Result<Vec<u8>, String> {
     use crate::sarc::Sarc;
     let (w, e, n) = (Sarc::parse(was)?, Sarc::parse(edit)?, Sarc::parse(now)?);
     let get = |s: &Sarc<'_>, name: &str| s.nodes.iter().find(|x| x.name == name).map(|x| s.data(x).to_vec());
@@ -225,10 +253,11 @@ fn merge_sarc(arc: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<St
         if a.as_ref() == Some(&b) || c.as_ref() == Some(&b) {
             continue;
         }
-        if a != c {
-            clash.push(format!("{arc}/{}", node.name));
-        }
-        mine.push((node.name.clone(), b));
+        let data = match (&a, &c) {
+            (Some(a), Some(c)) => merge_part(&node.name, a, &b, c, clash)?,
+            _ => b,
+        };
+        mine.push((node.name.clone(), data));
     }
     let reps: Vec<(&str, &[u8])> = mine.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
     crate::sarc::build_sarc(now, &reps)

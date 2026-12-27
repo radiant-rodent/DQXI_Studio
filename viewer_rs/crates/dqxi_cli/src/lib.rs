@@ -1,6 +1,10 @@
 //! `dqxi` — the Rust replacement for the project's Python tools (docs/agents/RUST_PORT_PLAN.md).
 //! Subcommands take the same arguments as the Python tool they replace.
 
+/// The setup and the imports allocate on all cores at once, which the Windows heap is slow at.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::path::PathBuf;
 use std::time::Instant;
 

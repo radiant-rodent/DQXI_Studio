@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::extract::write_text;
-use crate::json::{dumps_compact, dumps_utf8_with_indent, load_file, loads, Py};
+use crate::json::{dumps_compact, dumps_utf8_with_indent, load_each, load_file, Py};
 use crate::table::{Schemas, Table, Val};
 
 fn maps(root: &Path) -> PathBuf {
@@ -66,6 +66,10 @@ fn scene_levels(root: &Path) -> Vec<String> {
         .collect();
     v.sort_by_key(|s| s.to_lowercase());
     v
+}
+
+fn scene_paths(root: &Path, levels: &[String]) -> Vec<PathBuf> {
+    levels.iter().map(|l| scene_path(root, l)).collect()
 }
 
 fn scene_path(root: &Path, level: &str) -> PathBuf {
@@ -162,9 +166,11 @@ pub fn free_flags(root: &Path) -> Result<String, String> {
     areas.sort_by_key(|s| s.to_lowercase());
     let mut used: std::collections::BTreeMap<i64, std::collections::BTreeSet<String>> = Default::default();
     let mut dynamic = 0i64;
-    for area in &areas {
-        let raw = fs::read(dir.join(area).join("script.decompiled.nut")).map_err(|e| e.to_string())?;
-        for call in flag_calls(&String::from_utf8_lossy(&raw)) {
+    let calls = crate::extract::par_in_order(&areas, |area| {
+        fs::read(dir.join(area).join("script.decompiled.nut")).map(|raw| flag_calls(&String::from_utf8_lossy(&raw))).map_err(|e| e.to_string())
+    });
+    for (area, calls) in areas.iter().zip(calls) {
+        for call in calls? {
             match call {
                 Some(n) => {
                     used.entry(n).or_default().insert(area.clone());
@@ -214,11 +220,12 @@ pub fn npc_usage(root: &Path) -> Result<String, String> {
         }
     }
     let mut use_: Vec<(String, Vec<(String, Vec<String>)>)> = Vec::new();
-    for level in scene_levels(root) {
+    let levels = scene_levels(root);
+    load_each(&scene_paths(root, &levels), |i, doc| {
+        let level = &levels[i];
         let fallback = format!("{}a", &level[..level.len().saturating_sub(1)]);
-        let Some(region) = regions.get(&level).or_else(|| regions.get(&fallback)).copied() else { continue };
-        let Ok(text) = fs::read_to_string(scene_path(root, &level)) else { continue };
-        let Ok(doc) = loads(&text) else { continue };
+        let Some(region) = regions.get(level).or_else(|| regions.get(&fallback)).copied() else { return Ok(()) };
+        let Ok(doc) = doc else { return Ok(()) };
         for o in objects(&doc) {
             if o.get("kind").and_then(Py::as_str) != Some("actor") {
                 continue;
@@ -242,11 +249,12 @@ pub fn npc_usage(root: &Path) -> Result<String, String> {
                     rows.len() - 1
                 }
             };
-            if !rows[li].1.contains(&level) {
+            if !rows[li].1.contains(level) {
                 rows[li].1.push(level.clone());
             }
         }
-    }
+        Ok(())
+    })?;
     let placed: usize = use_.iter().map(|(_, v)| v.len()).sum();
     let n_regions = use_.len();
     let out = Py::Dict(
@@ -318,8 +326,8 @@ pub fn encounters(root: &Path) -> Result<String, String> {
     let idset: HashSet<i64> = ids.iter().copied().collect();
     // records and levels per id from the 3D level records
     let mut used: HashMap<i64, (i64, Vec<String>)> = HashMap::new();
-    for level in scene_levels(root) {
-        let doc = load_file(&scene_path(root, &level))?;
+    load_each(&scene_paths(root, &scene_levels(root)), |_, doc| {
+        let doc = doc?;
         let doc_id = doc.get("id").map(py_str).unwrap_or_default();
         for obj in objects(&doc) {
             if !obj.get("kind").and_then(Py::as_str).is_some_and(|k| ENC_KINDS.contains(&k)) {
@@ -337,24 +345,21 @@ pub fn encounters(root: &Path) -> Result<String, String> {
                 }
             }
         }
-    }
+        Ok(())
+    })?;
     // ids >= 1000 that any other game file names as an aligned u32
     let big: HashSet<u32> = ids.iter().filter(|&&i| i >= 1000).map(|&i| i as u32).collect();
     let mut elsewhere: HashSet<u32> = HashSet::new();
     for sub in SCAN_DIRS {
         let mut files = Vec::new();
         files_under(&packs(root).join(sub), &mut files);
-        for f in files {
-            if f.file_name().is_some_and(|n| n == "encount_table.bxon") {
-                continue;
-            }
-            let data = fs::read(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-            for c in data.chunks_exact(4) {
-                let v = u32::from_le_bytes(c.try_into().unwrap());
-                if big.contains(&v) {
-                    elsewhere.insert(v);
-                }
-            }
+        files.retain(|f| f.file_name().is_none_or(|n| n != "encount_table.bxon"));
+        let found = crate::extract::par_in_order(&files, |f| -> Result<HashSet<u32>, String> {
+            let data = fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            Ok(data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).filter(|v| big.contains(v)).collect())
+        });
+        for f in found {
+            elsewhere.extend(f?);
         }
     }
     let mut n_free = 0;
@@ -669,9 +674,11 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
         .filter(|n| n.starts_with('r') && banks.join(n).join("npc_ie.json").is_file())
         .collect();
     bank_dirs.sort();
-    for b in bank_dirs {
-        let Ok(region) = b[1..].parse::<i64>() else { continue };
-        let doc = load_file(&banks.join(&b).join("npc_ie.json"))?;
+    bank_dirs.retain(|b| b[1..].parse::<i64>().is_ok());
+    let bank_files: Vec<PathBuf> = bank_dirs.iter().map(|b| banks.join(b).join("npc_ie.json")).collect();
+    load_each(&bank_files, |i, doc| {
+        let region: i64 = bank_dirs[i][1..].parse().unwrap_or_default();
+        let doc = doc?;
         for e in doc.get("entries").and_then(Py::as_list).unwrap_or(&[]) {
             let role = e.get("role").and_then(Py::as_str);
             let loc = e.get("location").and_then(Py::as_str).unwrap_or("");
@@ -697,7 +704,8 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
             let text = e.get("text").and_then(Py::as_str).ok_or("npc_ie speaker entry without text")?;
             speakers.entry((region, n)).or_insert_with(|| plain(text));
         }
-    }
+        Ok(())
+    })?;
     let mut jp: Vec<String> = speakers.values().cloned().collect();
     jp.sort();
     jp.dedup();
@@ -705,9 +713,10 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
 
     let levels = scene_levels(root);
     let mut scenes: Vec<(String, Py)> = Vec::new();
-    for l in &levels {
-        scenes.push((l.clone(), load_file(&scene_path(root, l))?));
-    }
+    load_each(&scene_paths(root, &levels), |i, doc| {
+        scenes.push((levels[i].clone(), doc?));
+        Ok(())
+    })?;
     let own_geo: HashMap<String, bool> = scenes
         .iter()
         .map(|(m, s)| (m.clone(), background_obj(root, m, s.get("background_bch").and_then(Py::as_str))))

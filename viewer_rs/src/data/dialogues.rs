@@ -859,9 +859,21 @@ impl TextIndex {
         }
         if self.entries[bank].is_none() {
             let path = self.dir.join(&meta.file);
-            let doc = std::fs::read_to_string(&path)
+            let mut doc = std::fs::read_to_string(&path)
                 .ok()
                 .and_then(|text| serde_json::from_str::<TextBankDoc>(&text).ok());
+            // the lines saved to the mod earlier: without them the next save of this bank would undo them
+            if let Some(doc) = &mut doc
+                && let Some(root) = self.dir.parent().and_then(Path::parent)
+                && root.join("mod").join("romfs").join(meta.pack.trim_start_matches('/')).is_file()
+            {
+                let edits = dqxi_formats::text::mod_texts(root, &meta.key, &meta.pack, &meta.member);
+                for e in &mut doc.entries {
+                    if let Some(t) = edits.get(&(e.offset as usize)) {
+                        e.text = t.clone();
+                    }
+                }
+            }
             self.entries[bank] = doc;
         }
         self.entries[bank].as_ref()
@@ -969,6 +981,53 @@ mod text_tests {
     fn dialogue_font() -> Option<GlyphFont> {
         let data = std::fs::read(root().join("game_data/romfs/font/3D14.bffnt")).ok()?;
         GlyphFont::parse("3D14", &data)
+    }
+
+    #[test]
+    fn saved_lines_are_there_after_a_restart() {
+        let key = "param/region/r010/npc_ie";
+        let rels = [format!("game_assets/text/banks/{key}.json"), format!("game_data/packs/{key}.bxon"), "game_data/packs/param/region/r010/_pack.json".into(), "game_data/romfs/param/region/r010.pack".into()];
+        let live = root();
+        if rels.iter().any(|r| !live.join(r).is_file()) {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("dqxi_saved_lines_{}", std::process::id()));
+        for r in &rels {
+            std::fs::create_dir_all(tmp.join(r).parent().unwrap()).unwrap();
+            std::fs::copy(live.join(r), tmp.join(r)).unwrap();
+        }
+        let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(live.join("game_assets/text/index.json")).unwrap()).unwrap();
+        let banks: Vec<_> = meta["banks"].as_array().unwrap().iter().filter(|b| b["key"] == key).cloned().collect();
+        std::fs::write(tmp.join("game_assets/text/index.json"), serde_json::json!({"banks": banks}).to_string()).unwrap();
+
+        // the retail copy of a patched bank tells which of its strings are unused
+        let versions: serde_json::Value = std::fs::read(live.join("versions/original/version.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Some(d) = versions["files"][&rels[1]].as_str() {
+            for (rel, data) in [
+                (format!("versions/_store/{}/{d}", &d[..2]), std::fs::read(dqxi_formats::game_version::blob_path(&live, d)).unwrap()),
+                ("versions/original/version.json".to_string(), serde_json::json!({"files": {&rels[1]: d}}).to_string().into_bytes()),
+            ] {
+                std::fs::create_dir_all(tmp.join(&rel).parent().unwrap()).unwrap();
+                std::fs::write(tmp.join(&rel), data).unwrap();
+            }
+        }
+
+        // two sessions, each changes one line
+        let mut lines = Vec::new();
+        for n in 0..2 {
+            let mut index = TextIndex::load(&tmp);
+            let mut entries = index.ensure_bank(0).unwrap().entries.clone();
+            let i = entries.iter().enumerate().filter(|(_, e)| e.role == "text" && e.location.contains("/line[")).nth(5 * n).unwrap().0;
+            entries[i].text = format!("Session {n}");
+            lines.push(i);
+            let json = tmp.join("edit.json");
+            std::fs::write(&json, index.bank_document(0, &entries).unwrap().to_string()).unwrap();
+            dqxi_formats::text::cmd_save_mod(&tmp, key, &json, None).unwrap();
+        }
+        let mut index = TextIndex::load(&tmp);
+        let doc = index.ensure_bank(0).unwrap();
+        assert_eq!([&doc.entries[lines[0]].text, &doc.entries[lines[1]].text], ["Session 0", "Session 1"]);
+        std::fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]

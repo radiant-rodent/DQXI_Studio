@@ -447,7 +447,6 @@ pub fn build(root: &Path) -> Result<String, String> {
     let empty = Py::dict();
     let labels = labels_doc.get("levels").unwrap_or(&empty);
     let names = Names { labels, areas: &areas };
-    let sym = symbol_lookup(root);
 
     let mut all = Vec::new();
     json_files(&layouts, "", &mut all);
@@ -472,13 +471,16 @@ pub fn build(root: &Path) -> Result<String, String> {
         s.strip_suffix(b).unwrap_or(s).to_string()
     };
 
-    for rel in bflyt {
+    let (sym, metas) = rayon::join(
+        || symbol_lookup(root),
+        || crate::extract::par_in_order(&bflyt, |rel| load_file(&layouts.join(rel)).map(|doc| bflyt_meta(&doc))),
+    );
+    for (rel, meta) in bflyt.into_iter().zip(metas) {
         let rel_parts: Vec<&str> = rel.split('/').collect();
         let stem = strip(&file_name(rel), ".bflyt.json", ".layout.json");
         let arc = arc_dir(rel);
         let (pack, group, category) = classify(&rel_parts, &stem);
-        let doc = load_file(&layouts.join(rel))?;
-        let (w, h, pane_cnt, prt, sample) = bflyt_meta(&doc);
+        let (w, h, pane_cnt, prt, sample) = meta?;
         let (display, screen, mode, area) = if group == "Maps" {
             names.name_map_layout(&pack, &stem)
         } else {

@@ -1975,14 +1975,19 @@ fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
                 }
                 if v.name != "original" {
                     let (text, tip) = match (v.installed, &v.newer) {
-                        (true, Some(tag)) if !tag.is_empty() => (format!("Update to {tag}"), "Get the newer patch. Your edits are carried over"),
+                        (true, Some(tag)) if !tag.is_empty() => (format!("Update to {tag}\u{2026}"), "See what is new and get it. Your edits are carried over"),
                         (true, Some(_)) => ("Update".into(), "The patch file changed since it was imported: import it again"),
                         (true, None) => ("Re-import".into(), "Read the patch again and rebuild this version"),
                         (false, _) if v.online => ("Download and use".into(), "Downloads the newest patch from its maker's GitHub page"),
                         (false, _) => ("Import".into(), "Read the patch file and build this version"),
                     };
                     if ui.add_enabled_ui(free, |ui| crate::ui::widgets::btn_small(ui, &text)).inner.on_hover_text(tip).clicked() {
-                        app.import_version(&v.name, None);
+                        // a newer release shows its changes first
+                        if v.newer.as_ref().is_some_and(|t| !t.is_empty()) {
+                            app.updates.patch = Some(v.name.clone());
+                        } else {
+                            app.import_version(&v.name, None);
+                        }
                         ui.close();
                     }
                 }
@@ -1995,6 +2000,10 @@ fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
             }
             if v.installed && !v.detail.is_empty() {
                 ui.label(theme::faint_label(v.detail.clone()));
+            }
+            if v.report.is_some() && ui.link("What the last update did with your edits").clicked() {
+                app.patch_report = Some(v.name.clone());
+                ui.close();
             }
         }
         ui.separator();

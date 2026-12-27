@@ -31,10 +31,23 @@ patch…* takes a patch file from your PC.
 
 ### When a patch is updated
 
-An update rebuilds the version from the new patch. Your edits on the old one are carried over: files
-you did not touch come from the new patch, and in a file you both changed, your changed parts stay
-and the rest is updated. Where both changed the same part, yours is kept and the import says so. The
-files from before are kept in `versions/<name>/mod_before_update/`.
+DQXI Studio looks for new releases of the patch you use when it starts and shows what is new. You
+start the update yourself. *Help > Search for updates* looks again.
+
+An update rebuilds the version from the new patch and carries your edits over:
+
+- Texts are compared line by line, tables value by value, conversations part by part.
+- What you did not change comes from the new patch.
+- Where you and the new patch changed the same thing, yours stays. A list shows both afterwards, and
+  the game menu brings it back.
+- A file that cannot be merged (a picture both changed, for example) stays as you made it and is in
+  the list.
+- `code.bin` is merged unless both changed the same instructions.
+- Game files you changed outside the editor (`game_data/`, `game_assets/`, `asm/`) are copied to
+  `versions/<name>/changed_by_hand/` first, because the update replaces them.
+
+Your mod files from before the update are kept in `versions/<name>/mod_before_update/`. If an update
+fails, the version you had is put back.
 
 ### Previews
 
@@ -132,7 +145,7 @@ that changed the executable, `apply` refuses until you revert or redo them.
 The import switches to `original`, reads the patch and checks every source file against your
 retail extraction. It then derives everything again and switches back to `en` if that was
 active. Files the new patch no longer changes simply return to retail. An import takes about two
-minutes. A switch takes about 40 seconds.
+minutes. A switch takes 10 to 40 seconds.
 
 Other sources work too: `--from <file>` accepts a `.dq11patch`, a LayeredFS zip or folder
 (`luma/titles/<title id>/romfs` + `code.bin`/`code.ips`), or a patched `.3ds` (slow). The
@@ -142,7 +155,9 @@ example `import beta --from DQXI_EN_beta.dq11patch`.
 ## Safety
 
 - A switch first checks every tracked file. If one was changed by hand since the last switch,
-  it stops and lists them (`--force` overwrites). Put edits in `mod/` instead.
+  the command line stops and lists them. `--set-aside` copies them to
+  `versions/<name>/changed_by_hand/` first, as DQXI Studio does, and `--force` overwrites them. Put
+  edits in `mod/` instead.
 - An interrupted switch is recorded in `versions/active.json`. Run the same `use` command again
   to finish it.
 - `DQXI_GAME_VERSION=<name>` overrides which version the Python tools *think* is active. It

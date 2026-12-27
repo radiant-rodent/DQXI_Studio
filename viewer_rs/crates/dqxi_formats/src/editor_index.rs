@@ -2,7 +2,7 @@
 //! `tools/slot_info.py` (all under `game_assets/maps/`).
 
 use crate::extract::write_text;
-use crate::json::{dumps_compact, dumps_with_indent, load_file, Py};
+use crate::json::{dumps_compact, dumps_with_indent, load_each, load_file, Py};
 use crate::table::{Schemas, Table, Val};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -201,10 +201,12 @@ fn scene_files(dir: &Path, prefix: &str, exact: bool) -> Vec<PathBuf> {
 pub fn drop_row_users(root: &Path) -> Result<String, String> {
     let dir = maps(root);
     let mut users: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for f in scene_files(&dir, "scene", false) {
-        let level = f.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
-        walk_drop_rows(&load_file(&f)?, &level, &mut users);
-    }
+    let files = scene_files(&dir, "scene", false);
+    load_each(&files, |i, doc| {
+        let level = files[i].parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        walk_drop_rows(&doc?, &level, &mut users);
+        Ok(())
+    })?;
     let mut rows = Py::dict();
     for (r, u) in &users {
         rows.set(&r.to_string(), Py::List(u.iter().map(|s| Py::Str(s.clone())).collect()));
@@ -231,9 +233,10 @@ pub fn slot_info(root: &Path) -> Result<String, String> {
     }
     let mut exits_in: HashMap<String, i64> = HashMap::new();
     // MAPS.glob("*/scene.json"): order does not matter for counting
-    for scene in scene_files(&dir, "scene", true) {
-        let Ok(doc) = load_file(&scene) else { continue };
-        let here = scene.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    let scenes = scene_files(&dir, "scene", true);
+    load_each(&scenes, |i, doc| {
+        let Ok(doc) = doc else { return Ok(()) };
+        let here = scenes[i].parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let objs = doc.get("objects").and_then(Py::as_list).unwrap_or(&[]);
         for o in objs {
             if o.get("kind").and_then(Py::as_str) != Some("exit") {
@@ -252,7 +255,8 @@ pub fn slot_info(root: &Path) -> Result<String, String> {
                     *exits_in.entry(level.clone()).or_default() += 1;
                 }
         }
-    }
+        Ok(())
+    })?;
     let taken: BTreeSet<String> = match load_file(&root.join("editor_projects").join("level_map_overrides.json")) {
         Ok(Py::Dict(d)) => d.into_iter().map(|(k, _)| k).collect(),
         Ok(Py::List(l)) => l.into_iter().filter_map(|v| if let Py::Str(s) = v { Some(s) } else { None }).collect(),

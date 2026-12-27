@@ -17,7 +17,10 @@ pub fn location_label(loc: &str) -> String {
         .filter_map(|s| s.parse().ok())
         .collect();
     let n = |i: usize| nums.get(i).map(|v| v + 1).unwrap_or(1);
-    if loc.starts_with("talk[") {
+    if loc.contains("]/call[") {
+        // said in passing, without a conversation
+        format!("Conversation {}, short line {}", n(0), n(1))
+    } else if loc.starts_with("talk[") {
         let variant = nums.get(1).copied().unwrap_or(0);
         let mut out = format!("Conversation {}, line {}", n(0), n(2));
         if variant > 0 {
@@ -200,6 +203,7 @@ mod tests {
         assert_eq!(location_label("block[3]/line[0]"), "Message 4, line 1");
         assert_eq!(location_label("row[7].0"), "Entry 8");
         assert_eq!(location_label("text@0x1564"), "Loose line");
+        assert_eq!(location_label("talk[3]/call[0]"), "Conversation 4, short line 1");
     }
 
     #[test]

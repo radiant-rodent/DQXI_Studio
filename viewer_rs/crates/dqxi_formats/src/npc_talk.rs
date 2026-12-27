@@ -596,11 +596,8 @@ fn scenarios(root: &Path, scripts: &[(String, Vec<String>)]) -> R<Py> {
 // ---------------------------------------------------------------------------------------------- stagers
 
 fn save_mod(root: &Path, key: &str) -> R<String> {
-    let mut text_json = root.join("build").join("text_edits").join(format!("{key}.json"));
-    if !text_json.exists() {
-        text_json = root.join("game_assets").join("text").join("banks").join(format!("{key}.json"));
-    }
-    match crate::text::cmd_save_mod(root, key, &text_json, None) {
+    // the texts as they are in the mod by now, not as they were in some earlier save
+    match crate::text::save_mod_texts(root, key) {
         Ok(lines) => Ok(lines.iter().map(|l| format!("{l}\n")).collect()),
         Err(e) => Err(Exit::Sys(e)),
     }

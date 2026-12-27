@@ -14,6 +14,10 @@ pub struct VersionInfo {
     pub installed: bool,
     /// a newer patch than the imported one: its release tag, or "" for a changed file
     pub newer: Option<String>,
+    /// the release that is imported, when it came from one
+    pub have: String,
+    /// what the last update did with the user's edits, when there is something to look at
+    pub report: Option<dqxi_formats::game_version::UpdateReport>,
     /// importing it downloads the newest release
     pub online: bool,
     /// which patch is imported: release and date
@@ -103,6 +107,8 @@ impl GameVersions {
                 list.push(VersionInfo {
                     label: builtin(&name).unwrap_or_else(|| m["label"].as_str().unwrap_or(&name).to_string()),
                     detail: [release, &format!("imported {day}")].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", "),
+                    report: dqxi_formats::game_version::UpdateReport::load(root, &name).filter(|r| r.needs_a_look()),
+                    have: release.to_string(),
                     name,
                     installed: true,
                     newer,

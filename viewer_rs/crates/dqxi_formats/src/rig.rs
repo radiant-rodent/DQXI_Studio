@@ -51,6 +51,12 @@ pub fn mul(a: &M43, b: &M43) -> M43 {
     o
 }
 
+/// Turns and moves without squashing: every length stays between about half and double.
+pub fn nearly_rigid(m: &M43) -> bool {
+    let (x, y, z) = (row(m, 0), row(m, 1), row(m, 2));
+    [x, y, z].iter().all(|r| (0.36..=3.0).contains(&dot(*r, *r))) && [(x, y), (y, z), (x, z)].iter().all(|(a, b)| dot(*a, *b).abs() < 0.05)
+}
+
 /// NaN everywhere when the matrix has no inverse (like Matrix4x4.Invert)
 pub fn invert(m: &M43) -> M43 {
     let d: [f64; 12] = m.map(f64::from);
@@ -508,7 +514,9 @@ pub struct Plan {
 impl Plan {
     pub fn new(bones: &[Bone], bind: &[M43], animated: &HashSet<usize>) -> Plan {
         let nb = bones.len();
-        let is = |i: i32| i >= 0 && animated.contains(&(i as usize));
+        let mut moving = vec![false; nb];
+        animated.iter().filter(|i| **i < nb).for_each(|i| moving[*i] = true);
+        let is = |i: i32| i >= 0 && moving[i as usize];
         let mut par = vec![-1; nb];
         let mut tg: Vec<Vec<usize>> = vec![vec![]; nb];
         for i in 0..nb {

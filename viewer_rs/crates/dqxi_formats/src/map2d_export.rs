@@ -1120,9 +1120,9 @@ pub fn export(root: &Path, log: &dyn Fn(String)) -> R<()> {
     let t = tables(&p)?;
     let has_times = |l: &str| maps.get(l).is_some_and(|r| !r.times.is_empty());
     let scene_dirs = names_sorted(&p.scenes, |q| q.join("scene.json").is_file());
-    let docs: Vec<(String, Option<String>)> = scene_dirs
+    let written: Vec<bool> = scene_dirs
         .par_iter()
-        .map(|level| -> R<(String, Option<String>)> {
+        .map(|level| -> R<bool> {
             let mut bg = if has_times(level) { Some(level.clone()) } else { None };
             if bg.is_none() {
                 if let Some(d) = donors.get(level).filter(|d| has_times(d)) {
@@ -1141,7 +1141,7 @@ pub fn export(root: &Path, log: &dyn Fn(String)) -> R<()> {
             }
             let objs = objects(&p, &t, level)?;
             if bg.is_none() && objs.is_empty() {
-                return Ok((level.clone(), None));
+                return Ok(false);
             }
             let m = bg.as_ref().and_then(|b| maps.get(b));
             let mut doc = Py::dict();
@@ -1154,16 +1154,11 @@ pub fn export(root: &Path, log: &dyn Fn(String)) -> R<()> {
                 .set("source", format!("game_data/packs/level2d/{level}/level2d.bxon"))
                 .set("collision", Py::List(collision(&p, level)))
                 .set("objects", Py::List(objs));
-            Ok((level.clone(), Some(dumps_with_indent(&doc, 1))))
+            write_text(&p.scenes.join(level).join("scene2d.json"), &dumps_with_indent(&doc, 1)).map_err(|e| e.to_string())?;
+            Ok(true)
         })
         .collect::<R<_>>()?;
-    let mut written = 0;
-    for (level, text) in docs {
-        if let Some(text) = text {
-            write_text(&p.scenes.join(&level).join("scene2d.json"), &text).map_err(|e| e.to_string())?;
-            written += 1;
-        }
-    }
+    let written = written.iter().filter(|w| **w).count();
     log(format!("wrote {written} scene2d.json files and game_assets/maps/sprites2d.json"));
     Ok(())
 }

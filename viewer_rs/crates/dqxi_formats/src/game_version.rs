@@ -1,6 +1,7 @@
 //! Game versions: work on the retail game or on a patched one (the English translation).
 //! Port of `tools/game_version.py`.
 
+use crate::merge::Clash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
@@ -21,6 +22,8 @@ pub const ORIGINAL: &str = "original";
 pub const EN_LABEL: &str = "AI-assisted English";
 pub const BASE: u32 = 0x0010_0000;
 const MOD_STASHED: [&str; 2] = ["romfs", "code"];
+/// Folders of `build/` that belong to those edits, so to a version too.
+const MOD_BUILD: [&str; 6] = ["text_edits", "npc_structure", "npc_conditions", "mod_tables", "table_edits", "script_edits"];
 const PAD_SEGMENTS: [(&str, u32, usize); 3] = [
     ("text", 0x0072_403C, 4036),
     ("rodata", 0x0079_AA18, 1512),
@@ -143,11 +146,23 @@ pub fn put_blob(root: &Path, data: &[u8]) -> Result<String, String> {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        let tmp = path.with_extension("tmp");
+        // several threads may store the same content
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let tmp = path.with_extension(format!("{}.tmp", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         fs::write(&tmp, data).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            if !path.is_file() {
+                return Err(e.to_string());
+            }
+        }
     }
     Ok(digest)
+}
+
+/// Whether the file holds exactly `data`; one of another size is not even opened.
+fn is_content(path: &Path, data: &[u8]) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == data.len() as u64) && fs::read(path).is_ok_and(|b| b == data)
 }
 
 fn place(root: &Path, rel: &str, digest: Option<&str>) -> Result<(), String> {
@@ -173,6 +188,21 @@ fn place(root: &Path, rel: &str, digest: Option<&str>) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+/// `work` for every item on all cores, results in order; `phase` is shown as the progress.
+fn in_parallel<T: Sync, R: Send>(phase: &str, items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let done = AtomicUsize::new(0);
+    set_progress(phase, 0, items.len());
+    crate::extract::par_in_order(items, |item| {
+        let r = work(item);
+        let n = done.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_multiple_of(64) {
+            set_progress(phase, n, items.len());
+        }
+        r
+    })
 }
 
 fn thousands(n: usize) -> String {
@@ -493,7 +523,23 @@ pub fn progress() -> Option<(String, usize, usize)> {
     PROGRESS.lock().ok().and_then(|g| g.clone())
 }
 
+/// With `DQXI_TIMING` set, says on stderr how long each part took.
+pub(crate) fn timing(part: &str) {
+    static LAST: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
+    if std::env::var_os("DQXI_TIMING").is_none() {
+        return;
+    }
+    let Ok(mut last) = LAST.lock() else { return };
+    if last.as_ref().is_some_and(|(p, _)| p == part) {
+        return;
+    }
+    if let Some((p, t)) = last.replace((part.to_string(), std::time::Instant::now())) {
+        eprintln!("[{:7.2}s] {p}", t.elapsed().as_secs_f64());
+    }
+}
+
 fn set_progress(phase: &str, done: usize, total: usize) {
+    timing(phase);
     if let Ok(mut g) = PROGRESS.lock() {
         *g = Some((phase.to_string(), done, total));
     }
@@ -506,7 +552,45 @@ pub fn clear_progress() {
     }
 }
 
+/// What a switch does with game files that were changed outside the editor.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OnChange {
+    Refuse,
+    Overwrite,
+    /// copies them to `versions/<name>/changed_by_hand/` first
+    SetAside,
+}
+
+fn aside_dir(root: &Path, name: &str) -> PathBuf {
+    versions_dir(root).join(name).join("changed_by_hand")
+}
+
 pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(String, usize), String> {
+    let on = if force { OnChange::Overwrite } else { OnChange::Refuse };
+    switch_with(root, target, on, quiet).map(|(msg, n, _)| (msg, n))
+}
+
+/// Returns the message, the number of files swapped and the files that were set aside.
+pub fn switch_with(root: &Path, target: &str, on: OnChange, quiet: bool) -> Result<(String, usize, Vec<String>), String> {
+    let st = state(root);
+    let there = active(root) == target && st.get("switching_to").is_none();
+    let mut res = swap_files(root, target, on, quiet)?;
+    if !there {
+        res.0.insert_str(0, &renew_names(root, quiet));
+    }
+    Ok(res)
+}
+
+/// The name lists for the version in place; returns a warning when that failed.
+fn renew_names(root: &Path, quiet: bool) -> String {
+    match refresh_derived(root) {
+        Err(e) if !quiet => format!("warning: not regenerated: {e}\n"),
+        _ => String::new(),
+    }
+}
+
+/// [`switch_with`] without the name lists, for an import: it puts another version in place at the end.
+fn swap_files(root: &Path, target: &str, on: OnChange, quiet: bool) -> Result<(String, usize, Vec<String>), String> {
     let names = installed(root);
     if !names.iter().any(|n| n == target) {
         return Err(format!("unknown version '{target}'; installed: {}", names.join(", ")));
@@ -528,7 +612,7 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     }
     if current == target && resuming.is_none() {
         let msg = if quiet { String::new() } else { format!("already on '{target}'\n") };
-        return Ok((msg, 0));
+        return Ok((msg, 0, Vec::new()));
     }
 
     let mut tracked: BTreeSet<String> = BTreeSet::new();
@@ -540,13 +624,10 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
         }
     }
 
+    let tracked: Vec<String> = tracked.into_iter().collect();
+    let have = in_parallel("Checking the game files", &tracked, |rel| sha_file(&root.join(rel)));
     let mut conflicts = Vec::new();
-    let total = tracked.len();
-    for (i, rel) in tracked.iter().enumerate() {
-        if i % 64 == 0 {
-            set_progress("Checking the game files", i, total);
-        }
-        let have = sha_file(&root.join(rel));
+    for (rel, have) in tracked.iter().zip(&have) {
         let e_cur = expected(rel, &current, &manifests);
         let e_tgt = expected(rel, target, &manifests);
         let e_res = resuming.as_deref().map(|r| expected(rel, r, &manifests));
@@ -557,7 +638,18 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
             conflicts.push(rel.clone());
         }
     }
-    if !conflicts.is_empty() && !force {
+    let mut aside = Vec::new();
+    if on == OnChange::SetAside {
+        let stamp = now_iso().replace(':', "-");
+        // a file that is gone is only put back
+        for rel in conflicts.iter().filter(|rel| root.join(rel).is_file()) {
+            let to = aside_dir(root, &current).join(&stamp).join(rel);
+            fs::create_dir_all(to.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
+            fs::copy(root.join(rel), &to).map_err(|e| format!("{rel}: {e}"))?;
+            aside.push(rel.clone());
+        }
+    }
+    if !conflicts.is_empty() && on == OnChange::Refuse {
         let shown: Vec<&str> = conflicts.iter().take(40).map(String::as_str).collect();
         let more = if conflicts.len() > 40 {
             format!("\n  ... and {} more", conflicts.len() - 40)
@@ -565,7 +657,7 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
             String::new()
         };
         return Err(format!(
-            "{} tracked file(s) were changed since version '{}' was put in place:\n  {}{}\nRegenerate them, put your edits in mod/, or rerun with --force to overwrite.",
+            "{} tracked file(s) were changed since version '{}' was put in place:\n  {}{}\nRegenerate them, put your edits in mod/, or rerun with --set-aside (keeps a copy) or --force (overwrites them).",
             conflicts.len(),
             current,
             shown.join("\n  "),
@@ -579,33 +671,34 @@ pub fn switch(root: &Path, target: &str, force: bool, quiet: bool) -> Result<(St
     mid.insert("since".into(), Value::String(now_iso()));
     write_json_indent1(&state_path(root), &Value::Object(mid))?;
 
-    let mut changed = 0usize;
-    for (i, rel) in tracked.iter().enumerate() {
-        if i % 64 == 0 {
-            set_progress("Swapping the game files", i, total);
-        }
-        let want = expected(rel, target, &manifests);
-        if sha_file(&root.join(rel)).as_deref() != want {
-            place(root, rel, want)?;
-            changed += 1;
-        }
-    }
+    let swap: Vec<(&String, Option<&str>)> = tracked
+        .iter()
+        .zip(&have)
+        .filter_map(|(rel, have)| {
+            let want = expected(rel, target, &manifests);
+            (have.as_deref() != want).then_some((rel, want))
+        })
+        .collect();
+    in_parallel("Swapping the game files", &swap, |(rel, want)| place(root, rel, *want)).into_iter().collect::<Result<Vec<()>, _>>()?;
+    let changed = swap.len();
     set_progress("Swapping the mod workspace", 0, 0);
     swap_mod(root, &current, target)?;
     write_json_indent1(&state_path(root), &json!({"active": target, "since": now_iso()}))?;
 
     let mut out = String::new();
-    if let Err(e) = refresh_derived(root)
-        && !quiet {
-            out.push_str(&format!("warning: not regenerated: {e}\n"));
-        }
+    timing("switched");
     if !quiet {
         out.push_str(&format!(
             "switched '{current}' -> '{target}': {} file(s) swapped, mod workspace swapped\n",
             thousands(changed)
         ));
     }
-    Ok((out, changed))
+    if !quiet {
+        for f in &aside {
+            out.push_str(&format!("  changed by hand, copied to versions/{current}/changed_by_hand: {f}\n"));
+        }
+    }
+    Ok((out, changed, aside))
 }
 
 /// Adds the pictures of the files each imported version changed, for versions imported before the import wrote
@@ -666,9 +759,15 @@ fn refresh_derived(root: &Path) -> Result<(), String> {
     crate::catalogs::build_model_names(root, &|_| {}).map_err(|e| format!("model_names.json: {e}"))?;
     crate::editor_index::item_catalog(root, None).map_err(|e| format!("item_catalog.json: {e}"))?;
     set_progress("Updating level names", 0, 0);
+    crate::map_index::entity_models(root).map_err(|e| format!("entity_models.json: {e}"))?;
     crate::map_index::level_labels(root).map_err(|e| format!("level_labels.json: {e}"))?;
+    let music = crate::tools::run(root, "level_music", &["bgm-list".into()], None);
+    if music.code != 0 {
+        return Err(format!("bgm_names.json: {}", music.stderr.trim()));
+    }
     set_progress("Updating table and layout names", 0, 0);
     crate::table_titles::build(root).map_err(|e| format!("table_titles.json: {e}"))?;
+    timing("layout catalog");
     crate::layout_catalog::build(root).map_err(|e| format!("layout_catalog.json: {e}"))?;
     Ok(())
 }
@@ -691,10 +790,11 @@ fn swap_mod(root: &Path, current: &str, target: &str) -> Result<(), String> {
     let mod_dir = root.join("mod");
     let out_dir = versions_dir(root).join(current).join("mod");
     let in_dir = versions_dir(root).join(target).join("mod");
-    for part in MOD_STASHED {
-        let live = mod_dir.join(part);
+    let build = |n: &str| versions_dir(root).join(n).join("mod_build");
+    let parts = MOD_STASHED.iter().map(|p| (mod_dir.join(p), out_dir.join(p), in_dir.join(p)));
+    let work = MOD_BUILD.iter().map(|p| (root.join("build").join(p), build(current).join(p), build(target).join(p)));
+    for (live, dst, src) in parts.chain(work) {
         if live.exists() && dir_has_any_entry(&live) {
-            let dst = out_dir.join(part);
             if dst.exists() {
                 fs::remove_dir_all(&dst).map_err(|e| e.to_string())?;
             }
@@ -705,7 +805,6 @@ fn swap_mod(root: &Path, current: &str, target: &str) -> Result<(), String> {
         } else if live.exists() {
             fs::remove_dir_all(&live).map_err(|e| e.to_string())?;
         }
-        let src = in_dir.join(part);
         if src.exists() {
             if let Some(p) = live.parent() {
                 fs::create_dir_all(p).map_err(|e| e.to_string())?;
@@ -714,7 +813,7 @@ fn swap_mod(root: &Path, current: &str, target: &str) -> Result<(), String> {
         }
     }
     fs::create_dir_all(mod_dir.join("romfs")).map_err(|e| e.to_string())?;
-    Ok(())
+    crate::modfs::refresh_mirror(root)
 }
 
 // --------------------------------------------------------------------------- reading a patch
@@ -1104,7 +1203,7 @@ impl Changes {
                 self.new.insert(rel, None);
             }
             Some(d) => {
-                if old.is_file() && sha_file(&old).as_deref() == Some(sha(&d).as_str()) {
+                if is_content(&old, &d) {
                     self.new.remove(&rel);
                     return;
                 }
@@ -1175,14 +1274,16 @@ fn derive_game_data(
     report: &mut Map<String, Value>,
 ) -> Result<Vec<String>, String> {
     let romfs = root.join("game_data").join("romfs");
-    let mut members_changed = Vec::new();
-    for (p, data) in files {
+    let files: Vec<(&String, &Vec<u8>)> = files.iter().collect();
+    let parts = in_parallel("Comparing with the original game", &files, |(p, data)| -> Result<(Changes, Vec<String>), String> {
+        let (mut changes, mut members_changed) = (Changes::new(), Vec::new());
+        let ch = &mut changes;
         let rel = safe_rel_posix(p);
         let romfs_rel = format!("game_data/romfs/{rel}");
-        ch.set(root, &romfs_rel, Some(data.clone()));
+        ch.set(root, &romfs_rel, Some(data.to_vec()));
         if !p.ends_with(".pack") {
             members_changed.push(romfs_rel);
-            continue;
+            return Ok((changes, members_changed));
         }
         let stem = rel.strip_suffix(".pack").unwrap_or(&rel);
         let target = format!("game_data/packs/{stem}");
@@ -1217,6 +1318,13 @@ fn derive_game_data(
             let txt = serde_json::to_string_pretty(&Value::Object(meta)).unwrap();
             ch.set(root, &format!("{target}/_pack.json"), Some(txt.into_bytes()));
         }
+        Ok((changes, members_changed))
+    });
+    let mut members_changed = Vec::new();
+    for part in parts {
+        let (changes, members) = part?;
+        ch.new.extend(changes.new);
+        members_changed.extend(members);
     }
     report.insert("members_changed".into(), Value::from(members_changed.len()));
     Ok(members_changed)
@@ -1225,18 +1333,22 @@ fn derive_game_data(
 fn derive_assets(root: &Path, member_paths: &[String], tmp: &Path, report: &mut Map<String, Value>) {
     let mut errors: Vec<String> = Vec::new();
     let mut done: BTreeMap<String, usize> = BTreeMap::new();
-    let mut maps_cache: Option<crate::bch::Maps> = None;
+    let maps_cache: std::sync::OnceLock<Result<crate::bch::Maps, String>> = std::sync::OnceLock::new();
+    let level_changed = std::sync::Mutex::new(BTreeSet::new());
 
-    let arc_members: Vec<String> = member_paths.iter().filter(|p| p.starts_with("game_data/arcs/")).cloned().collect();
-    for rel in member_paths.iter().chain(arc_members.iter()) {
+    // every source has files of its own to write
+    let mut seen = HashSet::new();
+    let sources: Vec<&String> = member_paths.iter().filter(|p| seen.insert(p.as_str())).collect();
+    let results = in_parallel("Converting the changed assets", &sources, |rel| {
+        let rel = rel.as_str();
         let src = root.join(rel);
         if !src.is_file() {
-            continue;
+            return Ok(None);
         }
         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let drel = rel.strip_prefix("game_data/").unwrap_or(rel);
         let drel_path = Path::new(drel);
-        let res: Result<Option<&str>, String> = (|| match ext.as_str() {
+        let res: Result<Option<&'static str>, String> = (|| match ext.as_str() {
             "bflim" => {
                 let raw = fs::read(&src).map_err(|e| e.to_string())?;
                 let out = tmp.join("game_assets/textures").join(drel_path).with_extension("png");
@@ -1275,12 +1387,9 @@ fn derive_assets(root: &Path, member_paths: &[String], tmp: &Path, report: &mut 
                 let raw = fs::read(&src).map_err(|e| e.to_string())?;
                 let table = crate::bxon::Bxon::parse(&raw)?;
                 let payload = if matches!(table.type_name.as_str(), "Level3DBin" | "Level2DBin" | "LevelDMapBin") {
-                    report
-                        .entry("warnings")
-                        .or_insert_with(|| Value::Array(Vec::new()))
-                        .as_array_mut()
-                        .unwrap()
-                        .push(Value::String(format!("{rel}: level data changed; maps/ not regenerated")));
+                    if let Ok(mut l) = level_changed.lock() {
+                        l.insert(rel.to_string());
+                    }
                     crate::json::dumps_indent2_utf8(&table.to_py())
                 } else {
                     crate::json::dumps_indent2_utf8(&crate::bxon::StructDecoder::new(&raw)?.decode()?)
@@ -1293,12 +1402,10 @@ fn derive_assets(root: &Path, member_paths: &[String], tmp: &Path, report: &mut 
                 Ok(Some("tables"))
             }
             "bch" => {
-                if maps_cache.is_none() {
-                    maps_cache = Some(crate::bch::Maps::load(&root.join("game_assets").join("models"))?);
-                }
+                let maps = maps_cache.get_or_init(|| crate::bch::Maps::load(&root.join("game_assets").join("models"))).as_ref()?;
                 let data_dir = root.join("game_data");
                 let assets_dir = tmp.join("game_assets");
-                if crate::convert::convert_model(root, &data_dir, &assets_dir, &src, maps_cache.as_ref().unwrap())?.is_some() {
+                if crate::convert::convert_model(root, &data_dir, &assets_dir, &src, maps)?.is_some() {
                     return Ok(Some("models"));
                 }
                 let raw = fs::read(&src).map_err(|e| e.to_string())?;
@@ -1312,11 +1419,19 @@ fn derive_assets(root: &Path, member_paths: &[String], tmp: &Path, report: &mut 
             }
             _ => Ok(None),
         })();
+        res
+    });
+    for (rel, res) in sources.iter().zip(results) {
         match res {
             Ok(Some(kind)) => *done.entry(kind.into()).or_insert(0) += 1,
             Ok(None) => {}
             Err(e) => errors.push(format!("{rel}: {e}")),
         }
+    }
+    let level_changed = level_changed.into_inner().unwrap_or_default();
+    if !level_changed.is_empty() {
+        let w = report.entry("warnings").or_insert_with(|| Value::Array(Vec::new())).as_array_mut().unwrap();
+        w.extend(level_changed.iter().map(|rel| Value::String(format!("{rel}: level data changed; maps/ not regenerated"))));
     }
     let done_map: Map<String, Value> = done.into_iter().map(|(k, v)| (k, Value::from(v))).collect();
     report.insert("assets".into(), Value::Object(done_map));
@@ -1378,8 +1493,9 @@ fn derive_asm(root: &Path, code: &[u8], ch: &mut Changes, report: &mut Map<Strin
         fs::write(&patched_bin, code).map_err(|e| e.to_string())?;
         let dir_a = td.join("a");
         let dir_b = td.join("b");
-        crate::disasm::disassemble(&retail_code_path(root), &dir_a, &|_| {}).map_err(|e| e.to_string())?;
-        crate::disasm::disassemble(&patched_bin, &dir_b, &|_| {}).map_err(|e| e.to_string())?;
+        let run = |code: &Path, out: &Path| crate::disasm::disassemble(code, out, &|_| {}).map_err(|e| e.to_string());
+        let (a, b) = rayon::join(|| run(&retail_code_path(root), &dir_a), || run(&patched_bin, &dir_b));
+        a.and(b)?;
         let mut files_b = Vec::new();
         walk_files(&dir_b, &mut files_b);
         let mut n = 0usize;
@@ -1834,12 +1950,8 @@ fn gc_store(root: &Path) {
     }
     let mut all = Vec::new();
     walk_files(&sdir, &mut all);
-    for p in all {
-        if let Some(name) = p.file_name().and_then(|n| n.to_str())
-            && !keep.contains(name) {
-                let _ = fs::remove_file(&p);
-            }
-    }
+    all.retain(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| !keep.contains(n)));
+    crate::extract::par_in_order(&all, |p| fs::remove_file(p).is_ok());
 }
 
 /// The newest released patch file of a version; without a connection the last one downloaded.
@@ -1866,21 +1978,64 @@ pub fn from_release(root: &Path, name: &str) -> bool {
     crate::online::repo(name).is_some() && (name == crate::wtt::NAME || !local())
 }
 
+/// What an update of a patch did with the user's work (`versions/<name>/last_update.json`).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct UpdateReport {
+    pub from: String,
+    pub to: String,
+    /// edited files that got the new patch's changes
+    pub carried: Vec<String>,
+    /// what both sides changed: the user's version was kept
+    pub kept: Vec<Clash>,
+    /// game files changed outside the editor, now in `aside`
+    pub changed_by_hand: Vec<String>,
+    /// folders (from the project root) with the files as they were; empty when there are none
+    pub backup: String,
+    pub aside: String,
+}
+
+impl UpdateReport {
+    fn path(root: &Path, name: &str) -> PathBuf {
+        versions_dir(root).join(name).join("last_update.json")
+    }
+
+    pub fn load(root: &Path, name: &str) -> Option<UpdateReport> {
+        serde_json::from_value(read_json(&Self::path(root, name))?).ok()
+    }
+
+    /// Whether there is something the user should look at.
+    pub fn needs_a_look(&self) -> bool {
+        !self.kept.is_empty() || !self.changed_by_hand.is_empty()
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.carried.iter().map(|f| format!("carried over: {f}")).collect();
+        out.extend(self.kept.iter().map(|c| match c.what.as_str() {
+            "" => format!("both changed a text in {}, yours was kept: {:?} (new patch: {:?})", c.file, c.yours, c.theirs),
+            what => format!("both changed {what} ({}), yours was kept", c.file),
+        }));
+        out.extend(self.changed_by_hand.iter().map(|f| format!("changed by hand, now in {}: {f}", self.aside)));
+        out
+    }
+}
+
 /// Carries the edits in a version's stashed mod/ over to a newer patch: a file edited on the old patch gets
 /// the parts the new patch changed, unless both changed the same part (then the edit stays and is reported).
-fn rebase_mod(root: &Path, name: &str, old: &Value, old_code: Option<&[u8]>, files: &BTreeMap<String, Vec<u8>>, code: Option<&[u8]>) -> Vec<String> {
+fn rebase_mod(root: &Path, name: &str, old: &Value, old_code: Option<&[u8]>, files: &BTreeMap<String, Vec<u8>>, code: Option<&[u8]>, report: &mut UpdateReport) {
     let dir = versions_dir(root).join(name).join("mod");
-    let mut notes = Vec::new();
     let mut edits = Vec::new();
     let romfs = dir.join("romfs");
     walk_files(&romfs, &mut edits);
     let backup = versions_dir(root).join(name).join("mod_before_update").join(now_iso().replace(':', "-"));
+    let shown = backup.strip_prefix(root).unwrap_or(&backup).to_string_lossy().replace('\\', "/");
     let save = |rel: &Path, old: &[u8], new: &[u8]| -> Result<(), String> {
         let keep = backup.join(rel);
         fs::create_dir_all(keep.parent().unwrap_or(&backup)).map_err(|e| e.to_string())?;
         fs::write(&keep, old).map_err(|e| e.to_string())?;
         fs::write(dir.join(rel), new).map_err(|e| e.to_string())
     };
+    let mut merged_packs = Vec::new();
     for p in edits {
         let rel = p.strip_prefix(&romfs).unwrap_or(&p).to_string_lossy().replace('\\', "/");
         let key = format!("game_data/romfs/{rel}");
@@ -1895,40 +2050,106 @@ fn rebase_mod(root: &Path, name: &str, old: &Value, old_code: Option<&[u8]>, fil
             continue;
         }
         let mut clash = Vec::new();
-        let merged = crate::pack::merge(&was, &edit, &now, &mut clash);
-        match merged {
-            Ok(data) => {
-                if data != edit && let Err(e) = save(&Path::new("romfs").join(&rel), &edit, &data) {
-                    notes.push(format!("{rel}: {e}"));
-                }
-                notes.extend(clash.into_iter().map(|m| format!("{rel}: you and the new patch both changed {m}; your version was kept")));
+        let data = match crate::pack::merge(&was, &edit, &now, &mut clash) {
+            Ok(data) => data,
+            Err(_) => {
+                clash = vec![Clash::new("the whole file")];
+                edit.clone()
             }
-            Err(e) => notes.push(format!("{rel}: kept as you edited it, without the new patch's changes ({e})")),
+        };
+        if data != edit {
+            if let Err(e) = save(&Path::new("romfs").join(&rel), &edit, &data) {
+                clash = vec![Clash::new(format!("the file, which could not be written ({e})"))];
+            } else {
+                report.carried.push(rel.clone());
+                report.backup = shown.clone();
+                merged_packs.push((rel.clone(), data));
+            }
         }
+        report.kept.extend(clash.into_iter().map(|c| Clash { file: if c.file.is_empty() { rel.clone() } else { format!("{rel}: {}", c.file) }, ..c }));
     }
+    renew_working_copies(&versions_dir(root).join(name).join("mod_build"), &backup, &merged_packs);
+
     let file = dir.join("code").join("code.bin");
     if let Ok(edit) = fs::read(&file) {
         let retail = fs::read(retail_code_path(root)).unwrap_or_default();
         let (was, now) = (old_code.unwrap_or(&retail), code.unwrap_or(&retail));
-        if was != now && was.len() == edit.len() && now.len() == edit.len() {
+        if was != now {
             let mine = runs(was, &edit, 0);
-            if mine.iter().all(|&(a, b)| was[a..b] == now[a..b]) {
+            let sizes = was.len() == edit.len() && now.len() == edit.len();
+            if sizes && mine.iter().all(|&(a, b)| was[a..b] == now[a..b]) {
                 let mut merged = now.to_vec();
                 for (a, b) in mine {
                     merged[a..b].copy_from_slice(&edit[a..b]);
                 }
                 if let Err(e) = save(Path::new("code/code.bin"), &edit, &merged) {
-                    notes.push(format!("code.bin: {e}"));
+                    report.kept.push(Clash { file: "code.bin".into(), ..Clash::new(format!("the file, which could not be written ({e})")) });
+                } else {
+                    report.carried.push("code.bin".into());
+                    report.backup = shown;
+                    // the edits now belong to the new patch's code
+                    let list = dir.join("code").join("edits.json");
+                    if let Some(Value::Object(mut e)) = read_json(&list) {
+                        e.insert("base_sha256".into(), Value::String(sha(now)));
+                        let _ = write_json_indent1(&list, &Value::Object(e));
+                    }
                 }
             } else {
-                notes.push("code.bin: you and the new patch changed the same game code. Your code.bin was kept, so it still has the old patch's code: redo your code edits to get the new one".into());
+                report.kept.push(Clash {
+                    file: "code.bin".into(),
+                    ..Clash::new("the same game code. Your code.bin still has the old patch's code: redo your code edits to get the new one")
+                });
             }
         }
     }
-    notes
 }
 
-pub fn import_version(
+/// The editor's working copies of what is in the mod (`build/`) follow the merged packs.
+fn renew_working_copies(build: &Path, backup: &Path, packs: &[(String, Vec<u8>)]) {
+    let Some(first) = MOD_BUILD.first() else { return };
+    // kept only to look at: the editor reads the texts from the mod
+    let texts = build.join(first);
+    if !packs.is_empty() && texts.is_dir() {
+        let _ = fs::create_dir_all(backup);
+        let _ = fs::rename(&texts, backup.join(first));
+    }
+    for (rel, data) in packs {
+        let Ok(p) = crate::pack::Pack::parse(data) else { continue };
+        let stem = rel.trim_end_matches(".pack");
+        for e in &p.entries {
+            let table = build.join("table_edits").join(stem).join(&e.name);
+            if table.is_file() {
+                let _ = fs::write(&table, p.data(e));
+            }
+            let models = build.join("npc_structure").join(format!("{}_{}.json", stem.replace('/', "_"), e.name.trim_end_matches(".bxon")));
+            if e.name == "npc_ie.bxon" && let Ok(old) = crate::json::load_file(&models) {
+                let mut new = crate::json::Py::dict();
+                for (c, model) in old.items() {
+                    let now = c.parse::<usize>().ok().and_then(|c| crate::text::dump_char(p.data(e), c).ok());
+                    new.set(c, now.unwrap_or_else(|| model.clone()));
+                }
+                let _ = fs::write(&models, crate::json::dumps_compact(&new, false));
+            }
+        }
+    }
+}
+
+/// Imports a patch as version `name`, or its newer release over the one that is there. If that fails, the
+/// version that was active before is put back.
+pub fn import_version(root: &Path, name: &str, source: Option<&Path>, label: Option<&str>, use_after: bool) -> Result<String, String> {
+    let before = active(root);
+    import_inner(root, name, source, label, use_after).map_err(|e| {
+        if before == ORIGINAL || active(root) == before {
+            return e;
+        }
+        match switch(root, &before, false, true) {
+            Ok(_) => e,
+            Err(back) => format!("{e}\n(and going back to '{before}' failed: {back})"),
+        }
+    })
+}
+
+fn import_inner(
     root: &Path,
     name: &str,
     source: Option<&Path>,
@@ -1971,11 +2192,16 @@ pub fn import_version(
         .unwrap_or_default(); // only the toolkit's own patch has notes about its code
 
     let mut out = String::new();
+    let mut done = UpdateReport::default();
     let previous = active(root);
     if previous != ORIGINAL || state(root).get("switching_to").is_some() {
         out.push_str(&format!("switching to 'original' first (was '{previous}')\n"));
-        let (msg, _) = switch(root, ORIGINAL, false, false)?;
+        let (msg, _, hand) = swap_files(root, ORIGINAL, OnChange::SetAside, false)?;
         out.push_str(&msg);
+        if !hand.is_empty() {
+            done.aside = aside_dir(root, &previous).strip_prefix(root).unwrap_or(root).to_string_lossy().replace('\\', "/");
+            done.changed_by_hand = hand;
+        }
     }
     out.push_str(&format!("reading {src_str} ...\n"));
     set_progress("Reading the patch", 0, 0);
@@ -1988,6 +2214,7 @@ pub fn import_version(
         files.len(),
         if code.is_some() { "changed" } else { "unchanged" }
     ));
+    timing("compare packs");
     let mut report = Map::new();
     let mut ch = Changes::new();
     let members = derive_game_data(root, &files, &mut ch, &mut report)?;
@@ -1996,15 +2223,21 @@ pub fn import_version(
         report["members_changed"].as_u64().unwrap_or(0)
     ));
 
-    let base_files: Vec<(String, Option<String>)> = ch.new.keys().map(|rel| (rel.clone(), sha_file(&root.join(rel)))).collect();
-    let mut staged: Vec<(String, Option<String>)> = Vec::with_capacity(ch.new.len());
-    for (rel, d) in &ch.new {
-        let dig = match d {
-            Some(bytes) => Some(put_blob(root, bytes)?),
-            None => None,
-        };
-        staged.push((rel.clone(), dig));
-    }
+    timing("hash and store");
+    let changes: Vec<(&String, &Option<Vec<u8>>)> = ch.new.iter().collect();
+    // the original stays in the store, so that it can be put back whatever happens
+    let base_files: Vec<(String, Option<String>)> = in_parallel("Storing the changed files", &changes, |(rel, _)| {
+        let p = root.join(rel);
+        let d = if p.is_file() { Some(put_blob(root, &fs::read(&p).map_err(|e| format!("{rel}: {e}"))?)?) } else { None };
+        Ok(((*rel).clone(), d))
+    })
+    .into_iter()
+    .collect::<Result<_, String>>()?;
+    let staged: Vec<(String, Option<String>)> = in_parallel("Storing the changed files", &changes, |(rel, d)| {
+        Ok(((*rel).clone(), d.as_ref().map(|bytes| put_blob(root, bytes)).transpose()?))
+    })
+    .into_iter()
+    .collect::<Result<_, String>>()?;
 
     let mut original_m = load_manifest(root, ORIGINAL)?;
     let old_m = read_json(&manifest_path(root, name));
@@ -2013,11 +2246,7 @@ pub fn import_version(
         let orig_files = original_m.get_mut("files").and_then(|v| v.as_object_mut()).unwrap();
         for (rel, d) in &base_files {
             if !orig_files.contains_key(rel) {
-                let val = match d {
-                    Some(_) => Value::String(put_blob(root, &fs::read(root.join(rel)).map_err(|e| e.to_string())?)?),
-                    None => Value::Null,
-                };
-                orig_files.insert(rel.clone(), val);
+                orig_files.insert(rel.clone(), d.clone().map_or(Value::Null, Value::String));
             }
         }
     }
@@ -2033,9 +2262,8 @@ pub fn import_version(
 
     let mut ch2 = Changes::new();
     let derive_res = (|| -> Result<(), String> {
-        for (rel, dig) in &staged {
-            place(root, rel, dig.as_deref())?;
-        }
+        timing("put patched files in place");
+        in_parallel("Preparing the changed files", &staged, |(rel, dig)| place(root, rel, dig.as_deref())).into_iter().collect::<Result<Vec<()>, _>>()?;
         out.push_str("  converting changed assets ...\n");
         set_progress("Converting the changed assets", 0, 0);
         let mut all_members = members.clone();
@@ -2051,19 +2279,26 @@ pub fn import_version(
         Ok(())
     })();
 
+    timing("put original files back");
     // Always restore retail game_data
-    for (rel, _) in &base_files {
-        let orig_dig = manifest_file(&original_m, rel).flatten();
-        let _ = place(root, rel, orig_dig);
-    }
+    in_parallel("Putting the original files back", &base_files, |(rel, _)| {
+        let _ = place(root, rel, manifest_file(&original_m, rel).flatten());
+    });
     write_json_indent1(&state_path(root), &json!({"active": ORIGINAL, "since": now_iso()}))?;
 
     if derive_res.is_ok() {
         let mut tmp_files = Vec::new();
         walk_files(&td, &mut tmp_files);
-        for f in tmp_files {
+        let made = in_parallel("Comparing the converted files", &tmp_files, |f| {
             let rel = f.strip_prefix(&td).unwrap().to_string_lossy().replace('\\', "/");
-            ch2.set(root, &rel, Some(fs::read(&f).map_err(|e| e.to_string())?));
+            let data = fs::read(f).map_err(|e| e.to_string())?;
+            let same = is_content(&root.join(&rel), &data);
+            Ok::<_, String>((rel, (!same).then_some(data)))
+        });
+        for r in made {
+            if let (rel, Some(data)) = r? {
+                ch2.new.insert(rel, Some(data));
+            }
         }
     }
     let _ = fs::remove_dir_all(&td);
@@ -2092,30 +2327,35 @@ pub fn import_version(
         });
     }
 
+    timing("store results");
     let mut files_m = Map::new();
     {
         let orig_files = original_m.get_mut("files").and_then(|v| v.as_object_mut()).unwrap();
-        for (rel, d) in &ch.new {
-            let dig = match d {
-                Some(bytes) => Value::String(put_blob(root, bytes)?),
-                None => Value::Null,
+        let changes: Vec<(&String, &Option<Vec<u8>>, bool)> = ch.new.iter().map(|(rel, d)| (rel, d, orig_files.contains_key(rel))).collect();
+        let stored = in_parallel("Storing the results", &changes, |(rel, d, known)| -> Result<(Value, Option<Value>), String> {
+            let new = d.as_ref().map(|bytes| put_blob(root, bytes)).transpose()?.map_or(Value::Null, Value::String);
+            let p = root.join(rel);
+            let was = match known {
+                true => None,
+                false if p.is_file() => Some(Value::String(put_blob(root, &fs::read(&p).map_err(|e| e.to_string())?)?)),
+                false => Some(Value::Null),
             };
-            files_m.insert(rel.clone(), dig);
-            if !orig_files.contains_key(rel) {
-                let p = root.join(rel);
-                let val = if p.is_file() {
-                    Value::String(put_blob(root, &fs::read(&p).map_err(|e| e.to_string())?)?)
-                } else {
-                    Value::Null
-                };
-                orig_files.insert(rel.clone(), val);
+            Ok((new, was))
+        });
+        for ((rel, _, _), r) in changes.iter().zip(stored) {
+            let (new, was) = r?;
+            files_m.insert((*rel).clone(), new);
+            if let Some(was) = was {
+                orig_files.insert((*rel).clone(), was);
             }
         }
     }
     write_json_indent1(&manifest_path(root, ORIGINAL), &original_m)?;
 
+    let mut release_tag = String::new();
     info.insert("path".into(), Value::String(src_str.clone()));
     if fetched.is_some() && let Some(k) = crate::online::known(root, name) {
+        release_tag = k.release.tag.clone();
         info.insert("release_tag".into(), k.release.tag.into());
     }
     let mut manifest = Map::new();
@@ -2157,16 +2397,24 @@ pub fn import_version(
             }
         }
     }
+    timing("carry edits over");
     // the retail tree is in place and the old patch's files are still in the store
     if let Some(old) = &old_m {
-        for n in rebase_mod(root, name, old, old_code.as_deref(), &files, code.as_deref()) {
-            out.push_str(&format!("  your edits: {n}\n"));
-        }
+        rebase_mod(root, name, old, old_code.as_deref(), &files, code.as_deref(), &mut done);
+        done.from = old["source"]["release_tag"].as_str().unwrap_or_default().into();
     }
+    done.to = release_tag;
+    for l in done.lines() {
+        out.push_str(&format!("  your edits: {l}\n"));
+    }
+    write_json_indent1(&UpdateReport::path(root, name), &serde_json::to_value(&done).map_err(|e| e.to_string())?)?;
+    set_progress("Tidying up", 0, 0);
     gc_store(root);
     if use_after || previous == name {
         let (msg, _) = switch(root, name, false, false)?;
         out.push_str(&msg);
+    } else if previous != ORIGINAL {
+        out.push_str(&renew_names(root, false));
     }
     Ok(out)
 }
@@ -2285,16 +2533,18 @@ pub fn run_cli(root: &Path, args: &[String]) -> ToolOut {
         "active" => Ok(format!("{}\n", active(root))),
         "use" => {
             let mut name = None;
-            let mut force = false;
+            let mut on = OnChange::Refuse;
             for a in rest {
                 if a == "--force" {
-                    force = true;
+                    on = OnChange::Overwrite;
+                } else if a == "--set-aside" {
+                    on = OnChange::SetAside;
                 } else if !a.starts_with('-') && name.is_none() {
                     name = Some(a.as_str());
                 }
             }
             let target = name.ok_or("missing version name")?;
-            let (msg, _) = switch(root, target, force, false)?;
+            let (msg, ..) = switch_with(root, target, on, false)?;
             Ok(msg)
         }
         "import" => {

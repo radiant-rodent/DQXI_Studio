@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use crate::json::Py;
 use crate::pack::ascii_replace;
 
-const MARK: &[u8; 4] = b"&&&&";
+pub(crate) const MARK: &[u8; 4] = b"&&&&";
 
 fn find(d: &[u8], pat: &[u8], from: usize) -> Option<usize> {
     if from > d.len() {

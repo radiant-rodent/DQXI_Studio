@@ -673,7 +673,18 @@ fn rel_win(p: &Path, root: &Path) -> String {
     if cfg!(windows) { s.replace('/', "\\") } else { s }
 }
 
-fn find_background(data: &Path, root: &Path, id: &str) -> Option<String> {
+/// The folders below `3d/bg` with their names in lower case: listing them for every level took most of the export.
+fn background_dirs(data: &Path) -> Vec<(String, PathBuf)> {
+    std::fs::read_dir(data.join("packs").join("3d").join("bg"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|d| d.path().is_dir())
+        .map(|d| (d.file_name().to_string_lossy().to_lowercase(), d.path()))
+        .collect()
+}
+
+fn find_background(data: &Path, root: &Path, id: &str, dirs: &[(String, PathBuf)]) -> Option<String> {
     let bg = data.join("packs").join("3d").join("bg");
     let p = bg.join(id).join(format!("{id}.bch"));
     if p.is_file() {
@@ -682,12 +693,8 @@ fn find_background(data: &Path, root: &Path, id: &str) -> Option<String> {
     // glob(f"{id}*/*.bch"), sorted like WindowsPath (case-insensitive parts)
     let lid = id.to_lowercase();
     let mut matches: Vec<PathBuf> = vec![];
-    for d in std::fs::read_dir(&bg).ok()?.flatten() {
-        let name = d.file_name().to_string_lossy().into_owned();
-        if !d.path().is_dir() || !name.to_lowercase().starts_with(&lid) {
-            continue;
-        }
-        for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+    for (_, dir) in dirs.iter().filter(|(name, _)| name.starts_with(&lid)) {
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             if f.path().is_file() && f.file_name().to_string_lossy().to_lowercase().ends_with(".bch") {
                 matches.push(f.path());
             }
@@ -716,6 +723,7 @@ pub fn export_maps(root: &Path, only: Option<&str>, limit: Option<usize>, log: &
     }
     log(format!("Decoding {} level packs into {}...", ids.len(), rel_win(&out_dir, Path::new(""))));
     let tables = Tables::load(&data).map_err(std::io::Error::other)?;
+    let bg_dirs = background_dirs(&data);
     let rows: Vec<Result<Py, String>> = ids
         .par_iter()
         .map(|id| -> Result<Py, String> {
@@ -724,7 +732,7 @@ pub fn export_maps(root: &Path, only: Option<&str>, limit: Option<usize>, log: &
             let structure = StructDecoder::new(&raw)?.decode()?;
             let objects = candidate_objects(&structure, &Raw(&raw), &tables)?;
             let l2d = data.join("packs").join("level2d").join(id).join("level2d.bxon");
-            let bg = find_background(&data, root, id);
+            let bg = find_background(&data, root, id, &bg_dirs);
             let mut scene = Py::dict();
             scene
                 .set("format", "DQXI_LEVEL3D")

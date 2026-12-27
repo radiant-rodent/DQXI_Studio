@@ -105,15 +105,13 @@ pub fn donors3d(root: &Path) -> Result<String, String> {
     let map_ids: Vec<String> = read_dirs_sorted(&level3d).into_iter().filter(|m| level3d.join(m).join("level3d.bxon").is_file()).collect();
     let mut found: HashMap<String, Py> = HashMap::new();
     let order: Vec<String> = PREFERRED_3D.iter().map(|(_, m, _)| m.to_string()).chain(map_ids).collect();
-    for map_id in &order {
+    let order: Vec<String> = order.into_iter().filter(|m| maps.join(m).join("scene.json").is_file()).collect();
+    let paths: Vec<PathBuf> = order.iter().map(|m| maps.join(m).join("scene.json")).collect();
+    for (map_id, scene) in order.iter().zip(json::load_ahead(&paths)) {
         if found.len() == WANTED_3D.len() {
             break;
         }
-        let scene_path = maps.join(map_id).join("scene.json");
-        if !scene_path.is_file() {
-            continue;
-        }
-        let scene = json::load_file(&scene_path)?;
+        let scene = scene?;
         let mut level: Option<Level> = None;
         for obj in scene.get("objects").and_then(Py::as_list).unwrap_or(&[]) {
             let Some(name) = title3d(obj) else { continue };
@@ -193,11 +191,12 @@ pub fn donors2d(root: &Path) -> Result<String, String> {
     let mut found: HashMap<&str, Py> = HashMap::new();
     let mut levels: Vec<String> = read_dirs_sorted(&maps).into_iter().filter(|l| maps.join(l).join("scene2d.json").is_file()).collect();
     levels.sort_by_key(|l| l.to_lowercase()); // sorted(Path) on Windows compares case-folded
-    for level in &levels {
+    let paths: Vec<PathBuf> = levels.iter().map(|l| maps.join(l).join("scene2d.json")).collect();
+    for (level, doc) in levels.iter().zip(json::load_ahead(&paths)) {
         if found.len() == KINDS_2D.len() {
             break;
         }
-        let Ok(doc) = json::load_file(&maps.join(level).join("scene2d.json")) else { continue };
+        let Ok(doc) = doc else { continue };
         let Some(objs) = doc.get("objects").and_then(Py::as_list) else { continue };
         let raw_path = level2d.join(level).join("level2d.bxon");
         if !raw_path.is_file() {
@@ -239,7 +238,7 @@ pub fn donors2d(root: &Path) -> Result<String, String> {
     let n = found.len();
     let donors: Vec<Py> = KINDS_2D.iter().filter_map(|(t, _, _)| found.remove(t)).collect();
     let mut doc = Py::dict();
-    let effects = effect_donors(&maps, &level2d, &levels);
+    let effects = effect_donors(&paths, &level2d, &levels);
     let n_effects = effects.len();
     doc.set("format", 1i64).set("donors", Py::List(donors)).set("effects", Py::List(effects));
     let path = maps.join("donors2d.json");
@@ -249,10 +248,10 @@ pub fn donors2d(root: &Path) -> Result<String, String> {
 }
 
 /// `map2d.effect_donors`: one importable effect record per sprite sheet and time of day, for the Light & effects list.
-fn effect_donors(maps: &Path, level2d: &Path, levels: &[String]) -> Vec<Py> {
+fn effect_donors(scenes: &[PathBuf], level2d: &Path, levels: &[String]) -> Vec<Py> {
     let mut found: std::collections::BTreeMap<(String, i64), Py> = Default::default();
-    for level in levels {
-        let Ok(doc) = json::load_file(&maps.join(level).join("scene2d.json")) else { continue };
+    for (level, doc) in levels.iter().zip(json::load_ahead(scenes)) {
+        let Ok(doc) = doc else { continue };
         let mut raw: Option<Vec<u8>> = None;
         for o in doc.get("objects").and_then(Py::as_list).unwrap_or(&[]) {
             if o.get("kind").and_then(Py::as_str) != Some("effect") {
@@ -576,11 +575,10 @@ pub fn script_links(root: &Path) -> Result<String, String> {
     let scripts = root.join("game_assets/scripts/packs/script");
     let maps = root.join("game_assets/maps");
     let mut packs: Vec<(String, Script)> = vec![];
-    for d in read_dirs_sorted(&scripts) {
-        let p = scripts.join(&d).join("script.decompiled.nut");
-        if p.exists() {
-            packs.push((d, parse_script(&p)?));
-        }
+    let areas: Vec<String> = read_dirs_sorted(&scripts).into_iter().filter(|d| scripts.join(d).join("script.decompiled.nut").exists()).collect();
+    let parsed = crate::extract::par_in_order(&areas, |d| parse_script(&scripts.join(d).join("script.decompiled.nut")));
+    for (d, script) in areas.into_iter().zip(parsed) {
+        packs.push((d, script?));
     }
     let rcmd = common_rcommand(&packs);
     let ids = level_map_ids(root)?;
@@ -602,10 +600,12 @@ pub fn script_links(root: &Path) -> Result<String, String> {
     let mut levels = Py::dict();
     let mut locators: Vec<(String, Vec<Py>)> = vec![];
     let lower_off = |o: &Py| o.get("record_offset").and_then(Py::as_str).unwrap_or("").to_lowercase();
-    for lv in read_dirs_sorted(&maps) {
-        if !maps.join(&lv).is_dir() {
-            continue;
-        }
+    let all: Vec<String> = read_dirs_sorted(&maps).into_iter().filter(|lv| maps.join(lv).is_dir()).collect();
+    let having = |file: &str| -> Vec<PathBuf> { all.iter().map(|lv| maps.join(lv).join(file)).filter(|p| p.exists()).collect() };
+    let (paths3, paths2) = (having("scene.json"), having("scene2d.json"));
+    let mut scenes3 = paths3.iter().zip(json::load_ahead(&paths3)).peekable();
+    let mut scenes2 = paths2.iter().zip(json::load_ahead(&paths2)).peekable();
+    for lv in all.iter().cloned() {
         let map_id = ids.iter().find(|(n, _)| *n == lv).map(|(_, i)| *i);
         let mut scripts_of: Vec<String> = vec![];
         let b = lv.as_bytes();
@@ -630,8 +630,8 @@ pub fn script_links(root: &Path) -> Result<String, String> {
         let mut entry = Py::dict();
         entry.set("map_id", map_id.map(Py::Int).unwrap_or(Py::Null));
         let scene = maps.join(&lv).join("scene.json");
-        if scene.exists() {
-            let doc = json::load_file(&scene)?;
+        if let Some((_, doc)) = scenes3.next_if(|(p, _)| **p == scene) {
+            let doc = doc?;
             for o in doc.get("objects").and_then(Py::as_list).unwrap_or(&[]) {
                 match o.get("kind").and_then(Py::as_str) {
                     Some("gimmick") => {
@@ -657,8 +657,8 @@ pub fn script_links(root: &Path) -> Result<String, String> {
         }
         let mut locators2d: Option<Py> = None;
         let scene2 = maps.join(&lv).join("scene2d.json");
-        if scene2.exists() {
-            let doc = json::load_file(&scene2)?;
+        if let Some((_, doc)) = scenes2.next_if(|(p, _)| **p == scene2) {
+            let doc = doc?;
             let raw2 = fs::read(maps.join(&lv).join("level2d.bxon")).ok();
             let mut l2 = Py::dict();
             for o in doc.get("objects").and_then(Py::as_list).unwrap_or(&[]) {
