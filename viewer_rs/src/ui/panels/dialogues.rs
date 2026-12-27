@@ -148,7 +148,7 @@ impl Default for DialoguesPanel {
             bank: None,
             global_query: String::new(),
             entry_query: String::new(),
-            role_filter: None,
+            role_filter: Some("text".into()),
             selected_entry: None,
             drafts: HashMap::new(),
             undo: Vec::new(),
@@ -1046,6 +1046,7 @@ impl DialoguesPanel {
 
     fn open_hit(&mut self, hit: TextHit) {
         self.select_bank(hit.bank);
+        self.reveal_entry = true;
         self.selected_entry = Some(hit.entry);
         self.load_edit();
     }
@@ -1073,6 +1074,9 @@ impl DialoguesPanel {
                 None => return,
             }
         };
+        if let Some(index) = self.index_mut() {
+            index.ensure_names(bank);
+        }
         if self.drafts.contains_key(&key) {
             return;
         }
@@ -1096,6 +1100,34 @@ impl DialoguesPanel {
     fn entries_mut(&mut self) -> Option<&mut Vec<TextEntry>> {
         let key = self.current_bank()?.key;
         self.drafts.get_mut(&key)
+    }
+
+    /// The names over a line of the open bank.
+    fn names_of(&self, line: usize) -> Vec<usize> {
+        let names = self.bank.and_then(|b| self.index()?.names(b));
+        names.map(|n| n.of_line(line).to_vec()).unwrap_or_default()
+    }
+
+    /// The lines a name of the open bank stands over; empty for a line.
+    fn lines_of(&self, name: usize) -> Vec<usize> {
+        let names = self.bank.and_then(|b| self.index()?.names(b));
+        names.map(|n| n.lines_of(name).to_vec()).unwrap_or_default()
+    }
+
+    /// Entry `id` as the list shows it: a name is part of its line unless the names are listed themselves.
+    fn listed(&self, id: usize) -> usize {
+        if self.role_filter.as_deref() != Some("text") {
+            return id;
+        }
+        self.lines_of(id).first().copied().unwrap_or(id)
+    }
+
+    /// After entry `id` of bank `key` changed: a name also stands over its lines.
+    fn renamed(&mut self, key: &str, id: usize) {
+        let names = self.index().and_then(|ix| ix.names(ix.banks.iter().position(|b| b.key == key)?)).cloned();
+        if let (Some(names), Some(entries)) = (names, self.drafts.get_mut(key)) {
+            names.renamed(entries, id);
+        }
     }
 
     fn load_edit(&mut self) {
@@ -1147,9 +1179,9 @@ impl DialoguesPanel {
             return Ok(false);
         }
         self.entry_query.clear();
-        self.role_filter = None;
+        self.role_filter = Some("text".into());
         if let Some(i) = self.entries().and_then(|e| e.iter().position(|x| x.offset == offset)) {
-            self.selected_entry = Some(i);
+            self.selected_entry = Some(self.listed(i));
             self.reveal_entry = true;
             self.load_edit();
         }
@@ -1212,6 +1244,7 @@ impl DialoguesPanel {
             return;
         }
         let old = std::mem::replace(&mut entry.text, text);
+        self.renamed(&key, id);
         let same = self.undo.last().is_some_and(|(k, i, _)| *k == key && *i == id);
         if !same {
             self.undo.push((key, id, old));
@@ -1255,8 +1288,9 @@ impl DialoguesPanel {
         } else {
             self.undo.push(other);
         }
+        self.renamed(&key, index);
         if self.current_bank().map(|m| m.key) == Some(key) {
-            self.selected_entry = Some(index);
+            self.selected_entry = Some(self.listed(index));
         }
         self.edit_for = None;
     }
@@ -1384,9 +1418,11 @@ impl DialoguesPanel {
         let visible: Vec<usize> = entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| {
+            .filter(|(i, entry)| {
+                // a name whose line is not known still has to be reachable
                 if let Some(role) = &role
-                    && &entry.role != role {
+                    && &entry.role != role
+                    && (role != "text" || !self.lines_of(*i).is_empty()) {
                         return false;
                     }
                 if needle.is_empty() {
@@ -1416,8 +1452,8 @@ impl DialoguesPanel {
                 .width(140.0)
                 .show_ui(ui, |ui| {
                     for (label, value) in [
-                        ("Lines and names", None),
                         ("Lines only", Some("text".to_string())),
+                        ("Lines and names", None),
                         ("Names only", Some("speaker".to_string())),
                     ] {
                         if ui
@@ -1568,7 +1604,24 @@ impl DialoguesPanel {
         let column_width = ui.available_width().clamp(240.0, 980.0);
         {
             let id = egui::Id::new("game_text_edit");
-            ui.label(theme::section_label("TEXT")).on_hover_text("Words in {braces} are filled in by the game: names, numbers, pauses and new boxes. Use the buttons below to add them.");
+            let lines = selected.map(|i| self.lines_of(i)).unwrap_or_default();
+            for name in selected.map(|i| self.names_of(i)).unwrap_or_default() {
+                let Some(mut text) = self.line_text(name) else { continue };
+                ui.horizontal(|ui| {
+                    ui.label(theme::section_label("NAME")).on_hover_text("The name on the small tab above the talk window.");
+                    if ui.add(egui::TextEdit::singleline(&mut text).id_salt(("game_text_name", name)).desired_width(240.0)).changed() {
+                        self.set_line_text(name, text);
+                    }
+                    let others = self.lines_of(name).len().saturating_sub(1);
+                    if others > 0 {
+                        let s = if others == 1 { "" } else { "s" };
+                        ui.label(theme::faint_label(format!("also changes {others} other line{s}")))
+                            .on_hover_text("The game keeps this name once for all of these lines.");
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            ui.label(theme::section_label(if lines.is_empty() { "TEXT" } else { "NAME" })).on_hover_text("Words in {braces} are filled in by the game: names, numbers, pauses and new boxes. Use the buttons below to add them.");
             let response = ui.add(
                 egui::TextEdit::multiline(&mut edit)
                     .id(id)
@@ -1634,7 +1687,14 @@ impl DialoguesPanel {
             let talk = st::talk_window_bank(&meta.key, &meta.category);
             if talk {
                 // the line in the game's own talk window: layout, speaker plate, message boxes, Yes / No window
-                let entry = selected.and_then(|i| self.entries().and_then(|e| e.get(i)).cloned()).unwrap_or_default();
+                // a name is shown over its line, never as something that is said
+                let shown_entry = lines.first().copied().or(selected);
+                let mut entry = shown_entry.and_then(|i| self.entries().and_then(|e| e.get(i)).cloned()).unwrap_or_default();
+                let said = if entry.role == "speaker" {
+                    // no line known: only the tab
+                    entry.speaker = edit.clone();
+                    String::new()
+                } else if lines.is_empty() { edit.clone() } else { entry.speaker = edit.clone(); entry.text.clone() };
                 let state_id = egui::Id::new(("dlg_talk_preview", meta.key.clone(), selected));
                 let (mut page, mut pick2d): (usize, bool) = ui.data(|d| d.get_temp(state_id).unwrap_or((0, false)));
                 ui.add_space(12.0);
@@ -1656,7 +1716,7 @@ impl DialoguesPanel {
                 };
                 let root = app.dirs.root.clone();
                 let yesno = st::is_question(&root, &meta.key, entry.offset, entry.id);
-                let shown = crate::ui::talk_preview::show(app, ui, mode2d, &entry.speaker, &edit, page, column_width - 8.0, yesno);
+                let shown = crate::ui::talk_preview::show(app, ui, mode2d, &entry.speaker, &said, page, column_width - 8.0, yesno);
                 if shown.pages > 1 {
                     page = page.min(shown.pages - 1);
                     ui.horizontal(|ui| {
@@ -1746,6 +1806,7 @@ impl DialoguesPanel {
                                 }
                             }
                             self.redo.clear();
+                            self.renamed(&meta.key, sel);
                         }
         self.edit = edit;
     }
@@ -2171,6 +2232,51 @@ mod text_panel_tests {
         assert!(!panel.can_undo() && panel.can_redo());
         panel.redo_action();
         assert_eq!(panel.drafts["bank"][0].text, "new");
+    }
+
+    /// Every name of the game's dialogue belongs to a line and is hidden behind it; renaming reaches the line.
+    #[test]
+    fn names_belong_to_their_lines() {
+        let root = crate::utils::project_root();
+        let mut index = TextIndex::load(&root);
+        if !index.available() {
+            return;
+        }
+        let (mut names, mut shared, mut several, mut lost) = (0, 0, 0, vec![]);
+        for bank in 0..index.banks.len() {
+            index.ensure_names(bank);
+            let (Some(doc), Some(of)) = (index.entries_for(bank), index.names(bank)) else { continue };
+            for (i, e) in doc.entries.iter().enumerate() {
+                if e.role == "speaker" {
+                    names += 1;
+                    shared += (of.lines_of(i).len() > 1) as usize;
+                    if of.lines_of(i).is_empty() {
+                        lost.push((doc.bank.clone(), i));
+                    }
+                } else if let Some(&first) = of.of_line(i).first() {
+                    several += (of.of_line(i).len() > 1) as usize;
+                    // the same text can also stand somewhere without a name
+                    assert!(e.speaker.is_empty() || doc.entries[first].text == e.speaker, "{} #{i}", doc.bank);
+                }
+            }
+        }
+        println!("{names} names, {shared} over several lines, {several} lines with several names, {} without a line", lost.len());
+        // a name over an empty line stays in the list
+        assert!(lost.len() * 100 <= names, "{lost:?}");
+
+        let bank = index.banks.iter().position(|b| b.key == "param/region/r001/npc_ie").unwrap();
+        let mut panel = DialoguesPanel { text: TextLoad::Ready(Box::new(index)), ..Default::default() };
+        panel.select_bank(bank);
+        let line = panel.selected_entry.unwrap();
+        let name = panel.names_of(line)[0];
+        assert_eq!(panel.listed(name), line);
+        let old = panel.line_text(name).unwrap();
+        panel.set_line_text(name, "Somebody".into());
+        assert_eq!(panel.entries().unwrap()[line].speaker, "Somebody");
+        assert_eq!(panel.dirty_count(), 1);
+        panel.undo_action();
+        assert_eq!((panel.entries().unwrap()[line].speaker.clone(), panel.selected_entry), (old, Some(line)));
+        assert_eq!(panel.dirty_count(), 0);
     }
 
     fn font() -> Option<GlyphFont> {

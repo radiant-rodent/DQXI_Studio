@@ -613,7 +613,7 @@ fn load_sprite_table(root: &Path) -> HashMap<i32, Vec<String>> {
         .unwrap_or_default()
 }
 
-fn load_sprite_frames(root: &Path) -> HashMap<String, [f32; 4]> {
+pub(super) fn load_sprite_frames(root: &Path) -> HashMap<String, [f32; 4]> {
     std::fs::read_to_string(root.join("game_assets/maps/sprites2d.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -715,6 +715,13 @@ impl WalkRow {
         let (u0, u1) = if mirror { (u1, u0) } else { (u0, u1) };
         (egui::Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, self.fh / h)), egui::vec2(self.fw, self.fh), has_step)
     }
+}
+
+/// UV rects of a character sheet's front and back, and the frame size. None for sheets that are no walk row.
+pub(super) fn front_and_back(img: &egui::ColorImage, bspa: Option<&[f32; 4]>) -> Option<([egui::Rect; 2], egui::Vec2)> {
+    let row = WalkRow::of(img, bspa)?;
+    let ((front, size, _), (back, ..)) = (row.frame(4 << 8, img.size, 0), row.frame(0, img.size, 0));
+    Some(([front, back], size))
 }
 
 fn first_frame(size: [usize; 2]) -> (egui::Rect, egui::Vec2) {

@@ -717,6 +717,8 @@ struct Vert {
 #[derive(Clone)]
 struct SrcMesh {
     name: String,
+    /// name of the object the mesh belongs to
+    node: String,
     material: usize,
     verts: Vec<Vert>,
     tris: Vec<usize>,
@@ -946,6 +948,7 @@ impl Source {
                 .map(str::to_string)
                 .or_else(|| if ni >= 0 { nodes[ni as usize].get("name").and_then(Py::as_str).filter(|s| !s.is_empty()).map(str::to_string) } else { None })
                 .unwrap_or(format!("mesh_{m_idx}"));
+            let node_name = nodes.get(ni.max(0) as usize).and_then(|n| n.get("name")).and_then(Py::as_str).filter(|s| !s.is_empty()).unwrap_or(&mname).to_string();
             let prims = list(gm.get("primitives"));
             for (pi, prim) in prims.iter().enumerate() {
                 let mode = int(prim.get("mode").or(Some(&Py::Int(4))))?;
@@ -1083,7 +1086,7 @@ impl Source {
                 if mat_idx >= materials.len() {
                     mat_idx = 0;
                 }
-                out_meshes.push(SrcMesh { name: if prims.len() > 1 { format!("{mname}_{pi}") } else { mname.clone() }, material: mat_idx, verts, tris });
+                out_meshes.push(SrcMesh { name: if prims.len() > 1 { format!("{mname}_{pi}") } else { mname.clone() }, node: node_name.clone(), material: mat_idx, verts, tris });
             }
         }
         // clips
@@ -2402,6 +2405,9 @@ pub fn cmd_character_import(root: &Path, args: &[String], stdin: Option<&str>) -
         }
     }
 }
+
+#[path = "outfit_model.rs"]
+pub mod outfit_model;
 
 #[cfg(test)]
 mod numpy_tests {

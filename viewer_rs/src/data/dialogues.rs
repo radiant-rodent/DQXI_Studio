@@ -761,6 +761,58 @@ pub struct TextBankDoc {
     pub speakers: Vec<String>,
     #[serde(default)]
     pub entries: Vec<TextEntry>,
+    #[serde(skip)]
+    names: Option<LineNames>,
+}
+
+/// Which entry holds the name over which line. The game stores the two as separate texts.
+#[derive(Clone, Debug, Default)]
+pub struct LineNames {
+    names: HashMap<usize, Vec<usize>>,
+    lines: HashMap<usize, Vec<usize>>,
+}
+
+impl LineNames {
+    fn new(entries: &[TextEntry], pairs: &[(usize, usize)]) -> Self {
+        let at: HashMap<u64, usize> = entries.iter().enumerate().map(|(i, e)| (e.offset, i)).collect();
+        let mut out = Self::default();
+        for (line, name) in pairs {
+            if let (Some(&line), Some(&name)) = (at.get(&(*line as u64)), at.get(&(*name as u64)))
+                && entries[line].role == "text"
+                && entries[name].role == "speaker"
+            {
+                out.names.entry(line).or_default().push(name);
+                out.lines.entry(name).or_default().push(line);
+            }
+        }
+        // the name the list shows for a line comes first
+        for (line, names) in &mut out.names {
+            names.sort_by_key(|n| entries[*n].text != entries[*line].speaker);
+        }
+        out
+    }
+
+    /// The names over a line: usually one, more when several people say the same text.
+    pub fn of_line(&self, line: usize) -> &[usize] {
+        self.names.get(&line).map_or(&[], |v| v)
+    }
+
+    /// The lines a name stands over.
+    pub fn lines_of(&self, name: usize) -> &[usize] {
+        self.lines.get(&name).map_or(&[], |v| v)
+    }
+
+    /// Puts the changed name `name` on its lines.
+    pub fn renamed(&self, entries: &mut [TextEntry], name: usize) {
+        let Some(text) = entries.get(name).filter(|e| e.role == "speaker").map(|e| e.text.clone()) else { return };
+        let old = std::mem::replace(&mut entries[name].speaker, text.clone());
+        for &line in self.lines_of(name) {
+            // the same text can also be said elsewhere by somebody else or without a name
+            if self.of_line(line).first() == Some(&name) && line < entries.len() && entries[line].speaker == old {
+                entries[line].speaker = text.clone();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -868,15 +920,46 @@ impl TextIndex {
                 && root.join("mod").join("romfs").join(meta.pack.trim_start_matches('/')).is_file()
             {
                 let edits = dqxi_formats::text::mod_texts(root, &meta.key, &meta.pack, &meta.member);
-                for e in &mut doc.entries {
-                    if let Some(t) = edits.get(&(e.offset as usize)) {
-                        e.text = t.clone();
+                let names = if edits.is_empty() { LineNames::default() } else { self.read_names(&meta, &doc.entries) };
+                for i in 0..doc.entries.len() {
+                    if let Some(t) = edits.get(&(doc.entries[i].offset as usize)) {
+                        doc.entries[i].text = t.clone();
+                        names.renamed(&mut doc.entries, i);
                     }
+                }
+                if !edits.is_empty() {
+                    doc.names = Some(names);
                 }
             }
             self.entries[bank] = doc;
         }
         self.entries[bank].as_ref()
+    }
+
+    fn read_names(&self, meta: &BankMeta, entries: &[TextEntry]) -> LineNames {
+        let read = || {
+            let root = self.dir.parent()?.parent()?;
+            let data = std::fs::read(root.join("game_data").join("packs").join(format!("{}.bxon", meta.key))).ok()?;
+            dqxi_formats::text::line_names(&data, &meta.kind).ok()
+        };
+        if entries.iter().all(|e| e.role != "speaker") {
+            return LineNames::default();
+        }
+        LineNames::new(entries, &read().unwrap_or_default())
+    }
+
+    /// Reads which name belongs to which line of a loaded bank, see [`Self::names`].
+    pub fn ensure_names(&mut self, bank: usize) {
+        let Some(doc) = self.ensure_bank(bank).filter(|d| d.names.is_none()) else { return };
+        let entries = doc.entries.clone();
+        let names = self.read_names(&self.banks[bank], &entries);
+        if let Some(Some(doc)) = self.entries.get_mut(bank) {
+            doc.names = Some(names);
+        }
+    }
+
+    pub fn names(&self, bank: usize) -> Option<&LineNames> {
+        self.entries_for(bank)?.names.as_ref()
     }
 
     pub fn ensure_all(&mut self) {
@@ -916,7 +999,8 @@ impl TextIndex {
         self.ensure_all();
         for (bank, slot) in self.entries.iter().enumerate() {
             let Some(doc) = slot else { continue };
-            for (entry, row) in doc.entries.iter().enumerate() {
+            // a name on its own is no hit: the lines below it have it as their speaker
+            for (entry, row) in doc.entries.iter().enumerate().filter(|(_, row)| row.role != "speaker") {
                 if flat(&row.text).contains(&needle)
                     || row.speaker.to_lowercase().contains(&needle)
                 {
@@ -1014,11 +1098,19 @@ mod text_tests {
 
         // two sessions, each changes one line
         let mut lines = Vec::new();
+        let mut renamed = Vec::new();
         for n in 0..2 {
             let mut index = TextIndex::load(&tmp);
             let mut entries = index.ensure_bank(0).unwrap().entries.clone();
-            let i = entries.iter().enumerate().filter(|(_, e)| e.role == "text" && e.location.contains("/line[")).nth(5 * n).unwrap().0;
+            index.ensure_names(0);
+            let names = index.names(0).unwrap();
+            // lines under two different names: a patch can keep one name for many lines
+            let named = |i: &usize| !entries[*i].speaker.is_empty() && names.of_line(*i).first().is_some_and(|n| !renamed.contains(n));
+            let i = (0..entries.len()).filter(named).nth(5 * n).unwrap();
             entries[i].text = format!("Session {n}");
+            let name = names.of_line(i)[0];
+            renamed.push(name);
+            entries[name].text = format!("Person {n}");
             lines.push(i);
             let json = tmp.join("edit.json");
             std::fs::write(&json, index.bank_document(0, &entries).unwrap().to_string()).unwrap();
@@ -1027,6 +1119,8 @@ mod text_tests {
         let mut index = TextIndex::load(&tmp);
         let doc = index.ensure_bank(0).unwrap();
         assert_eq!([&doc.entries[lines[0]].text, &doc.entries[lines[1]].text], ["Session 0", "Session 1"]);
+        // the list shows a changed name over its line
+        assert_eq!([&doc.entries[lines[0]].speaker, &doc.entries[lines[1]].speaker], ["Person 0", "Person 1"]);
         std::fs::remove_dir_all(&tmp).unwrap();
     }
 

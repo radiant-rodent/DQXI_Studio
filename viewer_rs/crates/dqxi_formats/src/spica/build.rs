@@ -442,6 +442,11 @@ pub fn build(spec_text: &str) -> R<(Vec<u8>, String)> {
     if !keep_meshes || append {
         let templates = g.list_ids(g.get(model, "Meshes").id().unwrap());
         if !append { clear_meshes(&mut g, model); }
+        // of a cleared model, the meshes that stay as they are
+        for k in spec.get("keep").map(|k| k.arr()).transpose()?.into_iter().flatten() {
+            let mesh = *templates.get(k.i()? as usize).ok_or("keep out of range")?;
+            add_mesh(&mut g, model, mesh)?;
+        }
         for m in spec.req("meshes")?.arr()? {
             let smooth = m.get("skin").map(|s| s.s().ok() == Some("smooth")).unwrap_or(false);
             let mut verts = vec![];
@@ -489,7 +494,11 @@ pub fn build(spec_text: &str) -> R<(Vec<u8>, String)> {
                 let tpl = match m.get("template_mesh") { Some(t) => t.i()? as usize, None => 0 };
                 let fm = fresh(&mut g)?;
                 mesh = *g.list_ids(g.get(fm, "Meshes").id().unwrap()).get(tpl).ok_or("template_mesh out of range")?;
-                let attrs: Vec<A> = vec![(0, 3, 3, 1.0), (1, 2, 3, 1.0 / 32767.0), (4, 2, 2, 1.0 / 1024.0), (7, 1, 2, 1.0), (8, 1, 2, 0.01)];
+                let mut attrs: Vec<A> = vec![(0, 3, 3, 1.0), (1, 2, 3, 1.0 / 32767.0), (4, 2, 2, 1.0 / 1024.0), (7, 1, 2, 1.0), (8, 1, 2, 0.01)];
+                // a template with colours per vertex has no fixed colour, the mesh would be black without them
+                if m.flag("vertex_color")? && matches!(g.ext(mesh), Ext::Mesh(e) if e.attributes.iter().any(|a| a.name == 3)) {
+                    attrs.insert(2, (3, 1, 4, 1.0 / 255.0));
+                }
                 for pv in verts.iter_mut() {
                     if pv.w[1] == 0.0 && pv.w[0] == 1.0 { pv.idx[1] = pv.idx[0]; }
                 }

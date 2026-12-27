@@ -565,6 +565,18 @@ pub fn predecode_textures(mesh: &Mesh) {
     }
 }
 
+/// Drops decoded textures below `dir`: its files were written again.
+pub fn forget_textures(dir: &Path) {
+    let Ok(mut cache) = decoded_cache().lock() else { return };
+    let mut freed = 0;
+    cache.images.retain(|p, img| {
+        let keep = !p.starts_with(dir);
+        freed += if keep { 0 } else { img.as_raw().len() };
+        keep
+    });
+    cache.bytes = cache.bytes.saturating_sub(freed);
+}
+
 /// A texture `predecode_textures` already decoded, if it is still cached.
 pub fn decoded_texture(path: &Path) -> Option<std::sync::Arc<image::RgbaImage>> {
     decoded_cache().lock().ok()?.images.get(path).cloned()

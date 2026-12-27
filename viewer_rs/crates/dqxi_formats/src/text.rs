@@ -305,7 +305,19 @@ fn root_of(d: &[u8]) -> Result<(u32, usize), String> {
     Ok((u32_at(d, 0x20)?, 0x24 + u32_at(d, 0x24)? as usize))
 }
 
-fn walk_text_block(d: &[u8]) -> Result<FoundMap, String> {
+/// Adds the places of one more list. The exported location of a text is the last list that uses it (`all` = false);
+/// with `all` every place is kept.
+fn join(found: &mut FoundMap, more: FoundMap, all: bool) {
+    if all {
+        for (at, places) in more {
+            found.entry(at).or_default().extend(places);
+        }
+    } else {
+        found.extend(more);
+    }
+}
+
+fn walk_text_block(d: &[u8], all: bool) -> Result<FoundMap, String> {
     let mut found = FoundMap::new();
     let (count, root) = root_of(d)?;
     for i in 0..count.min(0x10000) as usize {
@@ -319,7 +331,7 @@ fn walk_text_block(d: &[u8]) -> Result<FoundMap, String> {
         if n == 0 || n > 0x10000 {
             continue;
         }
-        found.extend(walk_lines(d, n, lines, &format!("block[{i}]"))?); // dict.update
+        join(&mut found, walk_lines(d, n, lines, &format!("block[{i}]"))?, all);
     }
     Ok(found)
 }
@@ -351,7 +363,7 @@ fn walk_party(d: &[u8]) -> Result<FoundMap, String> {
     Ok(found)
 }
 
-fn walk_character_ie(d: &[u8]) -> Result<FoundMap, String> {
+fn walk_character_ie(d: &[u8], all: bool) -> Result<FoundMap, String> {
     let mut found = FoundMap::new();
     let (count, root) = root_of(d)?;
     for i in 0..count.min(0x1000) as usize {
@@ -387,7 +399,9 @@ fn walk_character_ie(d: &[u8]) -> Result<FoundMap, String> {
                 if lines_n == 0 {
                     continue;
                 }
-                found.extend(walk_lines(d, lines_n, lines, &format!("talk[{i}]/variant[{t}]"))?);
+                // the exported location leaves out `v`, so several lines can have the same one
+                let label = if all { format!("talk[{i}]/variant[{t}]/part[{v}]") } else { format!("talk[{i}]/variant[{t}]") };
+                join(&mut found, walk_lines(d, lines_n, lines, &label)?, all);
             }
         }
     }
@@ -436,10 +450,19 @@ fn walk_generic(d: &[u8], known: &HashSet<usize>) -> Result<FoundMap, String> {
 
 /// `_walk_for_kind`: string offset -> where the engine points at it.
 pub fn walk_for_kind(d: &[u8], kind: &str) -> Result<FoundMap, String> {
+    walk(d, kind, false)
+}
+
+/// Every place of every text, each with a location of its own.
+pub fn walk_every_place(d: &[u8], kind: &str) -> Result<FoundMap, String> {
+    walk(d, kind, true)
+}
+
+fn walk(d: &[u8], kind: &str, all: bool) -> Result<FoundMap, String> {
     let known: HashSet<usize> = Bxon::parse(d)?.strings.iter().map(|s| s.offset).collect();
     match kind {
-        "CharacterIEData" => walk_character_ie(d),
-        "TextBlock" => walk_text_block(d),
+        "CharacterIEData" => walk_character_ie(d, all),
+        "TextBlock" => walk_text_block(d, all),
         "TalkPartyContent2" => walk_party(d),
         _ => walk_generic(d, &known),
     }
@@ -487,6 +510,25 @@ fn struct_string_refs(d: &[u8]) -> HashSet<usize> {
 
 fn slice(d: &[u8], a: usize, b: usize) -> &[u8] {
     &d[a.min(d.len())..b.min(d.len()).max(a.min(d.len()))]
+}
+
+/// Which name belongs to which line: (offset of the line's text, offset of the name on its tab). A line record keeps
+/// the two next to each other; one text can be said by several people, and one name can stand over several lines.
+pub fn line_names(d: &[u8], kind: &str) -> Result<Vec<(usize, usize)>, String> {
+    let mut out = std::collections::BTreeSet::new();
+    if !matches!(kind, "CharacterIEData" | "TextBlock") {
+        return Ok(vec![]);
+    }
+    for (&at, places) in &walk_every_place(d, kind)? {
+        for p in places.iter().filter(|p| p.location.contains("/line[")) {
+            let pair = match p.role {
+                "speaker" => rel(d, p.pointer + 4)?.map(|text| (text, at)),
+                _ => rel(d, p.pointer - 4)?.map(|name| (at, name)),
+            };
+            out.extend(pair);
+        }
+    }
+    Ok(out.into_iter().collect())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -781,7 +823,7 @@ fn kind_of_data(d: &[u8]) -> String {
 /// Only pointer positions found by the structure walk are re-aimed when a string moves.
 pub fn rebuild_bank(d: &[u8], texts: &[(usize, String)]) -> Result<Vec<u8>, String> {
     let kind = kind_of_data(d);
-    let found = if is_text_kind(&kind) { walk_for_kind(d, &kind)? } else { FoundMap::new() };
+    let found = if is_text_kind(&kind) { walk_every_place(d, &kind)? } else { FoundMap::new() };
     let mut bxon = Bxon::parse(d)?;
     for s in bxon.strings.iter_mut() {
         s.refs = match found.get(&s.offset) {
@@ -1615,6 +1657,23 @@ mod tests {
                 && e.text != longer {
                     assert_eq!(&e.text, o);
                 }
+        }
+    }
+
+    /// A longer text moves to the end of the file: every line that used the old one has to follow.
+    #[test]
+    fn a_text_used_by_several_lines_changes_in_all_of_them() {
+        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game_data/packs/param/region");
+        for region in ["r001", "r010"] {
+            let Ok(d) = std::fs::read(packs.join(region).join("npc_ie.bxon")) else { continue };
+            let found = walk_every_place(&d, "CharacterIEData").unwrap();
+            let listed: HashSet<usize> = Bxon::parse(&d).unwrap().strings.iter().map(|s| s.offset).collect();
+            let Some((&at, places)) = found.iter().filter(|(at, _)| listed.contains(at)).max_by_key(|(at, p)| (p.len(), **at)) else { continue };
+            let long = "a longer text ".repeat(9);
+            let out = rebuild_bank(&d, &[(at, long.clone())]).unwrap();
+            for p in places {
+                assert_eq!(cstr(&out, rel(&out, p.pointer).unwrap()), long, "{region} {}", p.location);
+            }
         }
     }
 

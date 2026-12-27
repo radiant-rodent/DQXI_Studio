@@ -956,9 +956,20 @@ impl<'a> BchParser<'a> {
         let (mut uniform_index, mut uniform_32) = (0u32, false);
         let (mut perm_low, mut perm_high, mut num_attr) = (0u32, 0u32, 0u32);
         let (mut ibo_addr, mut num_indices) = (0u32, 0u32);
+        // files built by the Studio set up all vertex buffers first and draw later: each setup as it was when
+        // it got cleared again, by its address
+        let mut cleared: std::collections::HashMap<u32, Vbo> = Default::default();
         for (reg, params) in Self::pica_commands(&words) {
             let param = params[0];
             match reg {
+                0x0203 if param == 0 && cur.as_ref().is_some_and(|b| b.offset.is_some_and(|o| o != 0)) => {
+                    let mut b = cur.take().unwrap_or_else(Vbo::empty);
+                    let mut was = b.snapshot();
+                    was.uniforms = Some(uniforms.clone());
+                    cleared.insert(b.offset.unwrap_or(0) & 0x7FFFFFFF, was);
+                    b.offset = Some(0);
+                    cur = Some(b);
+                }
                 0x0201 => { let mut b = cur.take().unwrap_or_else(Vbo::empty); b.fmt_low = Some(param); cur = Some(b); }
                 0x0202 => { let mut b = cur.take().unwrap_or_else(Vbo::empty); b.fmt_high = Some(param); cur = Some(b); }
                 0x0203 => { let mut b = cur.take().unwrap_or_else(Vbo::empty); b.offset = Some(param); cur = Some(b); }
@@ -1006,6 +1017,16 @@ impl<'a> BchParser<'a> {
             && let Some(b) = &cur {
                 draws.push(Draw { vbo: b.snapshot(), ibo_offset: 0, ibo_u16: false, num_indices: 3 });
             }
+
+        if draws.iter().any(|d| d.vbo.offset == Some(0))
+            && let Ok(pairs) = crate::h3d::draw_buffers(self.data)
+        {
+            for d in draws.iter_mut().filter(|d| d.vbo.offset == Some(0)) {
+                if let Some(b) = pairs.get(&d.ibo_offset).and_then(|v| cleared.get(&(*v as u32))) {
+                    d.vbo = b.snapshot();
+                }
+            }
+        }
 
         let data = self.data;
         let len = data.len() as u64;

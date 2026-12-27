@@ -21,6 +21,14 @@ const LIST_DOCK: crate::ui::dock::Dock = crate::ui::dock::Dock::left("items_mast
 
 const ITEM_REL: &str = "syscmn/item.json";
 
+/// The tables the panel edits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Table {
+    Items,
+    Battle,
+    Costumes,
+}
+
 const CATEGORIES: &[&str] = &[
     "All",
     "Consumables",
@@ -279,8 +287,9 @@ pub struct ItemsPanel {
     hero: super::items_hero::HeroPreview,
     /// the model picker window: Some(true) for the battle model, Some(false) for the field model
     model_pick: Option<bool>,
-    model_pick_search: String,
-    model_pick_all: bool,
+    model_picker: super::items_pick::Picker,
+    /// the items using each model file, after this many edits
+    owners: (Option<usize>, HashMap<String, Vec<(usize, String)>>),
     /// battlecmn/battle_item: how each item works in a fight (row N belongs to item row N)
     bdoc: Option<TableDoc>,
     /// battlecmn/battle_Message rows: (battle_Text row, alternative row)
@@ -292,9 +301,10 @@ pub struct ItemsPanel {
     spell_search: String,
     /// (item row, party member) chosen for the character preview; otherwise picked from equip_mask
     look_who: Option<(usize, usize)>,
-    /// the last edit went to the battle table (undo / redo take that one first)
-    battle_last: bool,
-    item_edits_seen: usize,
+    pub(super) costume: super::items_costume::CostumePanel,
+    /// which table each edit went to, oldest first, for undo and redo
+    undo_order: Vec<Table>,
+    redo_order: Vec<Table>,
     msg_search: String,
     /// (text bank, string offset) to open in the Game text editor
     jump_text: Option<(String, Option<u64>)>,
@@ -364,16 +374,17 @@ impl Default for ItemsPanel {
             look_view_for: None,
             hero: Default::default(),
             model_pick: None,
-            model_pick_search: String::new(),
-            model_pick_all: false,
+            model_picker: Default::default(),
+            owners: Default::default(),
             bdoc: None,
             battle_msgs: Vec::new(),
             battle_text: HashMap::new(),
             spell_names: Vec::new(),
             spell_search: String::new(),
             look_who: None,
-            battle_last: false,
-            item_edits_seen: 0,
+            costume: Default::default(),
+            undo_order: Vec::new(),
+            redo_order: Vec::new(),
             msg_search: String::new(),
             jump_text: None,
             text_limits: None,
@@ -427,7 +438,7 @@ impl ItemsPanel {
     }
 
     pub fn modified_cells(&self) -> usize {
-        let mut n = 0;
+        let mut n = self.costume.changed();
         for doc in [&self.doc, &self.bdoc].into_iter().flatten() {
             if !doc.has_changes() {
                 continue;
@@ -443,21 +454,59 @@ impl ItemsPanel {
         n
     }
 
+    pub fn items_doc(&self) -> Option<&TableDoc> {
+        self.doc.as_ref()
+    }
+
+    /// res_model3d names by row
+    pub fn model_names(&self) -> &[String] {
+        &self.model_codes
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.can_undo()) || self.bdoc.as_ref().is_some_and(|d| d.can_undo())
+        self.edits().iter().any(|e| e.1 > 0)
     }
 
     pub fn can_redo(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.can_redo()) || self.bdoc.as_ref().is_some_and(|d| d.can_redo())
+        !self.redo_order.is_empty()
     }
 
-    /// An item-table edit since the last battle-table edit makes the item table the one undo takes.
-    fn sync_last_edit(&mut self) {
-        let n = self.doc.as_ref().map(|d| d.edit_count()).unwrap_or(0);
-        if n != self.item_edits_seen {
-            self.item_edits_seen = n;
-            self.battle_last = false;
+    fn edits(&self) -> [(Table, usize); 3] {
+        let n = |d: &Option<TableDoc>| d.as_ref().map_or(0, |d| d.edit_count());
+        [(Table::Items, n(&self.doc)), (Table::Battle, n(&self.bdoc)), (Table::Costumes, self.costume.edit_count())]
+    }
+
+    /// Notes the edits made since the last call.
+    fn sync_order(&mut self) {
+        for (table, n) in self.edits() {
+            let known = self.undo_order.iter().filter(|t| **t == table).count();
+            for _ in known..n {
+                self.undo_order.push(table);
+                self.redo_order.clear();
+            }
+            for _ in n..known {
+                let at = self.undo_order.iter().rposition(|t| *t == table).expect("counted above");
+                self.undo_order.remove(at);
+            }
         }
+    }
+
+    /// Takes back the last edit of any table (`back`), or makes it again.
+    fn step(&mut self, back: bool) {
+        self.sync_order();
+        let Some(table) = (if back { self.undo_order.pop() } else { self.redo_order.pop() }) else { return };
+        let doc = |d: &mut Option<TableDoc>| d.as_mut().is_some_and(|d| if back { d.undo() } else { d.redo() });
+        let done = match table {
+            Table::Items => doc(&mut self.doc),
+            Table::Battle => doc(&mut self.bdoc),
+            Table::Costumes if back => self.costume.undo(),
+            Table::Costumes => self.costume.redo(),
+        };
+        if done {
+            if back { self.redo_order.push(table) } else { self.undo_order.push(table) }
+        }
+        self.draft_for = None;
+        self.filter_dirty = true;
     }
 
     fn battle_row_ok(&self, row: usize) -> bool {
@@ -471,6 +520,7 @@ impl ItemsPanel {
         self.tried_load = true;
         self.doc = TableDoc::open(dirs, ITEM_REL);
         self.bdoc = TableDoc::open(dirs, BATTLE_REL);
+        self.costume.ensure(&dirs.root);
         (self.battle_msgs, self.battle_text) = load_battle_messages(&dirs.root);
         self.spell_names = load_spell_names(&dirs.root);
         self.model_refs = data.tables.reference_options(dirs, "gamecmn/res_model3d.json");
@@ -633,6 +683,7 @@ impl ItemsPanel {
         let done = self.save_job.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(result) = done {
             self.save_job = None;
+            self.costume.saved(result.is_ok());
             match result {
                 Ok(msg) => {
                     self.status = msg;
@@ -662,6 +713,15 @@ impl ItemsPanel {
             }
             jobs.push((rel, doc.bytes.clone()));
         }
+        match self.costume.start_save() {
+            Ok(Some(bytes)) => jobs.push((super::items_costume::REL, bytes)),
+            Ok(None) => {}
+            Err(e) => {
+                self.status = format!("Cannot save: {e}");
+                self.status_bad = true;
+                return;
+            }
+        }
         let mut outs = Vec::new();
         for (rel, bytes) in &jobs {
             let out = root.join("build").join("table_edits").join(rel).with_extension("bxon");
@@ -681,11 +741,7 @@ impl ItemsPanel {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = if outs.len() > 1 {
-            "Rebuilding syscmn.pack and battlecmn.pack into mod/romfs\u{2026}".into()
-        } else {
-            "Rebuilding syscmn.pack into mod/romfs\u{2026}".into()
-        };
+        self.status = "Saving to the mod\u{2026}".into();
         self.status_bad = false;
         let root = root.to_path_buf();
         std::thread::spawn(move || {
@@ -720,35 +776,11 @@ impl ItemsPanel {
 }
 
 pub fn undo_active(app: &mut ViewerApp) {
-    let p = &mut app.panels.items;
-    p.sync_last_edit();
-    if p.battle_last && p.bdoc.as_ref().is_some_and(|d| d.can_undo()) {
-        if let Some(d) = p.bdoc.as_mut() {
-            d.undo();
-        }
-    } else if let Some(doc) = p.doc.as_mut() {
-        doc.undo();
-    } else if let Some(d) = p.bdoc.as_mut() {
-        d.undo();
-    }
-    p.sync_last_edit();
-    app.panels.items.draft_for = None;
-    app.panels.items.filter_dirty = true;
+    app.panels.items.step(true);
 }
 
 pub fn redo_active(app: &mut ViewerApp) {
-    let p = &mut app.panels.items;
-    p.sync_last_edit();
-    if p.bdoc.as_ref().is_some_and(|d| d.can_redo()) && (p.battle_last || !p.doc.as_ref().is_some_and(|d| d.can_redo())) {
-        if let Some(d) = p.bdoc.as_mut() {
-            d.redo();
-        }
-    } else if let Some(doc) = p.doc.as_mut() {
-        doc.redo();
-    }
-    p.sync_last_edit();
-    app.panels.items.draft_for = None;
-    app.panels.items.filter_dirty = true;
+    app.panels.items.step(false);
 }
 
 pub fn save_active(app: &mut ViewerApp) {
@@ -770,6 +802,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         app.panels.items.ensure_loaded(&dirs, data);
     }
     app.panels.items.poll_save();
+    app.panels.items.sync_order();
     if std::mem::take(&mut app.panels.items.catalog_stale) {
         let root = app.dirs.root.clone();
         app.panels.items.catalog_by_row = load_catalog_meta(&root);
@@ -827,9 +860,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     }
                     icons::icon_menu_button(ui, "items_more_menu", Icon::More, None, "More item table actions", |ui| {
                         if ui.add_enabled(dirty, egui::Button::new("Revert all changes").frame(false)).clicked() {
-                            if let Some(doc) = panel.doc.as_mut() {
+                            for doc in [&mut panel.doc, &mut panel.bdoc].into_iter().flatten() {
                                 doc.revert();
                             }
+                            panel.costume.revert();
                             panel.draft_for = None;
                             panel.filter_dirty = true;
                             panel.status = "Reverted all item edits".into();
@@ -843,18 +877,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     });
                     icons::vsep(ui);
                     if icons::icon_button(ui, Icon::Redo, false, panel.can_redo(), "Redo  (Ctrl+Y)").clicked() {
-                        if let Some(doc) = panel.doc.as_mut() {
-                            doc.redo();
-                        }
-                        panel.draft_for = None;
-                        panel.filter_dirty = true;
+                        panel.step(false);
                     }
                     if icons::icon_button(ui, Icon::Undo, false, panel.can_undo(), "Undo  (Ctrl+Z)").clicked() {
-                        if let Some(doc) = panel.doc.as_mut() {
-                            doc.undo();
-                        }
-                        panel.draft_for = None;
-                        panel.filter_dirty = true;
+                        panel.step(true);
                     }
                 });
             });
@@ -972,7 +998,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             // 4. Virtualized 1- or 2-column icon card grid
             let list_w = ui.available_width();
             let cols = if list_w >= 400.0 { 2 } else { 1 };
-            let card_h = 46.0;
+            let card_h = 52.0;
             let gap = 6.0;
             let card_w = ((list_w - (cols as f32 - 1.0) * gap) / cols as f32).max(140.0);
             let row_count = panel.rows.len().div_ceil(cols);
@@ -1097,6 +1123,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                             draw_icon(ui, tex.as_ref(), 32.0);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 1.0;
+                                                // lines as high as their text: at button height the card outgrows its row
+                                                ui.spacing_mut().interact_size.y = 0.0;
                                                 ui.horizontal(|ui| {
                                                     if dirty {
                                                         ui.label(egui::RichText::new("\u{25cf}").color(theme::ACCENT).size(10.0));
@@ -1182,8 +1210,6 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let cur_def = f_def.as_ref().map(|f| int_val(doc, row, f)).unwrap_or(0);
                 let cur_buy = f_buy.as_ref().map(|f| int_val(doc, row, f)).unwrap_or(0);
                 let cur_sell = f_sell.as_ref().map(|f| int_val(doc, row, f)).unwrap_or(0);
-                let cur_fmod = f_fmod.as_ref().map(|f| int_val(doc, row, f)).unwrap_or(65535);
-                let cur_bmod = f_bmod.as_ref().map(|f| int_val(doc, row, f)).unwrap_or(65535);
                 // same rule as "+ New Item": a free placeholder row or room for a new row
                 let free_slots = doc.free_rows().len() + new_rows_left(doc);
                 let (cat, sub) = panel.classify_row(doc, row);
@@ -1213,7 +1239,9 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let show_prices = !matches!(cat.as_str(), "Key Items" | "Recipes") || cur_buy > 0 || cur_sell > 0;
                 let show_attack = is_weapon || cur_atk > 0;
                 let show_defence = is_armour || is_accessory || cur_def > 0;
-                let show_models = is_weapon || is_armour || cur_fmod != 65535 || cur_bmod != 65535;
+                // only what is held in the hand has a model of its own; clothes change the character (Costume)
+                let show_models = kind_has_model(doc, row);
+                let show_costume = super::items_costume::slot_of(doc, row).is_some();
 
                 // Detect forge upgrade family (+0..+3 consecutive rows sharing the same name)
                 let forge_base = row.saturating_sub(cur_upg.clamp(0, 3) as usize);
@@ -1603,7 +1631,12 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 if let Some(new_id) = picked_id {
                                     set_int(panel, row, fid, new_id as i64);
                                 }
-                                if ui.add(egui::DragValue::new(&mut cur_val).range(0..=255).prefix("strength ")).on_hover_text("How strong: usually a percentage (chance to poison, damage cut), for some effects a flat amount").changed() {
+                                if super::items_costume::HINTS.contains(&(cur_id as i64)) {
+                                    // only words; the look itself is in the Costume card
+                                    if show_costume && crate::ui::widgets::btn_small(ui, "Show costume").on_hover_text("This is only the text players read. What the wearer looks like is set under Costume.").clicked() {
+                                        panel.costume.scroll_to = true;
+                                    }
+                                } else if ui.add(egui::DragValue::new(&mut cur_val).range(0..=255).prefix("strength ")).on_hover_text("How strong: usually a percentage (chance to poison, damage cut), for some effects a flat amount").changed() {
                                     set_int(panel, row, fval, cur_val);
                                 }
                                 if cur_id != 255 && crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::Close, true, "Remove this special effect").clicked() {
@@ -1664,7 +1697,27 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     }
                 }
 
-                // -- Card 4: how it looks in 3D (weapons / armour) --------------
+                // -- Card 4: what the wearer looks like (headgear, clothes, accessories)
+                if show_costume {
+                    let target: &mut egui::Ui = match prev_child.as_mut() {
+                        Some(p) => {
+                            p.add_space(10.0);
+                            p
+                        }
+                        None => cols.next_right(),
+                    };
+                    let mut hint = None;
+                    card(target, "Costume", |ui| {
+                        let ItemsPanel { doc: Some(items), costume, model_codes, .. } = &mut *panel else { return };
+                        let env = super::items_costume::Env { items, row, models: model_codes, data: app.data.as_deref(), renderer: renderer.clone(), root: &dirs.root, stacked: stacked_look };
+                        hint = super::items_costume::card(ui, costume, env);
+                    });
+                    if let Some(effect) = hint {
+                        add_effect(panel, row, effect);
+                    }
+                }
+
+                // -- Card 4b: how it looks in 3D (weapons and shields) ----------
                 if show_models {
                     let target: &mut egui::Ui = match prev_child.as_mut() {
                         Some(p) => {
@@ -2038,6 +2091,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         app.open_tables("item");
     }
     model_picker_window(app, &ctx);
+    super::items_costume::picker(app, &ctx);
     if let Some(code) = jump_model {
         app.open_model(&code);
     }
@@ -2592,7 +2646,7 @@ fn battle_sentence(panel: &ItemsPanel, row: usize) -> String {
     format!("{name}{nums} on {who}{kept}")
 }
 
-fn clip_text(s: &str, n: usize) -> String {
+pub(super) fn clip_text(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}\u{2026}", s.chars().take(n).collect::<String>()) }
 }
 
@@ -2691,8 +2745,6 @@ fn bset(panel: &mut ItemsPanel, row: usize, name: &str, value: i64) {
     }
     match d.set(row, &f, &Value::Int(value)) {
         Ok(_) => {
-            panel.item_edits_seen = panel.doc.as_ref().map(|d| d.edit_count()).unwrap_or(0);
-            panel.battle_last = true;
             panel.status.clear();
             panel.status_bad = false;
             panel.filter_dirty = true;
@@ -2718,7 +2770,6 @@ fn brevert_btn(ui: &mut egui::Ui, panel: &mut ItemsPanel, row: usize, names: &[&
                 d.revert_field(row, f);
             }
         }
-        panel.battle_last = true;
         panel.filter_dirty = true;
     }
 }
@@ -3139,7 +3190,7 @@ fn look_card(
     let hero_frame = match (&stance, models_ready) {
         (Some(st), true) => {
             let item = shown_name.as_ref().and_then(|n| find_obj(n).map(|o| (n.clone(), o)));
-            panel.hero.request(root, find_obj(st.model), st, item);
+            panel.hero.request(root, find_obj(&st.model), st, item);
             panel.hero.frame(ui.input(|i| i.time))
         }
         _ => None,
@@ -3173,7 +3224,9 @@ fn look_card(
                 views.push((LOOK_HERO_FIELD, format!("{} walking around", PARTY[member].name), true, tip));
             }
             views.push((LOOK_BATTLE, "Battle model".into(), battle_name.is_some(), "The model on its own: the bare weapon held in a fight"));
-            views.push((LOOK_FIELD, "Field model".into(), field_name.is_some(), "The model on its own: the copy carried while walking around (swords in their scabbard)"));
+            if field_name.is_some() {
+                views.push((LOOK_FIELD, "Field model".into(), true, "The model on its own: the copy carried while walking around (swords in their scabbard)"));
+            }
             if is_weapon {
                 views.push((LOOK_IMPORT, "Your import".into(), custom_ok, "The 3D model you are importing below, with its size, turn and position applied"));
             }
@@ -3289,22 +3342,28 @@ fn look_card(
             }
 
             ui.add_space(8.0);
-            ui.label(theme::dim_label("The two models"));
-            ui.label(theme::faint_label("A weapon has one model for fights and one for walking around."));
+            let two = is_weapon || field_name.is_some();
+            ui.label(theme::dim_label(if two { "The two models" } else { "The model" }));
+            if two {
+                ui.label(theme::faint_label("One for fights, one for walking around. Without a field model the battle model is used for both."));
+            }
             egui::Grid::new(("item_models_grid", row)).num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 for (label, field_opt, file, is_battle, tip) in [
                     ("Battle", f_bmod, &battle_name, true, "The bare weapon held in a fight"),
                     ("Field", f_fmod, &field_name, false, "Carried while walking around; swords are in their scabbard"),
                 ] {
                     let Some(f) = field_opt else { continue };
-                    ui.label(theme::dim_label(label)).on_hover_text(tip);
+                    if !two && !is_battle {
+                        continue;
+                    }
+                    ui.label(theme::dim_label(if two { label } else { "Model" })).on_hover_text(tip);
                     ui.horizontal(|ui| {
                         let who = file.as_ref().map(|n| model_owner(panel, n, row)).unwrap_or_else(|| "none".into());
                         let r = ui.add(egui::Button::new(clip_text(&who, 22)).min_size(egui::vec2(150.0, 0.0)));
                         let tip = file.as_ref().map(|n| format!("Model file {n}. Click to choose another model.")).unwrap_or_else(|| "Click to choose a model".into());
                         if r.on_hover_text(tip).clicked() {
                             panel.model_pick = Some(is_battle);
-                            panel.model_pick_search.clear();
+                            panel.model_picker.open();
                         }
                         revert_field_btn(ui, panel, row, f);
                         if let Some(name) = file
@@ -3324,138 +3383,134 @@ fn look_card(
     }
 }
 
-/// A readable name for a model file: the first retail item that uses it ("Iron broadsword"), or
-/// "spare model" when no item does.
-fn model_owner(panel: &ItemsPanel, file: &str, this_row: usize) -> String {
-    let Some(doc) = panel.doc.as_ref() else { return file.to_string() };
+/// Weapons, shields and Tockle gear: the kinds whose battle or field model the game shows.
+fn kind_has_model(doc: &TableDoc, row: usize) -> bool {
+    let kind = field_by(doc, "item_kind").map_or(0, |f| int_val(doc, row, &f));
+    matches!(kind, 11..=22 | 36)
+}
+
+/// Puts an effect into the first free of the four slots.
+fn add_effect(panel: &mut ItemsPanel, row: usize, effect: i64) {
+    for n in 1..=4 {
+        let field = |what: &str| panel.doc.as_ref().and_then(|d| field_by(d, &format!("effect_{n}_{what}")));
+        let (Some(id), Some(value)) = (field("id"), field("val")) else { continue };
+        if panel.doc.as_ref().is_some_and(|d| int_val(d, row, &id) == 255) {
+            set_int(panel, row, &id, effect);
+            set_int(panel, row, &value, 0);
+            return;
+        }
+    }
+}
+
+/// Model file -> the items using it (one per name), in table order.
+fn model_owners(doc: &TableDoc, codes: &[String]) -> HashMap<String, Vec<(usize, String)>> {
+    let mut out: HashMap<String, Vec<(usize, String)>> = HashMap::new();
     let (Some(fname), Some(fb), Some(ff), Some(fv)) = (field_by(doc, "name"), field_by(doc, "battle_model"), field_by(doc, "field_model"), field_by(doc, "model_variant")) else {
-        return file.to_string();
+        return out;
     };
-    let mut own = None;
     for r in 0..doc.row_count() {
-        let v = int_val(doc, r, &fv);
         for f in [&fb, &ff] {
-            if model_file(&panel.model_codes, int_val(doc, r, f), v).as_deref() == Some(file) {
-                let n = doc.text_value(r, &fname).split_whitespace().collect::<Vec<_>>().join(" ");
-                if !n.is_empty() {
-                    if r != this_row {
-                        return n;
-                    }
-                    own = Some(n);
-                }
+            let Some(file) = model_file(codes, int_val(doc, r, f), int_val(doc, r, &fv)) else { continue };
+            let name = doc.text_value(r, &fname).split_whitespace().collect::<Vec<_>>().join(" ");
+            let list = out.entry(file).or_default();
+            if !name.is_empty() && list.iter().all(|x| x.1 != name) {
+                list.push((r, name));
             }
         }
     }
-    own.unwrap_or_else(|| format!("spare model {file}"))
+    out
+}
+
+/// A readable name for a model file: the first item that uses it ("Iron broadsword", another than `this_row`
+/// if there is one), or "spare model" when no item does.
+fn model_owner(panel: &mut ItemsPanel, file: &str, this_row: usize) -> String {
+    let Some(doc) = panel.doc.as_ref() else { return file.to_string() };
+    if panel.owners.0 != Some(doc.edit_count()) {
+        panel.owners = (Some(doc.edit_count()), model_owners(doc, &panel.model_codes));
+    }
+    let list = panel.owners.1.get(file).map(Vec::as_slice).unwrap_or_default();
+    list.iter().find(|x| x.0 != this_row).or(list.first()).map_or_else(|| format!("spare model {file}"), |x| x.1.clone())
+}
+
+/// The start of the model names of an item kind (battle, field); only the four kinds carried in a scabbard or
+/// on the belt have field models of their own.
+fn model_prefix(kind: i64, battle: bool) -> Option<&'static str> {
+    Some(match (kind, battle) {
+        (11, false) => "w13",
+        (12, false) => "w15",
+        (15, false) => "w16",
+        (16, false) => "w14",
+        (11, _) => "w01",
+        (12, _) => "w03",
+        (13, _) => "w07",
+        (14, _) => "w04",
+        (15, _) => "w10",
+        (16, _) => "w02",
+        (17, _) => "w08",
+        (18, _) => "w06",
+        (19, _) => "w09",
+        (20, _) => "w05",
+        (21, _) => "w11",
+        (22, _) => "w12",
+        (36, _) => "w20",
+        _ => return None,
+    })
 }
 
 /// The model picker window: every model of the slot as a picture with the item that uses it.
 fn model_picker_window(app: &mut ViewerApp, ctx: &egui::Context) {
+    use super::items_pick::{Tile, Window, FULL};
     let Some(is_battle) = app.panels.items.model_pick else { return };
-    let row = app.panels.items.selected;
-    // ---- candidates: (res_model3d row, variant, file, readable name)
-    let mut tiles: Vec<(i64, i64, String, String)> = Vec::new();
-    let (cur_row, cur_var, prefix) = {
-        let p = &app.panels.items;
-        let Some(doc) = p.doc.as_ref() else { return };
-        let get = |n: &str| field_by(doc, n).map(|f| int_val(doc, row, &f));
-        let cur_row = get(if is_battle { "battle_model" } else { "field_model" }).unwrap_or(65535);
-        let cur_var = get("model_variant").unwrap_or(0);
-        let kind = get("item_kind").unwrap_or(0);
-        // weapon model codes: w0<type> battle, w1<type+12> field ("w01" / "w13" swords)
-        let prefix = match kind {
-            11..=20 => {
-                let t = kind - 10;
-                if is_battle { format!("w0{t}") } else { format!("w{}", 12 + t) }
-            }
-            _ => p.model_codes.get(cur_row as usize).map(|c| c.chars().take(2).collect()).unwrap_or_default(),
-        };
-        (cur_row, cur_var, prefix)
-    };
-    let all = app.panels.items.model_pick_all;
-    let q = app.panels.items.model_pick_search.trim().to_lowercase();
-    let root = app.dirs.root.clone();
-    {
-        let codes = app.panels.items.model_codes.clone();
-        for (id, code) in codes.iter().enumerate() {
-            if code.is_empty() || !code.starts_with('w') && prefix.starts_with('w') {
-                continue;
-            }
-            let same_type = code.starts_with(&prefix);
-            let same_slot = prefix.get(..2).is_some_and(|p| code.starts_with(p));
-            if !(same_type || all && same_slot) {
-                continue;
-            }
-            let lettered = code.ends_with(|c: char| c.is_ascii_alphabetic());
-            for (k, l) in super::items_info::VARIANT_LETTERS.iter().enumerate() {
-                if lettered && k > 0 {
-                    break;
-                }
-                let file = if lettered { code.clone() } else { format!("{code}{l}") };
-                if !lettered && !pack_exists(&mut app.panels.items, &root, &file) {
-                    continue;
-                }
-                let name = model_owner(&app.panels.items, &file, usize::MAX);
-                if !q.is_empty() && !name.to_lowercase().contains(&q) && !file.contains(&q) {
-                    continue;
-                }
-                tiles.push((id as i64, k as i64, file, name));
-            }
-        }
-    }
-    let mut open = true;
-    let mut picked: Option<(i64, i64)> = None;
-    let title = if is_battle { "Choose the battle model" } else { "Choose the field model" };
-    crate::ui::window::AppWindow::modal("items_model_pick", title)
-        .subtitle("the colour letter is shared by both models")
-        .width(720.0)
-        .show(ctx, &mut open, |ui| {
-            super::editor::poll_model_thumbs(app, ui);
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut app.panels.items.model_pick_search).hint_text("Search item or file\u{2026}").desired_width(260.0));
-                ui.checkbox(&mut app.panels.items.model_pick_all, "Every weapon type");
-                ui.label(theme::faint_label(format!("{} models", tiles.len())));
-            });
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(480.0).show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-                    for (id, k, file, name) in &tiles {
-                        let current = *id == cur_row && *k == cur_var;
-                        let tex = super::editor::get_model_thumb(app, ui, file);
-                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(124.0, 150.0), egui::Sense::click());
-                        let fill = if current { egui::Color32::from_rgba_unmultiplied(0xe8, 0xb8, 0x4b, 30) } else if resp.hovered() { theme::BG_RAISED } else { theme::BG_PANEL };
-                        ui.painter().rect_filled(rect, 6.0, fill);
-                        let stroke = if current { egui::Stroke::new(1.5, theme::ACCENT) } else { egui::Stroke::new(1.0, theme::BORDER) };
-                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
-                        let img = egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 6.0), egui::vec2(112.0, 112.0));
-                        if let Some(t) = &tex {
-                            ui.painter().image(t.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                        } else {
-                            ui.painter().rect_filled(img, 4.0, theme::BG);
-                            ui.painter().text(img.center(), egui::Align2::CENTER_CENTER, "\u{2026}", egui::FontId::proportional(14.0), theme::TEXT_FAINT);
-                        }
-                        let label = clip_text(name, 18);
-                        ui.painter().text(egui::pos2(rect.center().x, rect.bottom() - 18.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.5), theme::TEXT);
-                        let resp = resp.on_hover_text(format!("{name}\nModel file {file}"));
-                        if resp.clicked() {
-                            picked = Some((*id, *k));
-                        }
-                    }
-                });
-            });
-        });
     let p = &mut app.panels.items;
+    let row = p.selected;
+    let Some(doc) = p.doc.as_ref() else { return };
+    let get = |n: &str| field_by(doc, n).map(|f| int_val(doc, row, &f)).unwrap_or(0);
+    let current = (get(if is_battle { "battle_model" } else { "field_model" }) as u16, get("model_variant") as u8);
+    let kind = get("item_kind");
+    let edits = doc.edit_count();
+    let Some(own) = model_prefix(kind, is_battle) else {
+        p.model_pick = None;
+        return;
+    };
+    let (kinds, more) = match kind {
+        11..=20 => (11..=20, Some(("Every weapon type", "Also the models of other weapons. The hand holds them the same way."))),
+        21 | 22 => (21..=22, Some(("All shields", "Small and large shields"))),
+        _ => (kind..=kind, None),
+    };
+    let mut picker = std::mem::take(&mut p.model_picker);
+    let prefixes: Vec<&str> = if picker.all { kinds.filter_map(|k| model_prefix(k, is_battle)).collect() } else { vec![own] };
+    let root = app.dirs.root.clone();
+    picker.fill(format!("{is_battle}|{prefixes:?}|{edits}"), || {
+        let mut tiles = Vec::new();
+        let codes = p.model_codes.clone();
+        for id in (0..codes.len()).filter(|&i| prefixes.iter().any(|x| codes[i].starts_with(x))) {
+            let mut last = None;
+            for k in 0..super::items_info::VARIANT_LETTERS.len() as u8 {
+                let Some(file) = model_file(&codes, id as i64, k as i64).filter(|f| last.as_ref() != Some(f)) else { break };
+                if pack_exists(p, &root, &file) {
+                    tiles.push(Tile { value: (id as u16, k), name: model_owner(p, &file, usize::MAX), file: file.clone() });
+                }
+                last = Some(file);
+            }
+        }
+        tiles
+    });
+    let window = Window {
+        title: if is_battle { "Choose the battle model" } else { "Choose the field model" },
+        subtitle: "the colour is shared by both models",
+        current: Some(current),
+        more,
+    };
+    let mut open = true;
+    let picked = picker.show(app, ctx, &window, &mut open, &mut |app, ui, file| super::editor::get_model_thumb(app, ui, file).map(|t| vec![(t, FULL, 1.0)]));
+    let p = &mut app.panels.items;
+    p.model_picker = picker;
     if let Some((id, k)) = picked {
-        let fm = p.doc.as_ref().and_then(|d| field_by(d, if is_battle { "battle_model" } else { "field_model" }));
-        let fv = p.doc.as_ref().and_then(|d| field_by(d, "model_variant"));
-        if let Some(f) = fm {
-            set_int(p, row, &f, id);
+        for (name, value) in [(if is_battle { "battle_model" } else { "field_model" }, id as i64), ("model_variant", k as i64)] {
+            if let Some(f) = p.doc.as_ref().and_then(|d| field_by(d, name)) {
+                set_int(p, row, &f, value);
+            }
         }
-        if let Some(f) = fv {
-            set_int(p, row, &f, k);
-        }
-        open = false;
     }
     if !open {
         p.model_pick = None;
@@ -3819,11 +3874,11 @@ fn draw_icon(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32) {
     }
 }
 
-fn field_by(doc: &TableDoc, name: &str) -> Option<Field> {
+pub(super) fn field_by(doc: &TableDoc, name: &str) -> Option<Field> {
     doc.fields().iter().find(|f| f.name == name).cloned()
 }
 
-fn int_val(doc: &TableDoc, row: usize, field: &Field) -> i64 {
+pub(super) fn int_val(doc: &TableDoc, row: usize, field: &Field) -> i64 {
     match doc.value(row, field) {
         Value::Int(v) => v,
         _ => 0,
@@ -3865,4 +3920,34 @@ fn revert_field_btn(ui: &mut egui::Ui, panel: &mut ItemsPanel, row: usize, field
 
 fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     crate::ui::widgets::form_card(ui, title, body);
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    /// What the pickers offer is what the game's own items use.
+    #[test]
+    fn only_things_held_in_the_hand_have_models() {
+        let dirs = crate::utils::Dirs::detect();
+        let bytes = dirs.root.join("game_data/packs/syscmn/item.bxon");
+        let Some(doc) = TableDoc::open(&dirs, ITEM_REL).filter(|_| bytes.is_file()) else { return };
+        let codes = super::super::items_info::load_model_codes(&dirs.root);
+        let get = |r: usize, n: &str| int_val(&doc, r, &field_by(&doc, n).unwrap());
+        let mut odd = 0;
+        for r in 0..2875 {
+            for (field, battle) in [("battle_model", true), ("field_model", false)] {
+                let id = get(r, field);
+                if id == 65535 {
+                    continue;
+                }
+                assert!(kind_has_model(&doc, r), "item row {r}");
+                // two greatswords use sword models
+                odd += !codes[id as usize].starts_with(model_prefix(get(r, "item_kind"), battle).unwrap()) as usize;
+            }
+        }
+        assert!(odd <= 2, "{odd}");
+        let owners = model_owners(&doc, &codes);
+        assert!(owners.len() > 200 && owners.keys().all(|f| f.starts_with('w')), "{}", owners.len());
+    }
 }

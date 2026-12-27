@@ -49,7 +49,7 @@ pub(crate) fn places(d: &[u8]) -> Result<BTreeMap<String, Place>, String> {
     let strings = Bxon::parse(d)?.strings;
     let mut out = BTreeMap::new();
     if text::is_text_kind(&kind(d)) {
-        let found = text::walk_for_kind(d, &kind(d))?;
+        let found = text::walk_every_place(d, &kind(d))?;
         for s in strings {
             for p in found.get(&s.offset).into_iter().flatten() {
                 out.insert(format!("{} {}", p.location, p.role), Place { pointer: p.pointer, offset: s.offset, raw: s.raw.clone() });
@@ -148,7 +148,11 @@ pub fn member(name: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<C
         if kind(was) != kind(edit) || kind(was) != kind(now) {
             return Err("another kind of file".into());
         }
-        return if kind(was) == "CharacterIEData" { talks(was, edit, now, clash) } else { table(was, edit, now, clash) };
+        return match kind(was).as_str() {
+            "CharacterIEData" => talks(was, edit, now, clash),
+            "PlayerVisualParam" => crate::costume::merge(was, edit, now, clash),
+            _ => table(was, edit, now, clash),
+        };
     }
     let layout = name.ends_with(".bflyt") || name.ends_with(".bflan");
     if layout && was.len() == edit.len() && was.len() == now.len() {
@@ -468,6 +472,32 @@ mod tests {
         // what the user sees again after a restart
         let seen = edited_texts(&was, &edit).unwrap();
         assert!(seen.values().any(|t| t == "mine") && seen.values().any(|t| t == "mine too"));
+    }
+
+    /// Many lines share their exported location: a changed one has to come back as itself, not as its neighbour.
+    #[test]
+    fn a_changed_text_comes_back_on_its_own_line() {
+        for rel in ["param/region/r010/npc_ie.bxon", "param/region/r001/npc_ie.bxon"] {
+            let live = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../game_data/packs").join(rel);
+            let files = [pack_file(rel), std::fs::read(live).ok()]; // the game's own and the active version's
+            for was in files.into_iter().flatten() {
+                let found = text::walk_every_place(&was, &kind(&was)).unwrap();
+                let mut names: Vec<String> = found.values().flatten().map(|p| format!("{} {}", p.location, p.role)).collect();
+                let n = names.len();
+                names.sort();
+                names.dedup();
+                assert_eq!(names.len(), n, "two places with one name");
+                let listed: Vec<usize> = Bxon::parse(&was).unwrap().strings.iter().map(|s| s.offset).filter(|at| found.contains_key(at)).collect();
+                let some: Vec<usize> = listed.into_iter().step_by(41).collect();
+                crate::extract::par_in_order(&some, |&at| {
+                    let mut edit = was.clone();
+                    for p in &found[&at] {
+                        put_text(&mut edit, p.pointer, &text::game_bytes("changed").unwrap()).unwrap();
+                    }
+                    assert_eq!(edited_texts(&was, &edit).unwrap(), HashMap::from([(at, "changed".to_string())]), "{rel} 0x{at:X}");
+                });
+            }
+        }
     }
 
     #[test]

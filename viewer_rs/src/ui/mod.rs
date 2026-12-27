@@ -693,8 +693,9 @@ pub fn scroll_view_height(ui: &egui::Ui, id_salt: impl std::hash::Hash + std::fm
     view_height
 }
 
-/// Virtualized vertical `ScrollArea::show_rows` with exact `item_spacing.y`
-/// synchronization and automatic scroll-to-row tracking.
+/// Virtualized vertical list with automatic scroll-to-row tracking. `add_row` gets one row at a time
+/// (as a range), each at its exact place: with `ScrollArea::show_rows`, rows a fraction taller than
+/// `row_height` add up, the content grows near the end and the list bounces while scrolling.
 pub fn show_rows_scrolled<R>(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -702,8 +703,8 @@ pub fn show_rows_scrolled<R>(
     row_gap: f32,
     total_rows: usize,
     scroll_to_row: Option<usize>,
-    add_contents: impl FnOnce(&mut egui::Ui, std::ops::Range<usize>) -> R,
-) -> egui::scroll_area::ScrollAreaOutput<R> {
+    mut add_row: impl FnMut(&mut egui::Ui, std::ops::Range<usize>) -> R,
+) -> egui::scroll_area::ScrollAreaOutput<()> {
     let view_id = ui.make_persistent_id((&id_salt, "nav_view_state"));
     let (view_offset, view_height): (f32, f32) =
         ui.ctx().data(|d| d.get_temp(view_id)).unwrap_or((0.0, 0.0));
@@ -717,7 +718,19 @@ pub fn show_rows_scrolled<R>(
     let out = ui
         .scope(|ui| {
             ui.spacing_mut().item_spacing.y = row_gap;
-            area.show_rows(ui, row_height, total_rows, add_contents)
+            area.show_viewport(ui, |ui, view| {
+                let stride = (row_height + row_gap).max(1.0);
+                ui.set_height((stride * total_rows as f32 - row_gap).max(0.0));
+                let first = ((view.min.y / stride).floor().max(0.0) as usize).min(total_rows);
+                let last = ((view.max.y / stride).ceil().max(0.0) as usize + 1).min(total_rows);
+                let area = ui.max_rect();
+                for row in first..last {
+                    let top = area.top() + row as f32 * stride;
+                    let rect = egui::Rect::from_x_y_ranges(area.x_range(), top..=top + row_height);
+                    // a child of its own does not make the list any bigger
+                    add_row(&mut ui.new_child(egui::UiBuilder::new().id_salt(row).max_rect(rect)), row..row + 1);
+                }
+            })
         })
         .inner;
     ui.ctx()
@@ -728,6 +741,28 @@ pub fn show_rows_scrolled<R>(
 #[cfg(test)]
 mod scroll_tests {
     use super::scroll_offset_for_row;
+    use eframe::egui;
+
+    #[test]
+    fn rows_that_are_too_tall_do_not_make_the_list_bounce() {
+        let ctx = egui::Context::default();
+        let mut seen = std::collections::BTreeSet::new();
+        for frame in 0..60 {
+            let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 400.0))), ..Default::default() };
+            input.time = Some(frame as f64 / 60.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                let jump = (frame > 0).then_some(530);
+                let out = super::show_rows_scrolled(ui, "list", 46.0, 4.0, 541, jump.filter(|_| frame % 7 == 1), |ui, rows| {
+                    for _ in rows {
+                        ui.allocate_space(egui::vec2(100.0, 46.7));
+                    }
+                });
+                seen.insert(out.content_size.y as i64);
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), vec![541 * 50 - 4]);
+    }
 
     #[test]
     fn visible_row_does_not_scroll() {

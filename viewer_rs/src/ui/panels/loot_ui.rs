@@ -771,14 +771,10 @@ fn item_picker_modal_button(
                         } else {
                             let cols = if list_w >= 460.0 { 2 } else { 1 };
                             let row_count = filtered.len().div_ceil(cols);
-                            let card_h = 46.0;
+                            let card_h = 52.0;
                             let card_w = (list_w - 18.0 - (cols as f32 - 1.0) * 6.0) / cols as f32;
 
-                            egui::ScrollArea::vertical()
-                                .id_salt("item_picker_grid_scroll")
-                                .max_height(body_h)
-                                .auto_shrink([false, false])
-                                .show_rows(ui, card_h + 4.0, row_count, |ui, row_range| {
+                            crate::ui::show_rows_scrolled(ui, "item_picker_grid_scroll", card_h, 4.0, row_count, None, |ui, row_range| {
                                     for r in row_range {
                                         ui.horizontal_top(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
@@ -812,6 +808,8 @@ fn item_picker_modal_button(
                                                             draw_icon_or_placeholder(ui, tex.as_ref(), 32.0);
                                                             ui.vertical(|ui| {
                                                                 ui.spacing_mut().item_spacing.y = 1.0;
+                                                                // lines as high as their text: at button height the card outgrows its row
+                                                                ui.spacing_mut().interact_size.y = 0.0;
                                                                 ui.horizontal(|ui| {
                                                                     ui.add(
                                                                         egui::Label::new(
@@ -855,7 +853,6 @@ fn item_picker_modal_button(
                                                 }
                                             }
                                         });
-                                        ui.add_space(4.0);
                                     }
                                 });
                         }

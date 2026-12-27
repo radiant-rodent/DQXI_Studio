@@ -415,6 +415,11 @@ pub fn open_in_blender(obj: &Path) -> Result<(), String> {
 /// Opens an .obj, .gltf or .glb in a fresh Blender scene: game-hidden parts come in hidden,
 /// armatures are drawn in front of the mesh so the joints stay visible.
 pub fn open_file_in_blender(source: &Path) -> Result<(), String> {
+    open_for_editing(source, None)
+}
+
+/// The same; with `save_to` Blender's DQXI tab gets a button that saves the model there.
+pub fn open_for_editing(source: &Path, save_to: Option<&Path>) -> Result<(), String> {
     let blender = find_blender().ok_or_else(|| {
         "Blender not found. Install Blender or add blender.exe to PATH.".to_string()
     })?;
@@ -426,6 +431,7 @@ pub fn open_file_in_blender(source: &Path) -> Result<(), String> {
     // game blending the glTF keeps only as extras (alpha masks through UV 2, additive / multiply)
     let materials = include_str!("../../../../tools/blender_materials.py");
     let is_gltf_py = if is_gltf { "True" } else { "False" };
+    let save_to = save_to.map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     std::fs::write(
         &script,
         format!(
@@ -489,6 +495,32 @@ class DQXI_PT_clips(bpy.types.Panel):
         for a in sorted(bpy.data.actions, key=lambda x: x.name):
             op = col.operator("dqxi.play_action", text=a.name, depress=(a == cur))
             op.name = a.name
+SAVE_TO = {save_to:?}
+class DQXI_OT_save(bpy.types.Operator):
+    bl_idname = "dqxi.save_model"
+    bl_label = "Save to DQXI Studio"
+    bl_description = "Sends the model to the Studio. The preview there changes a moment later"
+    def execute(self, context):
+        import os
+        os.makedirs(os.path.dirname(SAVE_TO), exist_ok=True)
+        if context.object and context.object.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        bpy.ops.export_scene.gltf(filepath=SAVE_TO, export_format='GLB', export_animations=False, export_apply=False)
+        self.report({{'INFO'}}, "Saved to DQXI Studio")
+        return {{'FINISHED'}}
+class DQXI_PT_save(bpy.types.Panel):
+    bl_label = "DQXI Studio"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "DQXI"
+    bl_order = 0
+    def draw(self, context):
+        row = self.layout.row()
+        row.scale_y = 1.6
+        row.operator("dqxi.save_model", icon='EXPORT')
+if SAVE_TO:
+    bpy.utils.register_class(DQXI_OT_save)
+    bpy.utils.register_class(DQXI_PT_save)
 bpy.utils.register_class(DQXI_OT_play)
 bpy.utils.register_class(DQXI_PT_clips)
 def frame():
@@ -497,6 +529,8 @@ def frame():
             if area.type != 'VIEW_3D':
                 continue
             area.spaces.active.shading.type = 'MATERIAL'
+            if SAVE_TO:
+                area.spaces.active.show_region_ui = True
             region = next(r for r in area.regions if r.type == 'WINDOW')
             with bpy.context.temp_override(window=window, area=area, region=region):
                 bpy.ops.view3d.view_all()

@@ -22,12 +22,14 @@ pub enum Mount {
     Back,
     /// no character: the item itself is the posed model
     Origin,
+    /// no item: the character alone
+    Nothing,
 }
 
 /// One way to show a character: model, motion pack, clip, mount.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Stance {
-    pub model: &'static str,
+    pub model: String,
     pub who: &'static str,
     pub pack: String,
     /// optional separate motion pack for the item's own bones (e.g. whips coiled in field view)
@@ -36,6 +38,8 @@ pub struct Stance {
     pub mount: Mount,
     /// shown under the viewport
     pub note: String,
+    /// the model's BCH and its version when it is not one of the game's (`model` is only a cache name then)
+    pub bch: Option<(PathBuf, u64)>,
 }
 
 /// A party member the preview can pose: model, motion-pack prefix and the battle stances that exist for it
@@ -108,13 +112,13 @@ pub fn battle_stance(kind: i64, member: usize) -> Option<Stance> {
         None => (m.stances[0], String::new()),
     };
     let mount = if suffix.is_none() { Mount::Bone("Shield") } else { Mount::Bone("R_Weapon") };
-    Some(Stance { model: m.model, who: m.name, pack: format!("{}_{stance}", m.base), item_pack: None, clip: "cbhm_idle0", mount, note })
+    Some(Stance { model: m.model.to_string(), who: m.name, pack: format!("{}_{stance}", m.base), item_pack: None, clip: "cbhm_idle0", mount, note, bch: None })
 }
 
 /// The item on its own, posed by a clip of a character motion pack that animates its bones
 /// (whips coil with `wbhm_idle0` from a `*_whp` pack instead of the straight bind shape).
 pub fn solo_stance(pack: String) -> Stance {
-    Stance { model: "", who: "", pack, item_pack: None, clip: "wbhm_idle0", mount: Mount::Origin, note: String::new() }
+    Stance { model: String::new(), who: "", pack, item_pack: None, clip: "wbhm_idle0", mount: Mount::Origin, note: String::new(), bch: None }
 }
 
 /// Walking around: the member's field idle, a weapon on the back, a shield on the arm.
@@ -138,7 +142,7 @@ pub fn field_stance(kind: i64, member: usize, has_field_model: bool) -> Option<S
             .filter(|p| p.ends_with("_whp"))
             .unwrap_or_else(|| "pc003_001_whp".to_string())
     });
-    Some(Stance { model: m.model, who: m.name, pack: format!("{}_fld", m.base), item_pack, clip: "cblm_idle0", mount, note: note.to_string() })
+    Some(Stance { model: m.model.to_string(), who: m.name, pack: format!("{}_fld", m.base), item_pack, clip: "cblm_idle0", mount, note: note.to_string(), bch: None })
 }
 
 /// The item's own skeleton: weapon BCH files carry bones and clips (`wbhm_base`; whips add
@@ -194,8 +198,9 @@ impl HeroPreview {
     /// `item`: the item's model file name and its exported OBJ, posed with the item's own clip.
     pub fn request(&mut self, root: &Path, obj: Option<PathBuf>, stance: &Stance, item: Option<(String, PathBuf)>) {
         let key = format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             stance.model,
+            stance.bch.as_ref().map_or(0, |b| b.1),
             stance.pack,
             stance.clip,
             stance.item_pack.as_deref().unwrap_or(""),
@@ -214,7 +219,7 @@ impl HeroPreview {
         self.loaded = None;
         self.error = None;
         let solo = stance.model.is_empty();
-        let model: String = if solo { item.as_ref().map(|i| i.0.clone()).unwrap_or_default() } else { stance.model.to_string() };
+        let model: String = if solo { item.as_ref().map(|i| i.0.clone()).unwrap_or_default() } else { stance.model.clone() };
         let obj = if solo { item.as_ref().map(|i| i.1.clone()) } else { obj };
         let Some(obj) = obj else {
             self.loading = false;
@@ -223,7 +228,7 @@ impl HeroPreview {
             return;
         };
         let item = if solo { None } else { item };
-        let model_bch = root.join("game_data/packs/3d/model").join(&model).join(format!("{model}.bch"));
+        let model_bch = stance.bch.clone().map(|b| b.0).unwrap_or_else(|| root.join("game_data/packs/3d/model").join(&model).join(format!("{model}.bch")));
         let Some(motion) = motion_bch(root, &stance.pack) else {
             self.loading = false;
             self.error = Some(format!("motion pack {} is not extracted", stance.pack));
@@ -303,7 +308,7 @@ impl HeroPreview {
                 l.bone.and_then(|b| world.get(b)).map(to16).unwrap_or(IDENTITY16)
             }
             Mount::Back => back_mount(l.spine.and_then(|s| world.get(s))),
-            Mount::Origin => IDENTITY16,
+            Mount::Origin | Mount::Nothing => IDENTITY16,
         };
         let item = l.item.as_ref().map(|it| {
             let frames = it.anim.and_then(|a| it.rig.animations.get(a)).map(|a| a.frames.max(1.0)).unwrap_or(1.0);
@@ -311,7 +316,7 @@ impl HeroPreview {
             let m = it.rig.skin_matrices(it.anim, f);
             (it.mesh.clone(), self.serial, Arc::new(it.skin.pose(&it.rig, &m)), it.rig.vis_overrides(it.anim, f))
         });
-        let out = HeroFrame { mesh_id: l.mesh_id, mesh: l.mesh.clone(), pose, attach, item, solo: mount == Mount::Origin };
+        let out = HeroFrame { mesh_id: l.mesh_id, mesh: l.mesh.clone(), pose, attach, item, solo: matches!(mount, Mount::Origin | Mount::Nothing) };
         if let Some(name) = missing {
             self.error = Some(format!("this skeleton has no {name} bone, so the item is not placed on it"));
         }

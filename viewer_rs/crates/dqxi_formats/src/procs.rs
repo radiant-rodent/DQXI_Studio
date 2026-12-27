@@ -128,8 +128,15 @@ mod tests {
     #[test]
     fn ends_the_whole_tree() {
         let mut c = std::process::Command::new("cmd").args(["/c", "ping -n 30 127.0.0.1 >nul"]).spawn().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        let kids: Vec<u32> = super::running().iter().filter(|p| p.1 == c.id()).map(|p| p.0).collect();
+        // a busy PC needs a moment to start it
+        let mut kids: Vec<u32> = vec![];
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            kids = super::running().iter().filter(|p| p.1 == c.id()).map(|p| p.0).collect();
+            if !kids.is_empty() {
+                break;
+            }
+        }
         assert!(!kids.is_empty());
         super::kill_tree(c.id());
         c.wait().unwrap();

@@ -1987,7 +1987,7 @@ pub(super) fn music_window(app: &mut ViewerApp, ctx: &egui::Context) {
             rows.sort_by_key(|b| (!(b.id == day || b.id == night), b.kind.is_empty(), b.kind.clone(), b.name.clone()));
             let mut set_day: Option<i64> = None;
             let mut set_night: Option<i64> = None;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 46.0, rows.len(), |ui, range| {
+            crate::ui::show_rows_scrolled(ui, "level_music_list", 46.0, 4.0, rows.len(), None, |ui, range| {
                 for b in &rows[range] {
                     let used = b.id == day || b.id == night;
                     egui::Frame::new()

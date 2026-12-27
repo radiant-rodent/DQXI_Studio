@@ -2,6 +2,16 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.2.3
+
+- You can now see and change the costumes characters get from equipment (in Items)
+- Make your own outfits: paint a look or change its model in Blender
+- The model picker for weapons and shields no longer lags and only lists models that fit
+- Speaker names are now edited next to their dialogue line
+- Fixed long lists jumping around at the end
+- Fixed saved dialogue lines going missing or moving after a restart
+- Fixed some text edits only applying in one place
+
 ## 0.2.2
 
 - Added an update check for translation patches

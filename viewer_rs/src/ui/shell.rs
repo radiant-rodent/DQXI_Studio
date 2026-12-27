@@ -2352,7 +2352,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     palette(app, &mut shell, &ctx);
     let dirty = !app.unsaved().is_empty();
     let title = format!(
-        "{}DQXI Studio \u{2014} {}",
+        "{}DQXI Studio - {}",
         if dirty { "\u{25cf} " } else { "" },
         app.section.title()
     );

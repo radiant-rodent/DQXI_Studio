@@ -3235,6 +3235,11 @@ fn poll_variant_thumbs(app: &ViewerApp, ui: &mut egui::Ui) {
 }
 
 fn get_variant_thumb(app: &ViewerApp, ui: &mut egui::Ui, key: &str) -> Option<egui::TextureHandle> {
+    get_file_thumb(app, ui, key, None)
+}
+
+/// The picture of a model file; without `obj` the model called `key`.
+pub(crate) fn get_file_thumb(app: &ViewerApp, ui: &mut egui::Ui, key: &str, obj: Option<PathBuf>) -> Option<egui::TextureHandle> {
     let cache_lock = VARIANT_THUMBS.get_or_init(|| std::sync::Mutex::new(VariantThumbCache::new()));
     let Ok(mut cache) = cache_lock.lock() else { return None };
     if let Some(entry) = cache.textures.get(key) {
@@ -3261,7 +3266,7 @@ fn get_variant_thumb(app: &ViewerApp, ui: &mut egui::Ui, key: &str) -> Option<eg
         .as_deref()
         .and_then(|d| d.models.get(key))
         .map(|m| m.obj.clone());
-    let Some(obj_path) = obj_path else {
+    let Some(obj_path) = obj.or(obj_path) else {
         if app.data.as_deref().is_some_and(|d| d.models.ready) {
             cache.textures.insert(key.to_string(), None);
         }

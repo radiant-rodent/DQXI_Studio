@@ -2006,7 +2006,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
             let rows_snapshot = panel.rows.clone();
             let selected_row = panel.selected;
-            let card_h = 46.0;
+            let card_h = 52.0;
             let list_w = ui.available_width();
             let mut newly_selected: Option<usize> = None;
             let mut scroll_row: Option<usize> = None;
@@ -2064,6 +2064,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     draw_thumb(ui, tex.as_ref(), 34.0);
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 1.0;
+                                        // lines as high as their text: at button height the card outgrows its row
+                                        ui.spacing_mut().interact_size.y = 0.0;
                                         ui.horizontal(|ui| {
                                             if dirty {
                                                 ui.label(egui::RichText::new("\u{25cf}").color(theme::ACCENT).size(10.0));

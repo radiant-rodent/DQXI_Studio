@@ -820,6 +820,24 @@ fn skin_entries_from_scene(scene: &Scene) -> Result<Option<Vec<Value>>, String> 
     Ok(if any { Some(draws) } else { None })
 }
 
+/// Index buffer -> vertex buffer of every draw (positions in the file).
+pub fn draw_buffers(bch: &[u8]) -> Result<std::collections::HashMap<u64, u64>, String> {
+    let scene = read_scene(bch)?;
+    Ok(scene.models.iter().flat_map(|m| &m.meshes).flat_map(|m| m.submeshes.iter().map(|s| (s.ibo as u64, m.vbo as u64))).collect())
+}
+
+/// The two maps of one BCH, under `key`.
+pub fn maps_of(key: &str, bch: &[u8]) -> Result<crate::bch::Maps, String> {
+    let scene = read_scene(bch)?;
+    let value = |v: Result<Value, serde_json::Error>| v.map_err(|e| e.to_string());
+    let mut maps = crate::bch::Maps::default();
+    maps.material.insert(key.into(), value(serde_json::to_value(material_entries_from_scene(&scene)))?);
+    if let Some(s) = skin_entries_from_scene(&scene)? {
+        maps.skin.insert(key.into(), value(serde_json::to_value(s))?);
+    }
+    Ok(maps)
+}
+
 /// `dqxi model-maps`: `material_map.json.gz` and `skin_map.json.gz` for every BCH under game_data/
 /// (what `tools/setup_project.py`'s .NET step writes). Keys are `game_data/...` paths with `/`.
 pub fn write_maps(root: &std::path::Path, out_dir: &std::path::Path, log: &(dyn Fn(String) + Sync)) -> std::io::Result<()> {
