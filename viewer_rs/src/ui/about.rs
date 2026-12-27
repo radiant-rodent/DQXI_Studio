@@ -236,7 +236,8 @@ fn sentence(s: &str) -> String {
 
 /// Release notes: headings, lists and plain text; links and emphasis marks are dropped.
 fn notes(ui: &mut egui::Ui, text: &str) {
-    for line in text.lines() {
+    // pictures are only on the release page
+    for line in text.lines().filter(|l| !l.trim_start().starts_with("![")) {
         let line = plain(line);
         let t = line.trim();
         if t.is_empty() || t.chars().all(|c| c == '-') {

@@ -299,6 +299,8 @@ struct Params {
     ambient: [u8; 4],
     diffuse: [u8; 4],
     layer_config: u8,
+    /// what each texture unit's coordinates come from: 0..2 = UV set, 3 / 4 = generated (vertex shader uniform 10)
+    tex_sources: [f32; 3],
     shader_reference: String,
     stages: Vec<Stage>,
     blend_mode: u32,
@@ -320,6 +322,52 @@ fn rgba(r: &R, o: usize) -> Result<[u8; 4], String> {
     Ok([r.u8(o)?, r.u8(o + 1)?, r.u8(o + 2)?, r.u8(o + 3)?])
 }
 
+/// Follows the vertex shader uniform writes of a command stream and keeps x, y, z of uniform 10.
+#[derive(Default)]
+struct Uniforms {
+    word: u32,
+    as_f32: bool,
+    packed: [u32; 3],
+    sources: [f32; 3],
+}
+
+impl Uniforms {
+    const SOURCES: u32 = 10;
+
+    fn feed(&mut self, reg: u32, params: &[u32]) {
+        match reg {
+            0x2C0 => {
+                self.word = (params[0] & 0xFF) << 2;
+                self.as_f32 = params[0] >> 31 != 0;
+            }
+            0x2C1..=0x2C8 => {
+                for &p in params {
+                    let (uniform, part) = ((self.word >> 2) & 0x5F, (self.word & 3) as usize);
+                    let ours = uniform == Self::SOURCES;
+                    if self.as_f32 {
+                        // stored w, z, y, x
+                        if ours && part > 0 {
+                            self.sources[3 - part] = f32::from_bits(p);
+                        }
+                    } else {
+                        // three words hold all four values
+                        self.packed[part.min(2)] = p;
+                        if part == 2 {
+                            self.word += 1;
+                            if ours {
+                                let v = vec_f24(self.packed);
+                                self.sources = [v[0], v[1], v[2]];
+                            }
+                        }
+                    }
+                    self.word += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// `H3DMaterialParams` at `p` (+ its Deserialize: the fragment shader command stream).
 fn read_params(r: &R, p: usize) -> Result<Params, String> {
     let mut tex_coords = Vec::new();
@@ -335,6 +383,7 @@ fn read_params(r: &R, p: usize) -> Result<Params, String> {
         ambient: rgba(r, p + 0x5C)?,
         diffuse: rgba(r, p + 0x60)?,
         layer_config: r.u8(p + 0xA4)?,
+        tex_sources: [0.0; 3],
         shader_reference: r.str_at(p + 0xD4 + 12 * 4)?.unwrap_or_default(),
         stages: vec![Stage::default(); 6],
         blend_mode: 0,
@@ -344,7 +393,9 @@ fn read_params(r: &R, p: usize) -> Result<Params, String> {
         depth_write: false,
         cull: 0,
     };
+    let mut uniforms = Uniforms::default();
     for (reg, params) in commands(&r.words(p + 0xC8)?)? {
+        uniforms.feed(reg, &params);
         let v = params[0];
         let mut stage = ((reg >> 3) & 7) as usize;
         if stage >= 6 {
@@ -382,6 +433,7 @@ fn read_params(r: &R, p: usize) -> Result<Params, String> {
             _ => {}
         }
     }
+    prm.tex_sources = uniforms.sources;
     Ok(prm)
 }
 
@@ -653,6 +705,7 @@ fn material_entries_from_scene(scene: &Scene) -> Vec<Value> {
                 e.insert("vbo".into(), mesh.vbo.into());
                 e.insert("ibo".into(), sm.ibo.into());
                 e.insert("texcoord_config".into(), prm.map(|p| enum_name(&TEXCOORD_CONFIG, (p.layer_config >> 4) as u32)).unwrap_or_default().into());
+                e.insert("tex_sources".into(), prm.map(|p| p.tex_sources.iter().map(|&x| x as i32).collect::<Vec<_>>()).unwrap_or_default().into());
                 e.insert("tev".into(), stages(2).iter().map(|st| stage_str(st.comb_color, &st.src_color)).collect::<Vec<_>>().into());
                 e.insert("tev_alpha".into(), stages(6).iter().map(|st| stage_str(st.comb_alpha, &st.src_alpha)).collect::<Vec<_>>().into());
                 e.insert("tev_alpha_ops".into(), stages(2).iter().map(|st| {
@@ -673,6 +726,8 @@ fn material_entries_from_scene(scene: &Scene) -> Vec<Value> {
                 e.insert("shader".into(), prm.map(|p| p.shader_reference.clone()).unwrap_or_default().into());
                 e.insert("cull".into(), prm.map(|p| enum_name(&FACE_CULLING, p.cull)).unwrap_or_default().into());
                 e.insert("fixed_color".into(), mesh.fixed.iter().find(|(n, _)| *n == 3).map(|(_, v)| jfs(v)).unwrap_or(Value::Null));
+                // constant UVs of the sets the vertices leave out
+                e.insert("fixed_uv".into(), Value::Object(mesh.fixed.iter().filter(|(n, _)| (4..=6).contains(n)).map(|(n, v)| ((n - 4).to_string(), jfs(&v[..2]))).collect()));
                 e.insert("outline".into(), mesh.outline.map(jf).unwrap_or(Value::Null));
                 e.insert("attributes".into(), mesh.attributes.iter().map(|&a| enum_name(&ATTRIBUTE, a)).collect::<Vec<_>>().into());
                 e.insert("tev_color_ops".into(), stages(2).iter().map(|st| {
@@ -919,6 +974,15 @@ pub fn write_maps(root: &std::path::Path, out_dir: &std::path::Path, log: &(dyn 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn texture_sources_come_from_uniform_10() {
+        let mut u = super::Uniforms::default();
+        // as f32, stored w z y x, right after uniform 9
+        u.feed(0x2C0, &[0x8000_0009]);
+        u.feed(0x2C1, &[7f32, 7.0, 7.0, 7.0, 0.0, 4.0, 0.0, 1.0].map(f32::to_bits));
+        assert_eq!(u.sources, [1.0, 0.0, 4.0]);
+    }
+
     #[test]
     fn floats_like_dotnet() {
         // .NET: (-19.5078125f).ToString() == "-19.507812", 1.90735E-06 stays, whole numbers are ints

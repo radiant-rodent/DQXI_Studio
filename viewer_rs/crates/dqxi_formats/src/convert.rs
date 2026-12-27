@@ -401,35 +401,50 @@ pub fn convert_models(root: &Path, log: &(dyn Fn(String) + Sync)) -> (Vec<Row>, 
     }
     rows.sort_by(|a: &Row, b: &Row| a.get("source").and_then(|v| v.as_str()).cmp(&b.get("source").and_then(|v| v.as_str())));
     let _ = write_manifest(&assets, "models", &rows, &errors);
+    if std::env::var_os("DQXI_ONLY").is_none() && !rows.is_empty() {
+        let _ = fs::write(models_rev_file(&assets.join("models")), MODELS_REV);
+    }
     if std::env::var_os("DQXI_PROFILE").is_some() {
         log(format!("  profile: parse {:.1}s, write {:.1}s (thread time)", PROF_PARSE.load(Ordering::Relaxed) as f64 / 1e6, PROF_WRITE.load(Ordering::Relaxed) as f64 / 1e6));
     }
     (rows, errors)
 }
 
-/// Models that versions before 0.2.4 exported with half of their colours missing.
-const FIXED_MODELS: [&str; 4] = ["ani01001a_h", "ani01001a_l", "ani21000a_h", "ani21000a_l"];
+/// Goes up when models come out differently than before, so that `refresh_models` repairs existing projects.
+const MODELS_REV: &str = "2";
 
-/// Exports the models above again when they still are from an older version.
-pub fn refresh_fixed_models(root: &Path) -> Result<usize, String> {
+fn models_rev_file(models: &Path) -> PathBuf {
+    models.join("export_rev.txt")
+}
+
+/// Brings models exported by an older version up to date: reads the material data again and exports the models that
+/// come out differently. Returns how many. Whatever stops it halfway, the next start begins again.
+pub fn refresh_models(root: &Path) -> Result<usize, String> {
     let (data, assets) = (root.join("game_data"), root.join("game_assets"));
-    let old: Vec<PathBuf> = FIXED_MODELS
-        .iter()
-        .filter(|m| {
-            let mtl = assets.join(format!("models/packs/3d/model/{m}/{m}/{m}.mtl"));
-            fs::read_to_string(mtl).is_ok_and(|t| !t.contains("dqxi_tev_stage"))
-        })
-        .map(|m| data.join(format!("packs/3d/model/{m}/{m}.bch")))
-        .filter(|p| p.is_file())
-        .collect();
-    if old.is_empty() {
+    let models = assets.join("models");
+    let current = fs::read_to_string(models_rev_file(&models)).is_ok_and(|t| t.trim() == MODELS_REV);
+    if current || !models.join("material_map.json.gz").is_file() || !models.join("packs").is_dir() {
         return Ok(0);
     }
-    let maps = crate::bch::Maps::load(&assets.join("models"))?;
-    for src in &old {
-        convert_model(root, &data, &assets, src, &maps)?;
+    let fresh = models.join("maps_new");
+    crate::h3d::write_maps(root, &fresh, &|_| {}).map_err(|e| e.to_string())?;
+    let maps = crate::bch::Maps::load(&fresh)?;
+    let changed: Vec<PathBuf> = maps
+        .material
+        .iter()
+        .filter(|(key, entries)| entries.as_array().is_some_and(|e| e.iter().any(|e| crate::bch::changed_in_rev_2(key, e))))
+        .map(|(key, _)| root.join(key))
+        .collect();
+    let failed: Vec<String> = changed.par_iter().filter_map(|src| convert_model(root, &data, &assets, src, &maps).err().map(|e| format!("{}: {e}", src.display()))).collect();
+    if let Some(first) = failed.first() {
+        return Err(format!("{} of {} models failed, first {first}", failed.len(), changed.len()));
     }
-    Ok(old.len())
+    for name in ["material_map.json.gz", "skin_map.json.gz"] {
+        fs::rename(fresh.join(name), models.join(name)).map_err(|e| e.to_string())?;
+    }
+    let _ = fs::remove_dir(&fresh);
+    fs::write(models_rev_file(&models), MODELS_REV).map_err(|e| e.to_string())?;
+    Ok(changed.len())
 }
 
 pub static PROF_PARSE: AtomicU64 = AtomicU64::new(0);

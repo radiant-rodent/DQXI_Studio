@@ -78,7 +78,13 @@ if (Test-Path $mp) {
 
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 $notesFile = Join-Path $OutDir 'notes.md'
-[IO.File]::WriteAllText($notesFile, "$notes`n`n---`nDownload **DQXI-Studio.exe** and run it. You need your own dump of the game.`n`nSHA-256: ``$hash```n")
+# pictures go below the line: the app's update window shows only the text above it
+$commit = Invoke-Program { git -C $repo rev-parse HEAD 2>$null }
+$lines = $notes -split "`n"
+$pictures = @($lines | Where-Object { $_ -match '^!\[' }) -replace '\]\(docs/', "](https://raw.githubusercontent.com/radiant-rodent/DQXI_Studio/$commit/docs/" -join "`n"
+$notes = (@($lines | Where-Object { $_ -notmatch '^!\[' }) -join "`n").Trim()
+if ($pictures) { $pictures += "`n`n" }
+[IO.File]::WriteAllText($notesFile, "$notes`n`n---`n${pictures}Download **DQXI-Studio.exe** and run it. You need your own dump of the game.`n`nSHA-256: ``$hash```n")
 Write-Host ("OK: {0} ({1:n1} MB)  sha256 {2}" -f $exe, ((Get-Item $exe).Length / 1MB), $hash) -ForegroundColor Green
 if (-not $Publish) { Write-Host 'Nothing was published. Add -Publish (and -Prerelease or -Draft) to do that.'; exit 0 }
 

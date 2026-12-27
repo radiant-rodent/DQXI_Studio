@@ -2,6 +2,12 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.2.5
+
+Some models had wrong or missing textures because the setup skipped part of the game's material data, which says how textures are placed on a model. This is fixed. Existing projects are repaired in the background the first time you start this version.
+
+![Before and after: Hoodlum, Mordegon and the Lord of Shadows](docs/images/before_after_0.2.5.png)
+
 ## 0.2.4
 
 - Fixed the fish look showing up black and upside down in the costume preview

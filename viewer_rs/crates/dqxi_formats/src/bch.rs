@@ -49,6 +49,7 @@ pub struct Mesh {
     pub mask_texture: String,
     pub mask_channel: String,
     pub mask_uvs: Vec<V2>,
+    pub mask_wrap: (String, String),
     pub vertex_alpha: Vec<f64>,
     pub vertex_rgb: Vec<V3>,
     pub color_scale: f64,
@@ -103,6 +104,7 @@ impl Mesh {
             mask_texture: String::new(),
             mask_channel: String::new(),
             mask_uvs: vec![],
+            mask_wrap: ("repeat".into(), "repeat".into()),
             vertex_alpha: vec![],
             vertex_rgb: vec![],
             color_scale: 1.0,
@@ -388,6 +390,22 @@ fn const_tint(entry: &Value) -> Option<V3> {
     if tint.iter().all(|&t| t >= 0.999) { None } else { Some(tint) }
 }
 
+/// The UV set of each texture unit as the material names it, when that is usable: two or more units with UVs, each
+/// reading another set. Shaders that ignore the setting leave it at 0, 0, 0. Only trusted on `/3d/model/` files.
+pub(crate) fn uv_sources(key: &str, entry: &Value) -> Option<Vec<usize>> {
+    if !key.contains("/3d/model/") {
+        return None;
+    }
+    let sources: Vec<i64> = arr(entry, "tex_sources").iter().filter_map(Value::as_i64).collect();
+    let coords = arr(entry, "uv_coords");
+    let mapped = (0..3).filter(|&u| !s(entry, &format!("tex{u}")).is_empty() && coords.get(u).is_none_or(|c| mapping(c) == "UvCoordinateMap"));
+    let mut picked: Vec<i64> = mapped.map(|u| sources.get(u).copied().unwrap_or(-1)).collect();
+    let n = picked.len();
+    picked.sort_unstable();
+    picked.dedup();
+    (n >= 2 && picked.len() == n && picked.iter().all(|p| (0..=2).contains(p))).then(|| sources.iter().map(|&x| x as usize).collect())
+}
+
 fn unit_uv_set(entry: &Value, unit: usize) -> usize {
     let cfg = entry.get("texcoord_config").and_then(Value::as_str).unwrap_or("Config0120");
     let digits: Vec<char> = cfg.chars().skip(6).collect();
@@ -487,6 +505,12 @@ fn uv_matrix(coord: Option<&Value>, translation: Option<[f64; 2]>) -> Option<[f6
 
 fn transform_uv(m: &[f64; 6], u: f64, v: f64) -> V2 {
     [u * m[0] + v * m[2] + m[4], u * m[1] + v * m[3] + m[5]]
+}
+
+/// Mordegon (cha01509a) calls his eyes + mouth + skin material "Head_high_MT".
+fn is_face(entry: &Value) -> bool {
+    let name = s(entry, "material_name").to_lowercase();
+    (name.contains("face") || name.contains("head")) && !is_gold(entry)
 }
 
 fn face_base_unit(entry: &Value) -> Option<usize> {
@@ -595,6 +619,35 @@ fn adds_textures(key: &str, entry: &Value) -> bool {
     key.contains("/3d/model/ani")
         && arr(entry, "tev").first().and_then(Value::as_str).is_some_and(|t| t.starts_with("Add(Texture0,Texture1,"))
         && s(entry, "texcoord_config") == "Config0120"
+}
+
+/// People turned to gold (cha05513b, cha01521b): a gold reflection over their normal textures.
+fn is_gold(entry: &Value) -> bool {
+    s(entry, "material_name").starts_with("G_") && arr(entry, "uv_coords").iter().any(|c| mapping(c) == "CameraSphereEnvMap")
+}
+
+/// Red-hot items on the forge (g3900a - g3930a).
+fn is_red_hot(key: &str) -> bool {
+    key.contains("/3d/model/g39")
+}
+
+/// Draws that versions before 0.2.5 exported differently: their own UV sets, constant UVs, mask wrapping, added
+/// textures, gold people, red-hot items and Mordegon's head.
+pub(crate) fn changed_in_rev_2(key: &str, entry: &Value) -> bool {
+    uv_sources(key, entry).is_some_and(|s| (0..3).any(|u| s.get(u).is_some_and(|&x| x != unit_uv_set(entry, u))))
+        || (key.contains("/3d/model/") && truthy(entry.get("fixed_uv")))
+        || matches!(draw_layers(entry), Ok((_, Some(_))))
+        || adds_textures(key, entry)
+        || is_gold(entry)
+        || is_red_hot(key)
+        || (key.contains("/3d/model/") && s(entry, "material_name").to_lowercase().contains("head"))
+}
+
+/// The game lays the molten metal over red-hot items from the camera, about one picture per item.
+fn red_hot_uvs(mesh: &Mesh, turned: bool) -> Vec<V2> {
+    const SIZE: f64 = 1.8;
+    let k = if turned { -1.0 } else { 1.0 };
+    mesh.positions.iter().map(|p| [k * p[0] / SIZE, k * p[1] / SIZE]).collect()
 }
 
 // ------------------------------------------------------------------ parser
@@ -1206,6 +1259,7 @@ impl<'a> BchParser<'a> {
         }
         lap("meshes");
         let mat_entries = self.entries(&maps.material);
+        self.apply_fixed_uvs(&mut meshes, mat_entries);
         let mut textures = self.extract_textures()?;
         lap("textures");
         if !textures.is_empty() {
@@ -1234,7 +1288,7 @@ impl<'a> BchParser<'a> {
             lap("bake");
         }
         self.apply_bone_placement(&mut meshes, self.entries(&maps.skin))?;
-        self.apply_blend_state(&mut meshes, mat_entries)?;
+        self.apply_blend_state(&mut meshes, mat_entries, &textures)?;
         for (i, m) in meshes.iter_mut().enumerate() {
             if m.hidden && m.material_name == "default_mat" {
                 m.material_name = format!("Hidden_{i}");
@@ -1330,7 +1384,26 @@ impl<'a> BchParser<'a> {
         Ok(())
     }
 
-    fn apply_blend_state(&self, meshes: &mut [Mesh], entries: &[Value]) -> Result<(), String> {
+    /// UV sets the vertices leave out get the draw's constant ones (`fixed_uv`); without them they would read (0, 0).
+    fn apply_fixed_uvs(&self, meshes: &mut [Mesh], entries: &[Value]) {
+        // not for levels: the lit shop windows (b014_110a) would shine all day, in the game they are dark
+        if !self.key.as_deref().is_some_and(|k| k.contains("/3d/model/")) {
+            return;
+        }
+        let aligned = align_draws(entries, meshes);
+        for (mesh, entry) in meshes.iter_mut().zip(aligned) {
+            let Some(fixed) = entry.and_then(|e| e.get("fixed_uv")).and_then(Value::as_object) else { continue };
+            let n = mesh.positions.len();
+            for (k, uv) in fixed {
+                let (Ok(k), Some(&[ref u, ref v])) = (k.parse::<u64>(), uv.as_array().and_then(|a| a.first_chunk::<2>())) else { continue };
+                if k <= 2 && !mesh.layout.iter().any(|a| a.name == 4 + k) {
+                    *[&mut mesh.uvs, &mut mesh.uvs1, &mut mesh.uvs2][k as usize] = vec![[f(u), f(v)]; n];
+                }
+            }
+        }
+    }
+
+    fn apply_blend_state(&self, meshes: &mut [Mesh], entries: &[Value], textures: &[(String, Image)]) -> Result<(), String> {
         let aligned = align_draws(entries, meshes);
         let key = self.key.clone().unwrap_or_default();
         for (index, (mesh, entry)) in meshes.iter_mut().zip(aligned).enumerate() {
@@ -1340,11 +1413,15 @@ impl<'a> BchParser<'a> {
             }
             let coords = arr(entry, "uv_coords");
             let orig = [mesh.uvs.clone(), mesh.uvs1.clone(), mesh.uvs2.clone()];
+            let sources = uv_sources(&key, entry);
             let unit_uvs = |mesh: &Mesh, unit: usize| -> Option<Vec<V2>> {
-                let mut idx = unit_uv_set(entry, unit);
+                if is_red_hot(&key) && coords.get(unit).is_some_and(|c| mapping(c) == "ProjectionMap") {
+                    return Some(red_hot_uvs(mesh, unit == 1));
+                }
+                let mut idx = sources.as_ref().and_then(|s| s.get(unit).copied()).filter(|&i| i <= 2).unwrap_or_else(|| unit_uv_set(entry, unit));
                 let n = mesh.positions.len();
                 let generated = |u: usize| u < coords.len() && mapping(&coords[u]) != "UvCoordinateMap";
-                if !coords.is_empty() && mesh.uvs2.is_empty() && (0..unit).any(generated) {
+                if !coords.is_empty() && sources.is_none() && mesh.uvs2.is_empty() && (0..unit).any(generated) {
                     let rank = (0..unit).filter(|&u| !generated(u)).count();
                     if rank < 3 && orig[rank].len() == n {
                         idx = rank;
@@ -1379,6 +1456,7 @@ impl<'a> BchParser<'a> {
                             mesh.mask_texture = format!("{}.png", s(entry, &format!("tex{mu}")));
                             mesh.mask_channel = channel.into();
                             mesh.mask_uvs = uvs;
+                            mesh.mask_wrap = unit_wrap(entry, mu);
                         }
             }
             mesh.blend = blend_mode(s(entry, "blend")).into();
@@ -1395,7 +1473,12 @@ impl<'a> BchParser<'a> {
             let stage0_reads = !colour_ops.is_empty() && has_input(&colour_ops[..1], "PrimaryColor", "Color");
             let mut reads_vertex_rgb = has_input(&colour_ops, "PrimaryColor", "Color");
             let mut light = frag_light(entry, &scales);
-            let tev = tev_material(&key, mesh, entry, &|m: &Mesh, u| unit_uvs(m, u))?;
+            if is_red_hot(&key) && coords.first().is_some_and(|c| mapping(c) == "ProjectionMap") {
+                mesh.uvs = red_hot_uvs(mesh, false);
+            }
+            // their glowing edge is one colour; its texture only fades it out
+            let edge = is_red_hot(&key) && mesh.blend == "additive";
+            let tev = !edge && tev_material(&key, mesh, entry, &|m: &Mesh, u| unit_uvs(m, u), textures)?;
             mesh.outline = if tev { entry.get("outline").filter(|v| truthy(Some(v))).map(f).unwrap_or(0.0) } else { 0.0 };
             if tev {
                 reads_vertex_rgb = false;
@@ -1421,7 +1504,11 @@ impl<'a> BchParser<'a> {
                 mesh.color_scale = s1;
                 mesh.frag_light = light;
             }
-            let tint = if tev { None } else { const_tint(entry) };
+            let tint = match arr(entry, "tev_const").first().and_then(Value::as_array) {
+                Some(c) if edge && c.len() >= 3 => Some([0, 1, 2].map(|k| f(&c[k]) / 255.0)),
+                _ if tev => None,
+                _ => const_tint(entry),
+            };
             if let Some(t) = tint
                 && n > 0 && !composite {
                     if !mesh.vertex_rgb.is_empty() {
@@ -1485,7 +1572,7 @@ impl<'a> BchParser<'a> {
             if entry.get("texcoord_config").and_then(Value::as_str) != Some("Config0120") || tev_all.len() < 2 {
                 continue;
             }
-            if !s(entry, "material_name").to_lowercase().contains("face") {
+            if !is_face(entry) {
                 continue;
             }
             let Some(base) = face_base_unit(entry) else { continue };
@@ -1983,11 +2070,52 @@ fn align_draws<'e>(entries: &'e [Value], meshes: &[Mesh]) -> Vec<Option<&'e Valu
     entries.iter().map(|e| if e.is_null() { None } else { Some(e) }).collect()
 }
 
+/// Colour (0..1) of the texel at `uv`, when it is opaque.
+fn opaque_texel(img: &Image, uv: V2, wrap: &(String, String)) -> Option<V3> {
+    let wrapped = |x: f64, mode: &str| {
+        match mode {
+            "mirror" => {
+                let m = x.rem_euclid(2.0);
+                if m > 1.0 { 2.0 - m } else { m }
+            }
+            "clamp" => x.clamp(0.0, 1.0),
+            _ => x.rem_euclid(1.0),
+        }
+    };
+    let (x, y, w, h) = (wrapped(uv[0], &wrap.0), wrapped(uv[1], &wrap.1), img.w, img.h);
+    let (px, py) = (((x * w as f64) as usize).min(w - 1), (((1.0 - y) * h as f64) as usize).min(h - 1));
+    let p = img.rgba.get((py * w + px) * 4..)?.first_chunk::<4>()?;
+    (p[3] == 255).then(|| [p[0], p[1], p[2]].map(|c| c as f64 / 255.0))
+}
+
 /// `_tev_material`: a monster draw's combiner as `dqxi_tev_*` lines; false keeps the plain export.
-fn tev_material(key: &str, mesh: &mut Mesh, entry: &Value, unit_uvs: &dyn Fn(&Mesh, usize) -> Option<Vec<V2>>) -> Result<bool, String> {
+fn tev_material(
+    key: &str,
+    mesh: &mut Mesh,
+    entry: &Value,
+    unit_uvs: &dyn Fn(&Mesh, usize) -> Option<Vec<V2>>,
+    textures: &[(String, Image)],
+) -> Result<bool, String> {
     let stages = arr(entry, "tev_full");
-    if stages.is_empty() || !(is_monster_key(key) || adds_textures(key, entry)) || mesh.has_corner_uvs() || mesh.texture_name.ends_with("_composite.png") {
+    if stages.is_empty() || !(is_monster_key(key) || adds_textures(key, entry) || is_gold(entry) || is_red_hot(key)) || mesh.has_corner_uvs() || mesh.texture_name.ends_with("_composite.png") {
         return Ok(false);
+    }
+    let coords = arr(entry, "uv_coords");
+    let tex = |u: usize| s(entry, &format!("tex{u}"));
+    let is_env = |u: usize| coords.get(u).and_then(|c| c.get("mapping")).and_then(Value::as_str) == Some("CameraSphereEnvMap");
+    // a unit that reads one constant point becomes a constant colour, so it needs no UV set
+    let mut constant: [Option<V3>; 3] = [None; 3];
+    for (u, c) in constant.iter_mut().enumerate() {
+        if tex(u).is_empty() || is_env(u) {
+            continue;
+        }
+        if let Some(uvs) = unit_uvs(mesh, u)
+            && uvs.len() > 1
+            && uvs.iter().all(|p| *p == uvs[0])
+            && let Some((_, img)) = textures.iter().find(|(n, _)| n == tex(u))
+        {
+            *c = opaque_texel(img, uvs[0], &unit_wrap(entry, u));
+        }
     }
     let mut lines = Vec::new();
     let mut used: Vec<usize> = Vec::new();
@@ -2003,20 +2131,30 @@ fn tev_material(key: &str, mesh: &mut Mesh, entry: &Value, unit_uvs: &dyn Fn(&Me
                 continue;
             }
         }
+        let mut const_rgb = [0.0; 3];
+        for (o, c) in const_rgb.iter_mut().zip(arr(stage, "const")) {
+            *o = f(c) / 255.0;
+        }
+        let mut folded: Option<V3> = None;
+        let uses_const = args.iter().any(|(src, _)| src == "Constant");
         let mut tokens = Vec::new();
         for (src, arg) in &args {
-            match (tev_source(src), tev_operand(arg)) {
-                (Some(a), Some(b)) => tokens.push(format!("{a}{b}")),
-                _ => return Ok(false),
-            }
-        }
-        for (src, _) in &args {
+            let (Some(a), Some(b)) = (tev_source(src), tev_operand(arg)) else { return Ok(false) };
             if src.starts_with("Texture") {
                 let u = last_digit(src)?;
+                if let Some(c) = constant.get(u).copied().flatten() {
+                    if folded.is_some_and(|x| x != c) || (uses_const && c != const_rgb) {
+                        return Ok(false); // two different constants in one stage
+                    }
+                    folded = Some(c);
+                    tokens.push(format!("const{b}"));
+                    continue;
+                }
                 if !used.contains(&u) {
                     used.push(u);
                 }
             }
+            tokens.push(format!("{a}{b}"));
         }
         while tokens.len() < 3 {
             tokens.push("prev".into());
@@ -2026,31 +2164,55 @@ fn tev_material(key: &str, mesh: &mut Mesh, entry: &Value, unit_uvs: &dyn Fn(&Me
             "Four" => 4,
             _ => 1,
         };
-        let consts: Vec<String> = arr(stage, "const").iter().take(3).map(|c| crate::pyrepr::fixed(f(c) / 255.0, 4)).collect();
+        let consts: Vec<String> = folded.unwrap_or(const_rgb).iter().map(|&c| crate::pyrepr::fixed(c, 4)).collect();
         lines.push(format!("dqxi_tev_stage {op} {scale} {} {}", tokens.join(" "), consts.join(" ")));
     }
     used.sort();
-    let coords = arr(entry, "uv_coords");
+    let sets: Vec<(usize, Vec<V2>)> = used.iter().filter(|&&u| !is_env(u)).filter_map(|&u| Some((u, unit_uvs(mesh, u)?))).collect();
+    let show = |mesh: &mut Mesh, (u, uvs): &(usize, Vec<V2>)| {
+        mesh.uvs = uvs.clone();
+        mesh.texture_name = format!("{}.png", tex(*u));
+        mesh.wrap = unit_wrap(entry, *u);
+    };
+    // the main texture must not be one that became a constant
+    if constant.iter().any(Option::is_some)
+        && let Some(first) = sets.first()
+        && mesh.uvs.iter().all(|p| *p == mesh.uvs[0])
+    {
+        if mesh.mask_uvs == mesh.uvs {
+            mesh.mask_uvs = vec![];
+            mesh.mask_texture = String::new();
+        }
+        show(mesh, first);
+    }
+    // There are two UV slots, and the mask uses the second. When it shares the main texture's UVs and another texture
+    // reads a different set, that one becomes the main texture (cape of the Lord of Shadows, m135a).
+    if !mesh.mask_uvs.is_empty()
+        && mesh.mask_uvs == mesh.uvs
+        && let Some(other) = sets.iter().find(|(_, uvs)| *uvs != mesh.uvs)
+    {
+        show(mesh, other);
+    }
     for unit in used {
-        let name = s(entry, &format!("tex{unit}"));
+        let name = tex(unit);
         if name.is_empty() {
             return Ok(false);
         }
-        let mode = if unit < coords.len() && coords[unit].get("mapping").and_then(Value::as_str) == Some("CameraSphereEnvMap") {
+        let mode = if is_env(unit) {
             "env"
         } else {
-            let uvs = unit_uvs(mesh, unit);
-            let mut mode = "uv";
-            if let Some(uvs) = uvs
-                && uvs != mesh.uvs {
+            match sets.iter().find(|(u, _)| *u == unit) {
+                Some((_, uvs)) if *uvs != mesh.uvs => {
                     if mesh.mask_uvs.is_empty() {
                         mesh.mask_uvs = uvs.clone();
                     }
-                    if uvs == mesh.mask_uvs {
-                        mode = "uv2";
+                    if *uvs != mesh.mask_uvs {
+                        return Ok(false); // a third set: the single texture is better than a wrong one
                     }
+                    "uv2"
                 }
-            mode
+                _ => "uv",
+            }
         };
         let wrap = unit_wrap(entry, unit);
         lines.push(format!("dqxi_tev_unit {unit} {mode} {} {} {name}.png", wrap.0, wrap.1));
@@ -2198,6 +2360,29 @@ mod tests {
 
 #[cfg(test)]
 mod added_texture_tests {
+    /// Hoodlum (m048a_h): the colour texture reads the second UV set. Three zeros mean the setting is unused.
+    #[test]
+    fn units_read_the_uv_set_the_material_names() {
+        let uv = serde_json::json!({"mapping": "UvCoordinateMap"});
+        let env = serde_json::json!({"mapping": "CameraSphereEnvMap"});
+        let mut e = serde_json::json!({"tex0": "a", "tex1": "b", "tex2": "c", "tex_sources": [1, 0, 4], "uv_coords": [uv, uv, env]});
+        assert_eq!(super::uv_sources("game_data/packs/3d/model/m048a_h/m048a_h.bch", &e), Some(vec![1, 0, 4]));
+        assert_eq!(super::uv_sources("game_data/packs/3d/bg/b001_101a/b001_101a.bch", &e), None);
+        e["tex_sources"] = serde_json::json!([0, 0, 0]);
+        assert_eq!(super::uv_sources("game_data/packs/3d/model/m048a_h/m048a_h.bch", &e), None);
+    }
+
+    #[test]
+    fn constant_uvs_read_one_opaque_texel() {
+        // 2 x 2: the top row is red, green; the bottom row blue, clear
+        let img = super::Image { w: 2, h: 2, rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 0] };
+        let at = |u, v, m: &str| super::opaque_texel(&img, [u, v], &(m.into(), m.into()));
+        assert_eq!(at(0.1, 0.9, "repeat"), Some([1.0, 0.0, 0.0]));
+        assert_eq!(at(1.1, 0.9, "mirror"), Some([0.0, 1.0, 0.0]));
+        assert_eq!(at(-3.0, 0.1, "clamp"), Some([0.0, 0.0, 1.0]));
+        assert_eq!(at(0.9, 0.1, "repeat"), None);
+    }
+
     /// The fish's entry as setup writes it: there is no `tex_sources` in it.
     #[test]
     fn fish_is_found_in_the_data_setup_writes() {

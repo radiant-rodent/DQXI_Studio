@@ -100,6 +100,7 @@ pub fn export_obj(model: &Model) -> Result<(String, String), String> {
         if !m.mask_texture.is_empty() {
             let _ = writeln!(mtl, "  dqxi_mask_map {}", m.mask_texture);
             let _ = writeln!(mtl, "  dqxi_mask_channel {}", m.mask_channel);
+            let _ = writeln!(mtl, "  dqxi_mask_wrap {} {}", m.mask_wrap.0, m.mask_wrap.1);
         }
         if m.blend != "opaque" {
             let _ = writeln!(mtl, "  dqxi_blend {}", m.blend);

@@ -274,7 +274,8 @@ fn preview(root: &Path, code: &str, o: &Outfit) -> R<()> {
         let (_, im) = decode(&data)?.into_iter().next().ok_or("the sheet has no picture")?;
         return crate::png_out::write_rgba(&preview_dir(root).join(format!("{code}.png")), im.w as u32, im.h as u32, &im.px, &[]);
     }
-    let model = crate::bch::BchParser::new(&data, Some(code.into()))?.parse_model(code, &crate::h3d::maps_of(code, &data)?)?.ok_or("the model has no parts")?;
+    let key = format!("game_data/packs/3d/model/{code}/{code}.bch");
+    let model = crate::bch::BchParser::new(&data, Some(key.clone()))?.parse_model(code, &crate::h3d::maps_of(&key, &data)?)?.ok_or("the model has no parts")?;
     crate::model_export::write_model(&model, &preview_dir(root).join(code), code)
 }
 
