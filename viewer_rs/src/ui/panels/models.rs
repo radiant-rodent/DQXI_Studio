@@ -1331,7 +1331,8 @@ fn show_viewport(
     model: Option<&crate::data::models::Model>,
 ) {
     // Show GL bar only on explicit toggle or renderer error.
-    if let Ok(renderer) = app.renderer.lock()
+    let gl = app.renderer();
+    if let Ok(renderer) = gl.lock()
         && (app.panels.models.show_gl_stats || renderer.error.is_some()) {
             let err_msg = renderer.error.as_deref().unwrap_or("");
             asset_chrome::category_card_frame().show(ui, |ui| {
@@ -1388,7 +1389,7 @@ fn show_viewport(
     let vp_h = (avail.y - 24.0).max(120.0);
     let response = ui
         .allocate_ui(Vec2::new(avail.x, vp_h), |ui| {
-            paint_mesh_viewport_posed(ui, app.renderer.clone(), &camera, opts, mesh, posed)
+            paint_mesh_viewport_posed(ui, app.renderer(), &camera, opts, mesh, posed)
         })
         .inner;
 
@@ -1432,7 +1433,8 @@ fn show_viewport(
     if app.panels.models.loading.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
     }
-    if let Ok(renderer) = app.renderer.lock()
+    let gl = app.renderer();
+    if let Ok(renderer) = gl.lock()
         && !renderer.has_mesh() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }

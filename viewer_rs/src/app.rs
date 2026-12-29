@@ -229,7 +229,7 @@ impl Data {
 // ---------------------------------------------------------------------------
 // sections
 // ---------------------------------------------------------------------------
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Section {
     Overview,
     Search,
@@ -242,6 +242,8 @@ pub enum Section {
     Quests,
     Recipes,
     Titles,
+    Shops,
+    Skills,
     Tables,
     Audio,
     Code,
@@ -251,7 +253,7 @@ pub enum Section {
     Playtest,
 }
 
-pub const SECTIONS: [Section; 18] = [
+pub const SECTIONS: [Section; 20] = [
     Section::Overview,
     Section::Search,
     Section::Textures,
@@ -263,6 +265,8 @@ pub const SECTIONS: [Section; 18] = [
     Section::Quests,
     Section::Recipes,
     Section::Titles,
+    Section::Shops,
+    Section::Skills,
     Section::Tables,
     Section::Audio,
     Section::Code,
@@ -309,7 +313,7 @@ impl Workspace {
             Workspace::Home => &[Section::Overview, Section::Search],
             Workspace::World => &[Section::Editor],
             Workspace::Assets => &[Section::Models, Section::Textures, Section::Layouts, Section::Audio],
-            Workspace::Data => &[Section::Items, Section::Monsters, Section::Quests, Section::Recipes, Section::Titles, Section::Tables],
+            Workspace::Data => &[Section::Items, Section::Shops, Section::Skills, Section::Monsters, Section::Quests, Section::Recipes, Section::Titles, Section::Tables],
             Workspace::Scripting => &[Section::Dialogues, Section::Scripts, Section::Code],
             Workspace::Play => &[Section::Playtest],
         }
@@ -317,6 +321,12 @@ impl Workspace {
 }
 
 impl Section {
+    /// Pages whose edits Ctrl+S writes into the mod.
+    pub fn saves(self) -> bool {
+        use Section::*;
+        matches!(self, Editor | Dialogues | Scripts | Items | Monsters | Quests | Recipes | Titles | Shops | Skills | Tables | Layouts)
+    }
+
     pub fn workspace(self) -> Workspace {
         WORKSPACES
             .iter()
@@ -338,6 +348,8 @@ impl Section {
             Section::Quests => "Quests",
             Section::Recipes => "Recipes",
             Section::Titles => "Titles",
+            Section::Shops => "Shops",
+            Section::Skills => "Skills",
             Section::Tables => "Tables",
             Section::Audio => "Audio",
             Section::Code => "Engine Code",
@@ -362,6 +374,8 @@ impl Section {
                 | Section::Quests
                 | Section::Recipes
                 | Section::Titles
+                | Section::Shops
+                | Section::Skills
                 | Section::Tables
                 | Section::Audio
                 | Section::Code
@@ -458,6 +472,19 @@ impl Section {
                 painter.circle_stroke(pos2(c.x, c.y - 2.0), 4.2, stroke);
                 painter.add(line(&[(-2.2, 2.0), (-3.5, 6.5), (0.0, 4.8), (3.5, 6.5), (2.2, 2.0)]));
             }
+            Section::Shops => {
+                // market stall: awning over a counter
+                painter.add(line(&[(-6.5, -1.5), (-5.0, -6.0), (5.0, -6.0), (6.5, -1.5), (-6.5, -1.5)]));
+                painter.add(line(&[(-5.0, -1.5), (-5.0, 6.0), (5.0, 6.0), (5.0, -1.5)]));
+                painter.add(line(&[(-5.0, 2.0), (5.0, 2.0)]));
+            }
+            Section::Skills => {
+                // three tiles of a skill panel
+                for (x, y) in [(0.0, -3.6), (-3.4, 2.4), (3.4, 2.4)] {
+                    let hex: Vec<_> = (0..7).map(|i| (i as f32 * std::f32::consts::FRAC_PI_3).sin_cos()).map(|(s, k)| (x + 3.3 * k, y + 3.3 * s)).collect();
+                    painter.add(line(&hex));
+                }
+            }
             Section::Tables => {
                 painter.rect_stroke(r(-6.5, -5.5, 6.5, 5.5), 1.0, stroke, StrokeKind::Inside);
                 painter.add(line(&[(-6.5, -1.8), (6.5, -1.8)]));
@@ -532,7 +559,8 @@ pub struct ViewerApp {
     pub panels: panels::Panels,
     pub section: Section,
     pub status: String,
-    pub renderer: Arc<Mutex<GlRenderer>>,
+    /// `None` only in tests, which have no window
+    gl: Option<Arc<Mutex<GlRenderer>>>,
     pub renderer_error: Option<String>,
     pub focus_search: bool,
     pub tour: crate::ui::tour::Tour,
@@ -541,10 +569,17 @@ pub struct ViewerApp {
     pub shell: crate::ui::shell::Shell,
     /// resources opened since the shell last looked (it turns them into document tabs)
     pub opened: Vec<crate::ui::shell::Target>,
-    /// the unsaved-changes dialog is up (window close was requested)
-    pub quit_prompt: bool,
-    /// the user confirmed leaving; the next close request goes through
-    pub quit_ok: bool,
+    /// closing the window: the unsaved-changes dialog and the wait for running saves
+    pub quit: crate::ui::quit::QuitState,
+    /// Play waits for the game file or the emulator
+    pub no_spot: Option<crate::ui::no_spot::NoSpot>,
+    pub shopkeeper: Option<crate::ui::panels::shopkeeper::Dialog>,
+    pub play_needs: Option<crate::ui::play_needs::Needs>,
+    /// the copy of unsaved edits for after a crash
+    pub recovery: crate::ui::recovery::Recovery,
+    pub changes: crate::ui::changes::Changes,
+    pub projects: crate::ui::projects::Projects,
+    pub shots: Option<crate::shots::Shots>,
     pub updates: crate::updates::Updates,
     pub about_open: bool,
     /// the version whose last update has something to tell about the user's edits
@@ -561,9 +596,9 @@ pub struct ViewerApp {
 
 impl ViewerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        crate::ui::projects::title(&crate::utils::Dirs::detect().root, &cc.egui_ctx);
         theme::apply(&cc.egui_ctx);
         let dirs = Dirs::detect();
-        let root_for_versions = dirs.root.clone();
         let setup = crate::ui::setup::Setup::new(&dirs.root);
         let gl = cc
             .gl
@@ -580,7 +615,6 @@ impl ViewerApp {
                 }
             });
         }
-        let data = Some(Box::new(Data::empty(&dirs)));
         let thumbs = ImageCache::new(Some(176), 700, Some(dirs.thumbs.clone()));
         let section = match std::env::var("DQXI_START_SECTION").unwrap_or_default().as_str() {
             "search" => Section::Search,
@@ -593,6 +627,8 @@ impl ViewerApp {
             "quests" => Section::Quests,
             "recipes" => Section::Recipes,
             "titles" => Section::Titles,
+            "shops" => Section::Shops,
+            "skills" => Section::Skills,
             "tables" => Section::Tables,
             "audio" => Section::Audio,
             "code" => Section::Code,
@@ -617,11 +653,29 @@ impl ViewerApp {
                 Section::Maps => panels.maps.request(&start_query),
                 Section::Monsters => panels.monsters.request(&start_query),
                 Section::Items => panels.items.request(&start_query),
-                Section::Editor => panels.editor.request(&start_query),
+                Section::Editor => panels.editor.request(&dirs.root, &start_query),
                 Section::Playtest => {}
                 _ => panels.search.request(&start_query),
             }
         }
+        Self::with(dirs, boot_rx, setup, thumbs, panels, section, Some(Arc::new(Mutex::new(renderer))))
+    }
+
+    /// The app in a project without a window, for tests.
+    #[cfg(test)]
+    pub fn headless(root: std::path::PathBuf) -> Self {
+        let dirs = Dirs::at(root);
+        let setup = crate::ui::setup::Setup::new(&dirs.root);
+        Self::with(dirs, channel().1, setup, ImageCache::new(None, 1, None), panels::Panels::new(), Section::Overview, None)
+    }
+
+    pub fn renderer(&self) -> Arc<Mutex<GlRenderer>> {
+        self.gl.clone().expect("the app has a window")
+    }
+
+    fn with(dirs: Dirs, boot_rx: Receiver<BootMsg>, setup: crate::ui::setup::Setup, thumbs: ImageCache, panels: panels::Panels, section: Section, gl: Option<Arc<Mutex<GlRenderer>>>) -> Self {
+        let root_for_versions = dirs.root.clone();
+        let data = Some(Box::new(Data::empty(&dirs)));
         Self {
             thumbs,
             preview: ImageCache::new(None, 8, None),
@@ -636,13 +690,19 @@ impl ViewerApp {
             panels,
             section,
             status: "Ready \u{2014} building indexes in the background\u{2026}".into(),
-            renderer: Arc::new(Mutex::new(renderer)),
+            gl,
             renderer_error: None,
             focus_search: false,
             shell: Default::default(),
             opened: Vec::new(),
-            quit_prompt: false,
-            quit_ok: false,
+            quit: Default::default(),
+            no_spot: None,
+            shopkeeper: None,
+            play_needs: None,
+            recovery: Default::default(),
+            changes: Default::default(),
+            projects: Default::default(),
+            shots: crate::shots::Shots::new(),
             updates: crate::updates::Updates::new(&root_for_versions),
             about_open: false,
             patch_report: None,
@@ -654,6 +714,7 @@ impl ViewerApp {
             setup,
             tour: crate::ui::tour::Tour {
                 step: std::env::var("DQXI_TOUR").ok().filter(|v| v == "1").map(|_| 0),
+                ..Default::default()
             },
         }
     }
@@ -826,6 +887,9 @@ impl ViewerApp {
         crate::ui::panels::editor::level_events::reset_flag_names();
         crate::ui::panels::retail_events::reset_level_cache();
         crate::data::new_ids::reset_cache();
+        crate::ui::panels::encounters_ui::reload(&self.dirs.root);
+        crate::ui::panels::loot_ui::reload(&self.dirs.root);
+        self.changes.look_for_drafts();
         self.versions = crate::data::versions::GameVersions::read(&self.dirs.root);
         let (tx, rx) = channel();
         Data::spawn_indexers(self.dirs.clone(), tx);
@@ -837,7 +901,7 @@ impl ViewerApp {
         let open_level = self.panels.editor.open_map().map(str::to_string);
         self.panels = panels::Panels::new();
         if let Some(level) = open_level {
-            self.panels.editor.request(&level);
+            self.panels.editor.request(&self.dirs.root, &level);
         }
         self.opened.clear();
         self.thumbs = ImageCache::new(Some(176), 700, Some(self.dirs.thumbs.clone()));
@@ -989,7 +1053,7 @@ impl ViewerApp {
                 let unsaved = self.unsaved();
                 if !unsaved.is_empty() {
                     let lbl = format!("\u{25cf} {} unsaved", unsaved.len());
-                    crate::ui::widgets::button(
+                    let btn = crate::ui::widgets::button(
                         ui,
                         crate::ui::widgets::BtnKind::Tinted,
                         &lbl,
@@ -998,8 +1062,31 @@ impl ViewerApp {
                         false,
                         true,
                         true,
-                    )
-                    .on_hover_text(unsaved.join("\n"));
+                    );
+                    let id = egui::Id::unique("unsaved_list");
+                    #[cfg(debug_assertions)]
+                    if ui.ctx().data(|d| d.get_temp::<String>(egui::Id::unique("shot_menu"))).as_deref() == Some("unsaved") {
+                        egui::Popup::open_id(ui.ctx(), id);
+                    }
+                    let btn = if egui::Popup::is_id_open(ui.ctx(), id) { btn } else { btn.on_hover_text("Show what is not saved") };
+                    let mut save = false;
+                    egui::Popup::menu(&btn).id(id).gap(4.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        ui.set_width(380.0);
+                        ui.label(theme::dim_label("Not saved yet"));
+                        for line in &unsaved {
+                            ui.add(egui::Label::new(egui::RichText::new(line).color(theme::TEXT)).wrap());
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui.add(theme::filled_button("Save everything", theme::ACCENT)).on_hover_text("Ctrl+Shift+S").clicked() {
+                                save = true;
+                                ui.close();
+                            }
+                        });
+                    });
+                    if save {
+                        self.save_all();
+                    }
                 }
                 let output_lbl = if shell.show_output { "Output (hide)" } else { "Output" };
                 if crate::ui::widgets::button(
@@ -1050,11 +1137,6 @@ impl ViewerApp {
             ),
             Section::Layouts => format!("{} files", human_count(data.layouts.items.len())),
             Section::Scripts => format!("{} packs", human_count(data.scripts.items.len())),
-            Section::Items => "Game table: syscmn/item".to_string(),
-            Section::Monsters => "Game tables: enemy_base, enemy_battle".to_string(),
-            Section::Quests => "Game tables: quest_param, quest_ui_param".to_string(),
-            Section::Recipes => "Game tables: recipe, recipebook".to_string(),
-            Section::Titles => "Game tables: achievement, another_name".to_string(),
             Section::Tables => format!("{} tables", human_count(data.tables.items.len())),
             Section::Audio => format!("{} streams", human_count(data.audio.streams.len())),
             Section::Code => format!("{} functions", human_count(data.code.functions.len())),
@@ -1067,6 +1149,12 @@ impl ViewerApp {
 }
 
 impl eframe::App for ViewerApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(s) = self.shots.as_mut() {
+            raw.events.extend(s.next_input());
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_boot();
@@ -1096,53 +1184,31 @@ impl eframe::App for ViewerApp {
                     self.tour.start();
                 }
             }
+            crate::shots::tick(self, &ctx);
             return;
         }
 
-        // closing the window with edits that are not on disk asks first
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit_ok {
-            let unsaved = self.unsaved();
-            if !unsaved.is_empty() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.quit_prompt = true;
-            }
-        }
-        if self.quit_prompt {
-            let unsaved = self.unsaved();
-            let mut open = true;
-            crate::ui::window::AppWindow::modal("quit_prompt", "Unsaved changes")
-                .width(440.0)
-                .show(&ctx, &mut open, |ui| {
-                    ui.label("These edits are not saved:");
-                    for line in unsaved.iter().take(8) {
-                        ui.label(theme::faint_label(line.clone()));
-                    }
-                    if unsaved.len() > 8 {
-                        ui.label(theme::faint_label(format!("... and {} more", unsaved.len() - 8)));
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::filled_button("Save all and quit", theme::ACCENT)).clicked() {
-                            self.save_all();
-                            self.quit_ok = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if crate::ui::widgets::btn(ui, "Quit without saving").clicked() {
-                            self.quit_ok = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if crate::ui::widgets::btn(ui, "Cancel").clicked() {
-                            self.quit_prompt = false;
-                        }
-                    });
-                });
-            if !open {
-                self.quit_prompt = false;
+        crate::ui::projects::show(self, &ctx);
+        crate::ui::quit::show(self, &ctx);
+        crate::ui::play_needs::show(self, &ctx);
+        crate::ui::no_spot::show(self, &ctx);
+        crate::ui::panels::shopkeeper::show(self, &ctx);
+        if !self.version_job.running() {
+            crate::ui::recovery::tick(self, &ctx);
+            crate::ui::changes::tick(self, &ctx);
+            crate::shots::tick(self, &ctx);
+            match self.panels.playtest.poll(&ctx) {
+                Some(Ok(text)) => self.status = text,
+                Some(Err(text)) => {
+                    self.status = text;
+                    self.go(Section::Playtest);
+                }
+                None => {}
             }
         }
 
         // shortcuts (disabled while the quit confirmation modal is open)
-        if !self.quit_prompt {
+        if !self.quit.open() {
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
                 self.focus_search = true;
             }
@@ -1197,7 +1263,7 @@ impl eframe::App for ViewerApp {
             d.insert_temp(id, false);
             v
         });
-        if !self.quit_prompt && !nav_consumed {
+        if !self.quit.open() && !nav_consumed {
             let text_focus = ctx.egui_wants_keyboard_input();
             let (nav_back, nav_fwd) = ctx.input(|i| {
                 (
@@ -1215,7 +1281,7 @@ impl eframe::App for ViewerApp {
         }
         self.tour.show(&ctx, &mut self.section);
 
-        if let Some(renderer) = self.renderer.lock().ok().and_then(|r| r.error.clone()) {
+        if let Some(renderer) = self.renderer().lock().ok().and_then(|r| r.error.clone()) {
             self.renderer_error = Some(renderer);
         }
         if self.thumbs.is_pending() {
@@ -1238,6 +1304,8 @@ impl ViewerApp {
             Section::Quests => panels::quests::show(self, ui),
             Section::Recipes => panels::recipes::show(self, ui),
             Section::Titles => panels::titles::show(self, ui),
+            Section::Shops => panels::shops::show(self, ui),
+            Section::Skills => panels::skills::show(self, ui),
             Section::Tables => panels::tables::show(self, ui),
             Section::Audio => panels::audio::show(self, ui),
             Section::Code => panels::code::show(self, ui),

@@ -12,7 +12,6 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::theme;
-use crate::ui::icons;
 use crate::ui::tool_job::ToolJob;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,7 +90,6 @@ pub struct AttachBonesOut {
 struct ImportResult {
     family: String,
     variant: String,
-    staged: Vec<String>,
     preview_obj: String,
     attach_bones: AttachBonesOut,
     #[serde(default)]
@@ -105,20 +103,70 @@ pub struct ImportApply {
     pub family_code: String,
     pub preview_obj: PathBuf,
     pub attach_bones: AttachBonesOut,
-    pub staged: Vec<String>,
     pub warnings: Vec<String>,
 }
 
-#[derive(Clone, Debug)]
-pub struct FamilyChoice {
+/// One look a monster model can replace. A body (`family`, m002 = the slimes) has up to eight colours, each a model
+/// file with its own letter (a = Slime, b = She-slime, c = Metal slime); all of them move with the same movement files.
+#[derive(Clone, Debug, Default)]
+pub struct ModelChoice {
+    /// Row of gamecmn/enemy_category a monster has to point at for this body.
     pub row: usize,
     pub family: String,
-    pub label: String,
-    pub search_text: String,
-    pub free: bool,
-    /// Monsters using *other* enemy_category rows that still point at the same 3D model files
-    /// (e.g. rows 142/144/145 share m160/m163/m162 files with unused rows 205/206/207).
-    pub shared_model_users: Vec<String>,
+    pub variant: u8,
+    /// Other monsters with this very look (without the one the model is for).
+    pub users: Vec<String>,
+    /// Monsters with another colour of the same body.
+    pub same_body: Vec<String>,
+    /// The monster the model is for looks like this now.
+    pub current: bool,
+    /// The body has its own movements for battle / for the map.
+    pub fights: bool,
+    pub walks: bool,
+}
+
+/// "Slime, Vicious slime and 3 more"
+pub fn some_names(names: &[String], most: usize) -> String {
+    match names.len() {
+        0 => String::new(),
+        n if n > most => format!("{} and {} more", names[..most].join(", "), n - most),
+        1 => names[0].clone(),
+        n => format!("{} and {}", names[..n - 1].join(", "), names[n - 1]),
+    }
+}
+
+impl ModelChoice {
+    pub fn code(&self) -> String {
+        format!("{}{}", self.family, (b'a' + self.variant) as char)
+    }
+
+    pub fn title(&self, monster: &str) -> String {
+        if self.current {
+            return if self.users.is_empty() { format!("{monster} (its own look)") } else { format!("{monster} (its look now), {}", some_names(&self.users, 1)) };
+        }
+        match (self.users.is_empty(), self.same_body.first()) {
+            (false, _) => some_names(&self.users, 2),
+            (true, Some(first)) => format!("Unused colour of {first}"),
+            (true, None) => format!("Unused monster {}", self.code()),
+        }
+    }
+
+    /// What else changes in the game when this look is replaced.
+    pub fn effects(&self) -> Vec<(bool, String)> {
+        let mut out = vec![];
+        if self.users.is_empty() {
+            out.push((true, "No other monster has this look.".to_string()));
+        } else {
+            out.push((false, format!("Also gets your model: {}.", some_names(&self.users, 6))));
+        }
+        if !self.same_body.is_empty() {
+            out.push((false, format!("Shares its movements, which your animations replace: {}.", some_names(&self.same_body, 6))));
+        }
+        if !self.walks {
+            out.push((false, "This look has no movements for walking on the map, so your model stands still there.".into()));
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -152,6 +200,10 @@ pub struct MonsterImportDialog {
     pub status: String,
     pub error: String,
     pub family_filter: String,
+    /// Name of the monster that gets the model.
+    pub monster: String,
+    /// The path `source_info` (or the error) belongs to.
+    inspected_path: String,
     pub pending_apply: Option<ImportApply>,
 }
 
@@ -179,23 +231,36 @@ impl Default for MonsterImportDialog {
             status: String::new(),
             error: String::new(),
             family_filter: String::new(),
+            monster: String::new(),
+            inspected_path: String::new(),
             pending_apply: None,
         }
     }
 }
 
 impl MonsterImportDialog {
-    pub fn open_for(&mut self, root: &Path, family_row: usize, variant: u8, family_code: &str) {
+    pub fn open_for(&mut self, monster: &str, family_row: usize, variant: u8) {
         self.open = true;
+        self.monster = monster.to_string();
         self.family_row = family_row;
         self.variant = variant.min(7);
+        self.family_filter.clear();
         self.error.clear();
         self.status.clear();
         self.pending_apply = None;
-        if !family_code.is_empty() {
-            let key = self.family_key(family_code);
-            if self.inspected_family_key != key {
-                self.start_inspect_family(root, family_code);
+    }
+
+    /// Reads the chosen file and the chosen look as soon as either changes; no button to press for it.
+    fn read_what_is_new(&mut self, root: &Path, family_code: &str) {
+        if !family_code.is_empty() && !self.family_job.running() && self.inspected_family_key != self.family_key(family_code) {
+            self.start_inspect_family(root, family_code);
+        }
+        let path = self.source_path.trim().to_string();
+        if path != self.inspected_path && !self.source_job.running() {
+            self.source_info = None;
+            let kind = Path::new(&path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if matches!(kind.as_str(), "glb" | "gltf") && root.join(&path).is_file() {
+                self.start_inspect_source(root);
             }
         }
     }
@@ -217,8 +282,9 @@ impl MonsterImportDialog {
             args.push(btl.into());
         }
         self.inspected_family_key = self.family_key(family_code);
+        self.family_info = None;
         self.error.clear();
-        self.status = format!("Inspecting family {family_code}\u{2026}");
+        self.status = "Reading the look you replace\u{2026}".into();
         self.family_job.start(root, "Inspecting donor family", "tools.monster_import", args, None);
     }
 
@@ -227,8 +293,9 @@ impl MonsterImportDialog {
         if path.is_empty() || self.source_job.running() {
             return;
         }
+        self.inspected_path = path.to_string();
         self.error.clear();
-        self.status = "Inspecting glTF/GLB model\u{2026}".into();
+        self.status = "Reading your model\u{2026}".into();
         self.source_job
             .start(root, "Inspecting source model", "tools.monster_import", vec!["inspect-source".into(), path.into()], None);
     }
@@ -282,7 +349,7 @@ impl MonsterImportDialog {
             "add_field_bxon": self.add_field_bxon,
         });
         self.error.clear();
-        self.status = format!("Building and staging {family_code}{var}\u{2026}");
+        self.status = "Building the model for the game\u{2026}".into();
         self.import_job.start(
             root,
             "Importing monster model",
@@ -303,7 +370,7 @@ impl MonsterImportDialog {
                         self.source_info = Some(info);
                         self.auto_map_all();
                         self.error.clear();
-                        self.status = "Inspected source model.".into();
+                        self.status.clear();
                     }
                     Err(e) => self.error = format!("Could not parse source info: {e}"),
                 }
@@ -318,7 +385,7 @@ impl MonsterImportDialog {
                         self.family_info = Some(info);
                         self.auto_map_all();
                         self.error.clear();
-                        self.status = "Inspected target family.".into();
+                        self.status.clear();
                     }
                     Err(e) => self.error = format!("Could not parse family info: {e}"),
                 }
@@ -336,7 +403,6 @@ impl MonsterImportDialog {
                             family_code: format!("{}{}", out.family, out.variant),
                             preview_obj: PathBuf::from(&out.preview_obj),
                             attach_bones: out.attach_bones,
-                            staged: out.staged,
                             warnings: out.warnings,
                         });
                         self.open = false;
@@ -511,206 +577,127 @@ pub fn readable_clip_label(clip_name: &str, actions: &[String]) -> String {
     clip_name.to_string()
 }
 
-pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, families: &[FamilyChoice], category_bases: &[String]) {
+/// Step heading: a number and what to do.
+fn step(ui: &mut egui::Ui, number: &str, text: &str) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(number).color(theme::ACCENT).strong());
+        ui.label(egui::RichText::new(text).strong());
+    });
+}
+
+fn choice_list(ui: &mut egui::Ui, dlg: &mut MonsterImportDialog, choices: &[ModelChoice]) -> Option<(usize, u8)> {
+    let mut picked = None;
+    ui.add(egui::TextEdit::singleline(&mut dlg.family_filter).hint_text("Search a monster\u{2026}").desired_width(f32::INFINITY));
+    ui.separator();
+    let q = dlg.family_filter.trim().to_lowercase();
+    egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+        let mut group = "";
+        let mut any = false;
+        for c in choices {
+            let title = c.title(&dlg.monster);
+            if !q.is_empty() && !title.to_lowercase().contains(&q) && !c.code().contains(&q) && !c.users.iter().any(|u| u.to_lowercase().contains(&q)) {
+                continue;
+            }
+            any = true;
+            let own = if c.current {
+                "Its look now"
+            } else if c.users.is_empty() {
+                "Used by no monster"
+            } else {
+                "Used by other monsters"
+            };
+            if own != group {
+                group = own;
+                ui.label(theme::faint_label(group));
+            }
+            if ui.selectable_label(c.row == dlg.family_row && c.variant == dlg.variant, title).on_hover_text(c.code()).clicked() {
+                picked = Some((c.row, c.variant));
+                ui.close();
+            }
+        }
+        if !any {
+            ui.label(theme::faint_label("No monster found"));
+        }
+    });
+    picked
+}
+
+pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, choices: &[ModelChoice]) {
     if !dlg.open {
         return;
     }
     let mut open = true;
-    crate::ui::window::AppWindow::modal("monster_import", "Import monster model & animations")
-        .width(800.0)
+    crate::ui::window::AppWindow::modal("monster_import", "Import a monster model")
+        .width(720.0)
         .show(ui.ctx(), &mut open, |ui| {
-            let cur_family = category_bases.get(dlg.family_row).cloned().unwrap_or_default();
-            let cur_label = families
-                .iter()
-                .find(|f| f.row == dlg.family_row)
-                .map(|f| f.label.as_str())
-                .unwrap_or("Pick a family\u{2026}");
+            let chosen = choices.iter().find(|c| c.row == dlg.family_row && c.variant == dlg.variant).cloned();
+            let cur_family = chosen.as_ref().map(|c| c.family.clone()).unwrap_or_default();
+            dlg.read_what_is_new(root, &cur_family);
 
-            // -- Step 1: Target family & source glTF/GLB ---------------------
-            egui::Grid::new("import_hdr_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label(theme::dim_label("Target family"))
-                    .on_hover_text("Row of gamecmn/enemy_category to replace. Unused families (highlighted) affect no retail monster.");
-                ui.horizontal(|ui| {
-                    let mut picked_row: Option<usize> = None;
-                    egui::ComboBox::from_id_salt("import_target_family")
-                        .selected_text(cur_label)
-                        .width(280.0)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                        .show_ui(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut dlg.family_filter)
-                                        .hint_text("Search monster or family\u{2026}")
-                                        .desired_width(220.0),
-                                );
-                                if !dlg.family_filter.is_empty() && crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::Close, true, "Clear filter").clicked() {
-                                    dlg.family_filter.clear();
-                                }
-                            });
-                            ui.separator();
-                            let q = dlg.family_filter.trim().to_lowercase();
-                            egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
-                                for fc in families {
-                                    if !q.is_empty() && !fc.search_text.contains(&q) {
-                                        continue;
-                                    }
-                                    let text = if fc.free && fc.shared_model_users.is_empty() {
-                                        egui::RichText::new(&fc.label).color(theme::OK)
-                                    } else if fc.free {
-                                        egui::RichText::new(&fc.label).color(theme::WARN)
-                                    } else {
-                                        egui::RichText::new(&fc.label)
-                                    };
-                                    let tip = if fc.free && !fc.shared_model_users.is_empty() {
-                                        format!(
-                                            "Family {} (row #{})\nWarning: other category rows point to the same {} model/motion files ({}). Replacing them will also change those monsters!",
-                                            fc.family,
-                                            fc.row,
-                                            fc.family,
-                                            fc.shared_model_users.join(", ")
-                                        )
-                                    } else {
-                                        format!("Family {} (row #{})", fc.family, fc.row)
-                                    };
-                                    if ui
-                                        .selectable_label(fc.row == dlg.family_row, text)
-                                        .on_hover_text(tip)
-                                        .clicked()
-                                    {
-                                        ui.close();
-                                        picked_row = Some(fc.row);
-                                    }
-                                }
-                            });
-                        });
-                    if let Some(new_row) = picked_row {
-                        dlg.family_row = new_row;
-                        dlg.family_info = None;
-                        if let Some(fc) = category_bases.get(new_row) {
-                            dlg.start_inspect_family(root, fc);
-                        }
-                    }
-
-                    ui.label(theme::dim_label("Variant"));
-                    if let Some(v) = icons::segmented(
-                        ui,
-                        &[
-                            ("a", dlg.variant == 0, true, "Variant a"),
-                            ("b", dlg.variant == 1, true, "Variant b"),
-                            ("c", dlg.variant == 2, true, "Variant c"),
-                            ("d", dlg.variant == 3, true, "Variant d"),
-                        ],
-                    ) {
-                        dlg.variant = v as u8;
-                        dlg.family_info = None;
-                        dlg.start_inspect_family(root, &cur_family);
-                    }
-                });
-                ui.end_row();
-
-                if let Some(fc) = families.iter().find(|f| f.row == dlg.family_row)
-                    && !fc.shared_model_users.is_empty()
-                {
-                    ui.label("");
-                    egui::Frame::NONE
-                        .fill(egui::Color32::from_rgba_unmultiplied(245, 180, 60, 24))
-                        .stroke(egui::Stroke::new(1.0, theme::WARN))
-                        .corner_radius(4.0)
-                        .inner_margin(egui::Margin::symmetric(8, 4))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Shared model files: row #{} is unused, but {} model/motion packs are also used by {}. Importing here will change their look too.",
-                                    fc.row,
-                                    fc.family,
-                                    fc.shared_model_users.join(", ")
-                                ))
-                                .color(theme::WARN)
-                                .size(11.5),
-                            );
-                        });
-                    ui.end_row();
-                }
-
-                ui.label(theme::dim_label("Source model"))
-                    .on_hover_text("Path to a rigged .glb or .gltf file (relative to workspace root or absolute)");
-                ui.horizontal(|ui| {
-                    crate::ui::file_pick::path_field(ui, "monster_source", &mut dlg.source_path, "a rigged .glb or .gltf model", "Choose the monster model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::GLTF), 320.0);
-                    let can_inspect = !dlg.source_path.trim().is_empty() && !dlg.source_job.running();
-                    if ui.add_enabled(can_inspect, egui::Button::new("Inspect model")).clicked() {
-                        dlg.start_inspect_source(root);
-                    }
-                    let can_fam = !cur_family.is_empty() && !dlg.family_job.running();
-                    if ui
-                        .add_enabled(can_fam, egui::Button::new("Inspect family"))
-                        .on_hover_text("Inspect donor skeleton and required clips for the target family")
+            ui.label(theme::dim_label(format!("Gives {} your own 3D model and animations. In 2D mode it keeps its old picture.", dlg.monster)));
+            ui.add_space(8.0);
+            step(ui, "1", "Your model");
+            ui.horizontal(|ui| {
+                crate::ui::file_pick::path_field(ui, "monster_source", &mut dlg.source_path, "A .glb or .gltf file with a skeleton", "Choose the monster model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::GLTF), 440.0);
+                if !dlg.inspected_path.is_empty()
+                    && ui
+                        .add_enabled_ui(!dlg.source_job.running(), |ui| crate::ui::widgets::btn(ui, "Read again"))
+                        .inner
+                        .on_hover_text("Use this after you saved the file again, for example from Blender")
                         .clicked()
-                    {
-                        dlg.start_inspect_family(root, &cur_family);
-                    }
-                });
-                ui.end_row();
-
-                ui.label(theme::dim_label("Scale & options"));
+                {
+                    dlg.inspected_path.clear();
+                }
+            });
+            if let Some(src) = &dlg.source_info {
+                let tris: usize = src.meshes.iter().map(|m| m.triangles).sum();
                 ui.horizontal(|ui| {
-                    ui.label(theme::dim_label("Scale"));
-                    ui.add(egui::DragValue::new(&mut dlg.scale).range(0.001..=100.0).speed(0.02).max_decimals(3));
-                    ui.add_space(8.0);
-                    ui.label(theme::dim_label("Battle pack from"))
-                        .on_hover_text("Optional donor family whose battle script & clip set to borrow (e.g. m162)");
-                    ui.add(egui::TextEdit::singleline(&mut dlg.btl_from).hint_text("same as family").desired_width(110.0));
-                    ui.add_space(8.0);
-                    ui.checkbox(&mut dlg.add_field_bxon, "Add field animation map")
-                        .on_hover_text("Copy m161's field.bxon if this family's _fld pack lacks one");
+                    ui.label(theme::faint_label(format!("{} bones, {} triangles, {} animations", src.bones.len(), tris, src.clips.len())));
+                    ui.add_space(12.0);
+                    ui.label(theme::dim_label("Size"));
+                    ui.add(egui::DragValue::new(&mut dlg.scale).range(0.001..=100.0).speed(0.02).max_decimals(3))
+                        .on_hover_text("1 keeps the size from your file, 2 makes it twice as big");
+                    ui.label(theme::faint_label(format!("{:.2} wide, {:.2} high in the game", src.bounds.width * dlg.scale, src.bounds.height * dlg.scale)));
                 });
-                ui.end_row();
-            });
+            }
 
-            // Summaries
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if let Some(src) = &dlg.source_info {
-                    let tris: usize = src.meshes.iter().map(|m| m.triangles).sum();
-                    ui.label(theme::faint_label(format!(
-                        "Model: {} bone(s), {} mesh(es), {} tris, {:.2} \u{00d7} {:.2} u, {} clip(s)",
-                        src.bones.len(),
-                        src.meshes.len(),
-                        tris,
-                        src.bounds.width * dlg.scale,
-                        src.bounds.height * dlg.scale,
-                        src.clips.len()
-                    )));
+            ui.add_space(10.0);
+            step(ui, "2", "Which look should it replace?");
+            ui.label(theme::faint_label("Studio cannot add an extra monster model, so yours takes the place of an existing one."));
+            let label = chosen.as_ref().map_or("Pick a look\u{2026}".to_string(), |c| c.title(&dlg.monster));
+            let mut picked = None;
+            egui::ComboBox::from_id_salt("import_target_look")
+                .selected_text(label)
+                .width(440.0)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show_ui(ui, |ui| picked = choice_list(ui, dlg, choices));
+            if let Some((row, variant)) = picked {
+                dlg.family_row = row;
+                dlg.variant = variant;
+            }
+            if let Some(c) = &chosen {
+                for (fine, text) in c.effects() {
+                    ui.label(egui::RichText::new(text).size(12.0).color(if fine { theme::OK } else { theme::WARN }));
                 }
-                if let Some(fam) = &dlg.family_info {
-                    ui.label(theme::faint_label(format!(
-                        "  \u{b7}  Donor {}{}: {} field carrier(s), {} battle clip(s), {} field clip(s){}",
-                        fam.family,
-                        fam.variant,
-                        fam.field_carriers.len(),
-                        fam.battle_clips.len(),
-                        fam.field_clips.len(),
-                        if fam.has_field_bxon { "" } else { " (no field.bxon)" }
-                    )));
-                }
-            });
+            }
 
-            ui.separator();
-
-            // -- Step 2 & 3: Bone & Clip mapping inside ScrollArea ----------
-            egui::ScrollArea::vertical().max_height(350.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.add_space(10.0);
+            step(ui, "3", "Bones and movements");
+            egui::ScrollArea::vertical().max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
                 if let Some(src) = dlg.source_info.clone() {
+                    ui.label(theme::faint_label("Studio matched them by name. Open a part to check or change it."));
                     let bone_names: Vec<String> = src.bones.iter().map(|b| b.name.clone()).collect();
                     let clip_names: Vec<String> = src.clips.iter().map(|c| c.name.clone()).collect();
 
-                    egui::CollapsingHeader::new(egui::RichText::new("Battle bone anchors (enemy_battle)").strong())
-                        .default_open(true)
+                    egui::CollapsingHeader::new(egui::RichText::new("Head, body and feet").strong())
+                        .default_open(false)
                         .show(ui, |ui| {
                             let labels = [
-                                ("Focus target", "Where battle cameras & target cursor focus (FocusPoint)"),
-                                ("Head bone", "Head attachment bone (effects / hats)"),
-                                ("Body bone", "Torso attachment bone"),
-                                ("Root bone", "Root bone on the ground"),
-                                ("Hit bone", "Hit-effect attachment bone"),
+                                ("Camera looks at", "Where the battle camera and the target cursor point"),
+                                ("Head", "Effects on the head appear here"),
+                                ("Body", "Effects on the body appear here"),
+                                ("Feet", "The bone on the ground"),
+                                ("Hits land on", "Where the flash of a hit appears"),
                             ];
                             egui::Grid::new("import_attach_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
                                 for (k, (lbl, tip)) in labels.iter().enumerate() {
@@ -733,15 +720,15 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
 
                     ui.add_space(4.0);
                     let eb_title = if dlg.extra_bones.is_empty() {
-                        "Extra script bones (optional)".to_string()
+                        "Weapon and breath (optional)".to_string()
                     } else {
-                        format!("Extra script bones ({})", dlg.extra_bones.len())
+                        format!("Weapon and breath ({})", dlg.extra_bones.len())
                     };
                     egui::CollapsingHeader::new(egui::RichText::new(eb_title).strong())
                         .default_open(!dlg.extra_bones.is_empty())
                         .show(ui, |ui| {
                             ui.label(theme::faint_label(
-                                "Some donor battle scripts attach weapons or breath VFX to specific named bones (e.g. n_buki_r for weapon swing, j_bero_a for dragon breath).",
+                                "Some battle movements put a weapon in the hand or breath fire. They look for a bone with a fixed name: add it here and choose where it sits.",
                             ));
                             ui.add_space(4.0);
                             ui.horizontal_wrapped(|ui| {
@@ -755,8 +742,8 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                                         .cloned()
                                         .unwrap_or_else(|| fallback.to_string())
                                 };
-                                if crate::ui::widgets::btn_small(ui, "+ n_buki_r (weapon)")
-                                    .on_hover_text("Right-hand weapon attach bone used by humanoid battle scripts (e.g. m162)")
+                                if crate::ui::widgets::btn_small(ui, "+ Weapon hand")
+                                    .on_hover_text("The right hand of monsters that swing a weapon (bone n_buki_r)")
                                     .clicked()
                                     && !dlg.extra_bones.iter().any(|e| e.name == "n_buki_r")
                                 {
@@ -768,8 +755,8 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                                         offset: [0.0; 3],
                                     });
                                 }
-                                if crate::ui::widgets::btn_small(ui, "+ j_bero_a (breath)")
-                                    .on_hover_text("Mouth/tongue breath VFX attach bone used by dragon battle scripts (e.g. m033)")
+                                if crate::ui::widgets::btn_small(ui, "+ Breath")
+                                    .on_hover_text("The mouth of monsters that breathe fire (bone j_bero_a)")
                                     .clicked()
                                     && !dlg.extra_bones.iter().any(|e| e.name == "j_bero_a")
                                 {
@@ -785,7 +772,7 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                                         offset: [0.0; 3],
                                     });
                                 }
-                                if crate::ui::widgets::btn_small(ui, "+ Custom bone").clicked() {
+                                if crate::ui::widgets::btn_small(ui, "+ Other").clicked() {
                                     dlg.extra_bones.push(ExtraBoneSpec {
                                         name: String::new(),
                                         parent: bone_names.first().cloned().unwrap_or_default(),
@@ -798,7 +785,7 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                                 let mut remove_idx: Option<usize> = None;
                                 egui::Grid::new("import_extra_bones_grid").num_columns(4).spacing([8.0, 4.0]).show(ui, |ui| {
                                     ui.label(theme::faint_label("Bone name"));
-                                    ui.label(theme::faint_label("Parent bone"));
+                                    ui.label(theme::faint_label("Sits on"));
                                     ui.label(theme::faint_label("Offset (X, Y, Z)"));
                                     ui.label("");
                                     ui.end_row();
@@ -841,22 +828,22 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                         let carriers = &fam.field_carriers;
                         let mapped_cnt = dlg.bone_map.values().filter(|v| !v.is_empty()).count();
                         egui::CollapsingHeader::new(
-                            egui::RichText::new(format!("Field skeleton mapping ({mapped_cnt} / {} donor joints)", carriers.len())).strong(),
+                            egui::RichText::new(format!("Bones on the map ({mapped_cnt} of {} used)", carriers.len())).strong(),
                         )
-                        .default_open(true)
+                        .default_open(false)
                         .show(ui, |ui| {
                             if src.bones.len() > carriers.len() {
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Model has {} bones and donor has {} field joints: unmapped bones follow their nearest mapped parent.",
-                                        src.bones.len(),
-                                        carriers.len()
+                                        "On the map this look has {} bones, your model has {}. Bones without a partner move with the one they hang on.",
+                                        carriers.len(),
+                                        src.bones.len()
                                     ))
                                     .small()
                                     .color(theme::WARN),
                                 );
                             }
-                            if crate::ui::widgets::btn_small(ui, "Auto-map bones").clicked() {
+                            if crate::ui::widgets::btn_small(ui, "Match again").clicked() {
                                 dlg.bone_map = auto_map_bones(&src.bones, carriers);
                             }
                             egui::Grid::new("import_bone_map_grid").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
@@ -864,10 +851,10 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
                                     ui.label(format!("{} ({} verts)", sb.name, sb.vertex_count));
                                     let cur = dlg.bone_map.get(&sb.name).cloned().unwrap_or_default();
                                     egui::ComboBox::from_id_salt(("imp_bone_map", sb.index))
-                                        .selected_text(if cur.is_empty() { "(inherit parent)" } else { cur.as_str() })
+                                        .selected_text(if cur.is_empty() { "(moves with its parent)" } else { cur.as_str() })
                                         .width(220.0)
                                         .show_ui(ui, |ui| {
-                                            if ui.selectable_label(cur.is_empty(), "(inherit parent)").clicked() {
+                                            if ui.selectable_label(cur.is_empty(), "(moves with its parent)").clicked() {
                                                 dlg.bone_map.remove(&sb.name);
                                             }
                                             for c in carriers {
@@ -883,47 +870,85 @@ pub fn show_dialog(ui: &egui::Ui, root: &Path, dlg: &mut MonsterImportDialog, fa
 
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if crate::ui::widgets::btn_small(ui, "Auto-map clips").clicked() {
+                            if crate::ui::widgets::btn_small(ui, "Match movements by name again").clicked() {
                                 dlg.field_clip_map = auto_map_clips(&fam.field_clips, &src.clips);
                                 dlg.battle_clip_map = auto_map_clips(&fam.battle_clips, &src.clips);
                             }
                         });
 
-                        egui::CollapsingHeader::new(egui::RichText::new("Field animations").strong())
+                        egui::CollapsingHeader::new(egui::RichText::new("Movements on the map").strong())
                             .default_open(true)
                             .show(ui, |ui| {
                                 clip_mapping_grid(ui, "fld_clip_grid", &fam.field_clips, &clip_names, &mut dlg.field_clip_map);
                             });
 
-                        egui::CollapsingHeader::new(egui::RichText::new("Battle animations").strong())
+                        egui::CollapsingHeader::new(egui::RichText::new("Movements in battle").strong())
                             .default_open(true)
                             .show(ui, |ui| {
                                 clip_mapping_grid(ui, "btl_clip_grid", &fam.battle_clips, &clip_names, &mut dlg.battle_clip_map);
                             });
                     }
                 } else {
-                    ui.label(theme::faint_label("Enter a .glb or .gltf path and click \"Inspect model\" to configure bone and animation mappings."));
+                    ui.label(theme::faint_label("Choose your model first. Its bones and animations then show up here."));
+                }
+            });
+
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new("Advanced").id_salt("import_advanced").default_open(false).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(theme::dim_label("Battle movements from"));
+                    let name = |family: &str| choices.iter().filter(|c| c.family == family).find_map(|c| c.users.first().or(c.same_body.first()).cloned()).unwrap_or_else(|| format!("Unused monster {family}"));
+                    let now = if dlg.btl_from.is_empty() { "The look it replaces".to_string() } else { name(&dlg.btl_from) };
+                    egui::ComboBox::from_id_salt("import_btl_from").selected_text(now).width(240.0).show_ui(ui, |ui| {
+                        if ui.selectable_label(dlg.btl_from.is_empty(), "The look it replaces").clicked() {
+                            dlg.btl_from.clear();
+                        }
+                        let mut seen: Vec<&str> = vec![];
+                        for c in choices.iter().filter(|c| c.fights) {
+                            if !seen.contains(&c.family.as_str()) {
+                                seen.push(&c.family);
+                                if ui.selectable_label(dlg.btl_from == c.family, name(&c.family)).on_hover_text(&c.family).clicked() {
+                                    dlg.btl_from = c.family.clone();
+                                }
+                            }
+                        }
+                    });
+                })
+                .response
+                .on_hover_text("Uses the attacks and skills movements of another monster as the base");
+                if dlg.family_info.as_ref().is_some_and(|f| f.has_fld_pack && !f.has_field_bxon) {
+                    ui.checkbox(&mut dlg.add_field_bxon, "Let it move on the map")
+                        .on_hover_text("This look has no list that says which movement is walking or standing. Studio adds one");
                 }
             });
 
             ui.separator();
+            let busy = dlg.import_job.running() || dlg.source_job.running() || dlg.family_job.running();
             if !dlg.error.is_empty() {
                 ui.label(egui::RichText::new(&dlg.error).color(theme::ERR));
-            } else if !dlg.status.is_empty() {
-                ui.label(theme::dim_label(&dlg.status));
             }
-
-            ui.horizontal(|ui| {
-                let busy = dlg.import_job.running() || dlg.source_job.running() || dlg.family_job.running();
-                let ready = dlg.source_info.is_some() && dlg.family_info.is_some() && !cur_family.is_empty() && !busy;
-                if ui
-                    .add_enabled(ready, theme::filled_button("Import & Stage to Mod", theme::ACCENT))
-                    .clicked()
-                {
+            let missing = if busy {
+                Some(dlg.status.clone())
+            } else if dlg.source_path.trim().is_empty() {
+                Some("Choose your model first".into())
+            } else if dlg.source_info.is_none() {
+                Some(if dlg.error.is_empty() { "There is no .glb or .gltf file at this place" } else { "Your model could not be read" }.into())
+            } else if chosen.is_none() {
+                Some("Pick the look it replaces".into())
+            } else if dlg.family_info.is_none() {
+                Some("The look could not be read, pick another".into())
+            } else {
+                None
+            };
+            crate::ui::widgets::button_row(ui, |ui| {
+                if ui.add_enabled(missing.is_none(), theme::filled_button("Import model", theme::ACCENT)).clicked() {
                     dlg.start_import(root, &cur_family);
                 }
-                if crate::ui::widgets::btn(ui, "Close").clicked() {
+                if crate::ui::widgets::btn(ui, "Cancel").clicked() {
                     dlg.open = false;
+                }
+                if let Some(m) = missing {
+                    ui.label(theme::faint_label(m));
                 }
             });
         });
@@ -943,10 +968,10 @@ fn clip_mapping_grid(ui: &mut egui::Ui, id: &str, dqxi_clips: &[DonorClip], sour
             ui.label(theme::dim_label(label)).on_hover_text(tip);
             let cur = map.get(&dc.name).cloned().unwrap_or_default();
             egui::ComboBox::from_id_salt((id, i))
-                .selected_text(if cur.is_empty() { "(keep donor / none)" } else { cur.as_str() })
+                .selected_text(if cur.is_empty() { "(none, stands still)" } else { cur.as_str() })
                 .width(240.0)
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(cur.is_empty(), "(keep donor / none)").clicked() {
+                    if ui.selectable_label(cur.is_empty(), "(none, stands still)").clicked() {
                         map.remove(&dc.name);
                     }
                     for sc in source_clips {

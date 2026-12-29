@@ -42,7 +42,7 @@ pub struct LevelMap {
     pub(super) draft: Option<MapDraft>,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MapDraft {
     /// draw the map from the collision; true = with exit marks
     Generate(bool),

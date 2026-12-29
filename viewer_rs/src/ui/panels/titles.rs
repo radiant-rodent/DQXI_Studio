@@ -2,11 +2,12 @@
 //! (300 Accolades, including 22 unused slots) and `gamecmn/another_name_*.json`
 //! (party member character titles).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
+use crate::data::table_save::{Rescue, TableSave};
 use crate::app::ViewerApp;
 use crate::data::tables::{TableDoc, Value};
 use crate::theme;
@@ -141,20 +142,20 @@ struct AccDrafts {
 
 pub struct TitlesPanel {
     tab: SubTab,
-    doc: Option<TableDoc>,
+    pub(super) doc: Option<TableDoc>,
     loaded: bool,
     selected: usize,
     search: String,
     cat_filter: Option<u8>,
     unused_only: bool,
     drafts: AccDrafts,
-    cond_edits: usize,
+    /// the condition field being dragged or typed in: its changes are one undo step
+    cond_control: Option<egui::Id>,
 
     // New accolade modal
     new_open: bool,
     new_name: String,
     new_desc: String,
-    new_slot: usize,
 
     // Character titles sub-tab
     char_idx: usize,
@@ -181,11 +182,10 @@ impl Default for TitlesPanel {
             cat_filter: None,
             unused_only: false,
             drafts: AccDrafts::default(),
-            cond_edits: 0,
+            cond_control: None,
             new_open: false,
             new_name: String::new(),
             new_desc: String::new(),
-            new_slot: 13,
             char_idx: 0,
             char_doc: None,
             char_loaded_idx: None,
@@ -205,18 +205,46 @@ impl TitlesPanel {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.has_changes())
-            || self.cond_edits > 0
-            || self.char_doc.as_ref().is_some_and(|d| d.has_changes())
+        self.doc.as_ref().is_some_and(|d| d.unsaved())
+            || self.char_doc.as_ref().is_some_and(|d| d.unsaved())
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        self.doc.iter().chain(&self.char_doc).filter_map(|d| d.rescue()).collect()
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, t: &Rescue) -> Result<(), String> {
+        self.ensure_loaded(dirs);
+        if let Some(i) = CHARACTER_TITLE_TABLES.iter().position(|(_, rel)| *rel == t.rel) {
+            self.char_doc = TableDoc::open(dirs, &t.rel);
+            (self.char_idx, self.char_loaded_idx) = (i, Some(i));
+            (self.char_selected, self.char_draft_row) = (0, None);
+            return self.char_doc.as_mut().ok_or("the table does not open")?.put_back(t);
+        }
+        self.doc.as_mut().ok_or("the table does not open")?.put_back(t)
+    }
+
+    fn front_doc(&self) -> Option<&TableDoc> {
+        match self.tab {
+            SubTab::Accolades => self.doc.as_ref(),
+            SubTab::CharacterTitles => self.char_doc.as_ref(),
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.front_doc().is_some_and(|d| d.can_undo())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.front_doc().is_some_and(|d| d.can_redo())
     }
 
     pub fn modified_cells(&self) -> usize {
         self.doc.as_ref().map_or(0, |d| d.edit_count())
-            + self.cond_edits
             + self.char_doc.as_ref().map_or(0, |d| d.edit_count())
     }
 
-    fn ensure_loaded(&mut self, dirs: &crate::utils::Dirs) {
+    pub(super) fn ensure_loaded(&mut self, dirs: &crate::utils::Dirs) {
         if !self.loaded {
             self.loaded = true;
             self.doc = TableDoc::open(dirs, ACHIEVEMENT_REL);
@@ -265,7 +293,7 @@ impl TitlesPanel {
 
     /// Reads the 8-byte unlock condition records pointed to by `row + 0x00` (count u32, rel_ptr u32).
     /// Returns `(abs_offset, cond_type_u8, target_u32)` for each condition.
-    fn read_conditions(&self, row: usize) -> Vec<(usize, u8, u32)> {
+    pub(super) fn read_conditions(&self, row: usize) -> Vec<(usize, u8, u32)> {
         let Some(doc) = self.doc.as_ref() else { return Vec::new() };
         let row_off = 0x2C + row * 24;
         let bytes = &doc.bytes;
@@ -291,44 +319,45 @@ impl TitlesPanel {
         out
     }
 
-    fn write_condition(&mut self, abs_off: usize, ty: u8, val: u32) {
+    pub(super) fn write_condition(&mut self, abs_off: usize, ty: u8, val: u32, control: Option<egui::Id>) {
         if let Some(doc) = self.doc.as_mut()
-            && abs_off + 8 <= doc.bytes.len() {
-                doc.bytes[abs_off] = ty;
-                doc.bytes[abs_off + 4..abs_off + 8].copy_from_slice(&val.to_le_bytes());
-                self.cond_edits += 1;
+            && let Some(old) = doc.bytes.get(abs_off..abs_off + 8) {
+                let mut new = old.to_vec();
+                new[0] = ty;
+                new[4..].copy_from_slice(&val.to_le_bytes());
+                doc.write_raw(abs_off, &new, Vec::new());
+                if control.is_some() && control == self.cond_control {
+                    doc.join_last();
+                }
+                self.cond_control = control;
             }
     }
 
     /// Replace a row's condition array in `achievement.bxon` by appending a new
     /// 4-byte-aligned block of 8-byte condition records `[ty, '@', '@', '@', val_le]`
     /// and updating the row's `(count, rel_ptr)` header at `0x2C + row * 24`.
-    fn set_conditions(&mut self, row: usize, conds: &[(u8, u32)]) {
+    pub(super) fn set_conditions(&mut self, row: usize, conds: &[(u8, u32)]) {
         let Some(doc) = self.doc.as_mut() else { return };
         let row_off = 0x2C + row * 24;
         if row_off + 8 > doc.bytes.len() {
             return;
         }
         if conds.is_empty() {
-            doc.bytes[row_off..row_off + 4].copy_from_slice(&0u32.to_le_bytes());
-            doc.bytes[row_off + 4..row_off + 8].copy_from_slice(&0u32.to_le_bytes());
-            self.cond_edits += 1;
+            doc.write_raw(row_off, &[0; 8], Vec::new());
             return;
         }
-        while doc.bytes.len() % 4 != 0 {
-            doc.bytes.push(b'@');
-        }
-        let target = doc.bytes.len();
+        let mut tail = vec![b'@'; doc.bytes.len().next_multiple_of(4) - doc.bytes.len()];
+        // every block starts with this mark; without it a text in front of the list would not end there
+        tail.extend_from_slice(b"&&&&");
+        let target = doc.bytes.len() + tail.len();
         for &(ty, val) in conds {
-            doc.bytes.push(ty);
-            doc.bytes.extend_from_slice(b"@@@");
-            doc.bytes.extend_from_slice(&val.to_le_bytes());
+            tail.push(ty);
+            tail.extend_from_slice(b"@@@");
+            tail.extend_from_slice(&val.to_le_bytes());
         }
-        let ptr_pos = row_off + 4;
-        let rel = target.wrapping_sub(ptr_pos) as u32;
-        doc.bytes[row_off..row_off + 4].copy_from_slice(&(conds.len() as u32).to_le_bytes());
-        doc.bytes[ptr_pos..ptr_pos + 4].copy_from_slice(&rel.to_le_bytes());
-        self.cond_edits += 1;
+        let rel = target.wrapping_sub(row_off + 4) as u32;
+        let head = [(conds.len() as u32).to_le_bytes(), rel.to_le_bytes()].concat();
+        doc.write_raw(row_off, &head, tail);
     }
 
     fn unused_slots(&self) -> Vec<usize> {
@@ -340,6 +369,12 @@ impl TitlesPanel {
                 dn.trim().is_empty() || dn == "Unused" || dn == "\u{672a}\u{4f7f}\u{7528}" || id == 0
             })
             .collect()
+    }
+
+    pub(crate) fn shot_new(&mut self) {
+        self.new_name.clear();
+        self.new_desc.clear();
+        self.new_open = true;
     }
 
     fn next_free_id(&self) -> i64 {
@@ -362,7 +397,7 @@ impl TitlesPanel {
         self.set_conditions(slot, &[(6, 1)]);
         self.selected = slot;
         self.drafts.row = None;
-        self.status = format!("Created Accolade #{slot} \"{name}\" (ID {new_id}). Click Save to Mod to apply.");
+        self.status = format!("Added {name}. Choose how the player earns it, then save.");
         self.status_bad = false;
     }
 
@@ -386,61 +421,55 @@ impl TitlesPanel {
         }
     }
 
-    fn start_save(&mut self, root: &Path) {
-        let mut to_save: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+    pub(super) fn start_save(&mut self, root: &Path) {
+        let mut to_save: Vec<TableSave> = Vec::new();
         if let Some(doc) = self.doc.as_ref()
-            && (doc.has_changes() || self.cond_edits > 0) {
-                let out = root.join("build/table_edits").join(ACHIEVEMENT_REL).with_extension("bxon");
-                to_save.push((ACHIEVEMENT_REL.into(), out, doc.bytes.to_vec()));
+            && doc.unsaved() {
+                to_save.push(doc.save());
             }
-        if let Some(doc) = self.char_doc.as_ref().filter(|d| d.has_changes()) {
-            let rel = CHARACTER_TITLE_TABLES[self.char_idx].1;
-            let out = root.join("build/table_edits").join(rel).with_extension("bxon");
-            to_save.push((rel.into(), out, doc.bytes.to_vec()));
+        if let Some(doc) = self.char_doc.as_ref().filter(|d| d.unsaved()) {
+            to_save.push(doc.save());
         }
         if to_save.is_empty() {
             return;
         }
-        for (_, out, bytes) in &to_save {
-            if let Some(parent) = out.parent()
-                && let Err(e) = std::fs::create_dir_all(parent) {
-                    self.status = format!("Cannot create {}: {e}", parent.display());
-                    self.status_bad = true;
-                    return;
-                }
-            if let Err(e) = std::fs::write(out, bytes) {
-                self.status = format!("Cannot write {}: {e}", out.display());
+        for save in &to_save {
+            if let Err(e) = save.write_copy(root) {
+                self.status = e;
                 self.status_bad = true;
                 return;
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = format!("Saving {} title table(s) into mod/romfs\u{2026}", to_save.len());
+        self.status = "Saving to the mod\u{2026}".into();
         self.status_bad = false;
         let root = root.to_path_buf();
         std::thread::spawn(move || {
-            let mut saved = Vec::new();
-            for (rel, _, bytes) in to_save {
-                match dqxi_formats::modfs::save_mod(&root, &rel, &bytes, None) {
-                    Ok(line) => saved.push(line),
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("{rel}: {e}")));
-                        return;
-                    }
+            for save in to_save {
+                let rel = save.rel.clone();
+                if let Err(e) = save.run(&root) {
+                    let _ = tx.send(Err(format!("Saving did not work ({rel}): {e}")));
+                    return;
                 }
             }
-            let _ = tx.send(Ok(format!("Saved: {}", saved.join(" | "))));
+            let _ = tx.send(Ok("Saved to the mod".into()));
         });
     }
 
-    fn poll_save(&mut self) {
-        if let Some(rx) = &self.save_job
-            && let Ok(res) = rx.try_recv() {
-                self.save_job = None;
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
+    pub(crate) fn poll_save(&mut self) {
+        if let Some(res) = crate::ui::quit::finished(&mut self.save_job) {
                 match res {
                     Ok(msg) => {
-                        self.cond_edits = 0;
                         self.status = msg;
                         self.status_bad = false;
                     }
@@ -466,6 +495,7 @@ pub fn undo_active(app: &mut ViewerApp) {
             if let Some(d) = app.panels.titles.doc.as_mut() {
                 d.undo();
                 app.panels.titles.drafts.row = None;
+                app.panels.titles.cond_control = None;
             }
         }
         SubTab::CharacterTitles => {
@@ -495,6 +525,9 @@ pub fn redo_active(app: &mut ViewerApp) {
 }
 
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
+    if app.panels.titles.cond_control != crate::ui::history::control(ui.ctx()) {
+        app.panels.titles.cond_control = None;
+    }
     let dirs = app.dirs.clone();
     app.panels.titles.ensure_loaded(&dirs);
     app.panels.titles.poll_save();
@@ -507,7 +540,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::new().fill(theme::BG_RAISED).inner_margin(egui::Margin::symmetric(12, 7)))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                if filter_chip(ui, app.panels.titles.tab == SubTab::Accolades, "Accolades (300)") {
+                if filter_chip(ui, app.panels.titles.tab == SubTab::Accolades, "Accolades") {
                     app.panels.titles.tab = SubTab::Accolades;
                 }
                 if filter_chip(ui, app.panels.titles.tab == SubTab::CharacterTitles, "Character Titles") {
@@ -517,9 +550,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let busy = app.panels.titles.save_job.is_some();
                     let mods = app.panels.titles.modified_cells();
+                    let unsaved = app.panels.titles.has_unsaved();
                     if ui
-                        .add_enabled(!busy && mods > 0, theme::save_button(mods, busy))
-                        .on_hover_text("Rebuild gamecmn.pack into mod/romfs (Ctrl+S)")
+                        .add_enabled(!busy && unsaved, theme::save_button(if unsaved { mods.max(1) } else { 0 }, busy))
+                        .on_hover_text("Write the titles into the mod (Ctrl+S)")
                         .clicked()
                     {
                         let root = app.dirs.root.clone();
@@ -532,7 +566,6 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         if let Some(d) = app.panels.titles.char_doc.as_mut() {
                             d.revert();
                         }
-                        app.panels.titles.cond_edits = 0;
                         app.panels.titles.drafts.row = None;
                         app.panels.titles.char_draft_row = None;
                     }
@@ -553,6 +586,42 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
 }
 
+fn new_window(p: &mut TitlesPanel, ctx: &egui::Context) {
+    let free = p.unused_slots();
+    let (mut open, mut create, mut cancel) = (true, false, false);
+    crate::ui::window::AppWindow::modal("titles_new", "Create new accolade").width(460.0).show(ctx, &mut open, |ui| {
+        ui.label(theme::dim_label("Name"));
+        ui.add_space(3.0);
+        ui.add(egui::TextEdit::singleline(&mut p.new_name).hint_text("e.g. Friend of Slimes").desired_width(f32::INFINITY));
+        ui.add_space(8.0);
+        ui.label(theme::dim_label("Description"));
+        ui.add_space(3.0);
+        ui.add(egui::TextEdit::multiline(&mut p.new_desc).hint_text("e.g. Awarded for sparing a hundred slimes.").desired_rows(2).desired_width(f32::INFINITY));
+        ui.add_space(8.0);
+        ui.label(theme::faint_label("Next you choose what the player has to do for it. Until then, winning one battle is enough."));
+        ui.add_space(4.0);
+        ui.label(match free.len() {
+            0 => egui::RichText::new("The game has room for 300 accolades, and all of them are taken. Change one of the accolades in the list instead.").color(theme::WARN).size(12.0),
+            1 => theme::faint_label("The game has room for one more accolade."),
+            n => theme::faint_label(format!("The game has room for {n} more accolades.")),
+        });
+        ui.add_space(12.0);
+        let named = !p.new_name.trim().is_empty();
+        crate::ui::widgets::button_row(ui, |ui| {
+            create = ui.add_enabled(named && !free.is_empty(), theme::filled_button("Create accolade", theme::ACCENT)).clicked();
+            cancel = crate::ui::widgets::btn(ui, "Cancel").clicked();
+            if !named && !free.is_empty() {
+                ui.label(theme::faint_label("Give it a name first"));
+            }
+        });
+    });
+    if let Some(&slot) = free.first().filter(|_| create) {
+        let (name, desc) = (p.new_name.trim().to_string(), p.new_desc.trim().to_string());
+        p.create_accolade(slot, &name, &desc);
+    }
+    p.new_open = open && !cancel && !create;
+}
+
 fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
     if app.panels.titles.doc.is_none() {
         ui.centered_and_justified(|ui| {
@@ -561,59 +630,8 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
         return;
     }
 
-    // New Accolade modal
     if app.panels.titles.new_open {
-        let unused = app.panels.titles.unused_slots();
-        let mut open = true;
-        let mut do_create = false;
-        crate::ui::window::AppWindow::modal("titles_new", "Create new accolade / title")
-            .width(460.0)
-            .show(ui.ctx(), &mut open, |ui| {
-                ui.label(theme::faint_label(
-                    "Claims one of the 22 unused accolade slots so it fits the savegame accolade bitfield cleanly.",
-                ));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Title Name:");
-                    ui.add(egui::TextEdit::singleline(&mut app.panels.titles.new_name).desired_width(240.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Description:");
-                    ui.add(egui::TextEdit::singleline(&mut app.panels.titles.new_desc).desired_width(240.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Slot:");
-                    egui::ComboBox::from_id_salt("new_acc_slot")
-                        .selected_text(format!("Slot #{}", app.panels.titles.new_slot))
-                        .show_ui(ui, |ui| {
-                            for s in &unused {
-                                ui.selectable_value(&mut app.panels.titles.new_slot, *s, format!("Slot #{s} (unused)"));
-                            }
-                        });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!app.panels.titles.new_name.trim().is_empty(), egui::Button::new("Create Accolade"))
-                        .clicked()
-                    {
-                        do_create = true;
-                    }
-                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
-                        app.panels.titles.new_open = false;
-                    }
-                });
-            });
-        if !open {
-            app.panels.titles.new_open = false;
-        }
-        if do_create {
-            let slot = app.panels.titles.new_slot;
-            let name = app.panels.titles.new_name.trim().to_string();
-            let desc = app.panels.titles.new_desc.trim().to_string();
-            app.panels.titles.create_accolade(slot, &name, &desc);
-            app.panels.titles.new_open = false;
-        }
+        new_window(&mut app.panels.titles, ui.ctx());
     }
 
     let total = app.panels.titles.doc.as_ref().map_or(0, |d| d.row_count());
@@ -624,15 +642,11 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
     LIST_DOCK.show(ui, panel, |ui| {
             LIST_DOCK.header(ui, |ui| {
                 if ui
-                    .add(theme::new_button("Title"))
-                    .on_hover_text("Claim an unused accolade slot")
+                    .add(theme::new_button("Accolade"))
+                    .on_hover_text("Add an accolade of your own")
                     .clicked()
                 {
-                    let unused = app.panels.titles.unused_slots();
-                    app.panels.titles.new_slot = unused.first().copied().unwrap_or(13);
-                    app.panels.titles.new_name = "New Accolade".into();
-                    app.panels.titles.new_desc = "Awarded for achieving a custom milestone.".into();
-                    app.panels.titles.new_open = true;
+                    app.panels.titles.shot_new();
                 }
             });
             ui.add_space(6.0);
@@ -652,7 +666,7 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     app.panels.titles.cat_filter = Some(0);
                     app.panels.titles.unused_only = false;
                 }
-                if filter_chip(ui, app.panels.titles.unused_only, "Unused") {
+                if filter_chip(ui, app.panels.titles.unused_only, "Free") {
                     app.panels.titles.unused_only = true;
                     app.panels.titles.cat_filter = None;
                 }
@@ -669,7 +683,7 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let id = app.panels.titles.int_val(r, "id");
                 let cat = app.panels.titles.int_val(r, "category") as u8;
                 let is_unused = dn.trim().is_empty() || dn == "Unused" || id == 0;
-                if uo && !is_unused {
+                if uo != is_unused {
                     continue;
                 }
                 if let Some(c) = cf
@@ -682,16 +696,16 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         continue;
                     }
                 }
-                rows.push((r, dn, id, cat, is_unused));
+                rows.push((r, dn, id, is_unused));
             }
-            ui.label(theme::faint_label(format!("{} of {total} accolades", rows.len())));
+            ui.label(theme::faint_label(if uo { format!("{} free", rows.len()) } else { format!("{} accolades", rows.len()) }));
             ui.add_space(2.0);
             egui::ScrollArea::vertical()
                 .id_salt("acc_list_scroll")
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.0;
-                    for (r, dn, id, cat, is_unused) in rows {
+                    for (r, dn, id, is_unused) in rows {
                         let sel = app.panels.titles.selected == r;
                         let dirty = app.panels.titles.doc.as_ref().is_some_and(|d| d.row_has_changes(r));
                         let fill = if sel { theme::BG_SELECT } else { theme::BG_PANEL };
@@ -710,8 +724,7 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("#{r:03}")).monospace().size(11.0).color(theme::TEXT_FAINT));
-                                    let title = if dn.trim().is_empty() { "(empty slot)" } else { dn.as_str() };
+                                    let title = if is_unused { "Free for a new accolade" } else { dn.as_str() };
                                     let mut rt = egui::RichText::new(title).size(12.5);
                                     if is_unused {
                                         rt = rt.color(theme::TEXT_FAINT).italics();
@@ -726,19 +739,12 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     }
                                 });
                                 ui.add_space(2.0);
-                                ui.horizontal(|ui| {
-                                    if is_unused {
-                                        pill(ui, "Unused", theme::TEXT_FAINT);
-                                    } else if cat == 1 {
-                                        pill(ui, "Story", theme::ACCENT);
-                                    } else {
-                                        pill(ui, "Standard", theme::INFO);
-                                    }
-                                    ui.label(theme::faint_label(format!("ID {id}")));
-                                });
+                                let line = if is_unused { "Not used by the game".to_string() } else { app.panels.titles.str_val(r, "description").split_whitespace().collect::<Vec<_>>().join(" ") };
+                                ui.add(egui::Label::new(theme::faint_label(line)).truncate());
                             })
                             .response
-                            .interact(egui::Sense::click());
+                            .interact(egui::Sense::click())
+                            .on_hover_text(format!("Entry {r} in the game's list, number {id}"));
                         if resp.clicked() {
                             app.panels.titles.selected = r;
                             app.panels.titles.drafts.row = None;
@@ -756,7 +762,6 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 ui.set_max_width(ui.available_width().min(1560.0));
                 let title = app.panels.titles.str_val(row, "display_name");
                 let desc = app.panels.titles.str_val(row, "description");
-                let acc_id = app.panels.titles.int_val(row, "id");
                 let cat = app.panels.titles.int_val(row, "category");
                 let medal_col = if cat == 1 { theme::ACCENT } else { theme::INFO };
 
@@ -777,8 +782,6 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     let shown = if title.trim().is_empty() { "(Untitled Accolade)" } else { title.as_str() };
                                     ui.label(egui::RichText::new(shown).strong().size(18.0).color(medal_col));
                                     ui.add_space(6.0);
-                                    pill(ui, &format!("Slot #{row:03}"), theme::TEXT_DIM);
-                                    pill(ui, &format!("ID {acc_id}"), theme::TEXT_DIM);
                                     pill(ui, if cat == 1 { "Story Milestone" } else { "Standard" }, medal_col);
                                 });
                                 ui.add_space(4.0);
@@ -811,20 +814,20 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             }
                             ui.end_row();
 
-                            ui.label(theme::dim_label("Internal Name"));
+                            ui.label(theme::dim_label("Second name"));
                             if ui.add(egui::TextEdit::singleline(&mut app.panels.titles.drafts.name).desired_width(340.0)).changed() {
                                 let v = app.panels.titles.drafts.name.clone();
                                 app.panels.titles.set_str(row, "name", &v);
                             }
                             ui.end_row();
 
-                            ui.label(theme::dim_label("Accolade ID"));
+                            ui.label(theme::dim_label("Number"));
                             ui.horizontal(|ui| {
                                 let mut id = app.panels.titles.int_val(row, "id").clamp(0, 65535);
                                 if ui.add(egui::DragValue::new(&mut id).range(0..=65535)).changed() {
                                     app.panels.titles.set_int(row, "id", id);
                                 }
-                                ui.label(theme::faint_label("0 = disabled / unused"));
+                                ui.label(theme::faint_label("0 turns the title off"));
                                 ui.add_space(12.0);
                                 ui.label(theme::dim_label("Category"));
                                 let mut cat_v = app.panels.titles.int_val(row, "category").clamp(0, 1);
@@ -912,7 +915,7 @@ fn show_accolades(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 });
                             ui.add_space(4.0);
                             if edited {
-                                app.panels.titles.write_condition(off, ty, val);
+                                app.panels.titles.write_condition(off, ty, val, crate::ui::history::control(ui.ctx()));
                             }
                         }
                         ui.add_space(4.0);
@@ -1005,7 +1008,6 @@ fn show_character_titles(app: &mut ViewerApp, ui: &mut egui::Ui, dirs: &crate::u
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     pill(ui, who, theme::ACCENT);
-                    pill(ui, &format!("Title #{r:02}"), theme::TEXT_DIM);
                 });
                 ui.add_space(4.0);
                 let shown = if app.panels.titles.char_draft_name.trim().is_empty() {

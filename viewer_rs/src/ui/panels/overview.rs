@@ -38,6 +38,10 @@ const TASKS: &[(Section, &str, &str)] = &[
     (Section::Editor, "Places", "Move things around, add chests, people and exits, change a level's music and battles."),
     (Section::Items, "Items & equipment", "Names, descriptions, prices and icons."),
     (Section::Monsters, "Monsters", "Stats, rewards, item drops and how they fight."),
+    (Section::Shops, "Shops", "What every shop sells, the prices and what the shopkeeper says."),
+    (Section::Skills, "Skills & spells", "The skill panels, what each tile teaches and the level for every spell."),
+    (Section::Quests, "Quests", "What the player has to do, the reward and who gives the quest."),
+    (Section::Recipes, "Recipes", "What can be forged, from what, and in which recipe book it is."),
     (Section::Dialogues, "Dialogue", "What characters say, shown in the game's own talk window."),
     (Section::Audio, "Music & sound", "Listen to every track and swap one for your own."),
     (Section::Models, "Models & pictures", "Look at 3D models and textures and edit them in your own programs."),
@@ -137,14 +141,15 @@ fn edited_levels(root: &std::path::Path) -> Vec<(String, u64)> {
     out
 }
 
-fn ago(secs: u64) -> String {
+/// `what` and how long ago it was: "saved yesterday".
+pub(crate) fn ago(what: &str, secs: u64) -> String {
     match secs {
         u64::MAX => String::new(),
-        0..60 => "saved just now".into(),
-        60..3600 => format!("saved {} min ago", secs / 60),
-        3600..86_400 => format!("saved {} h ago", secs / 3600),
-        86_400..172_800 => "saved yesterday".into(),
-        _ => format!("saved {} days ago", secs / 86_400),
+        0..60 => format!("{what} just now"),
+        60..3600 => format!("{what} {} min ago", secs / 60),
+        3600..86_400 => format!("{what} {} h ago", secs / 3600),
+        86_400..172_800 => format!("{what} yesterday"),
+        _ => format!("{what} {} days ago", secs / 86_400),
     }
 }
 
@@ -174,7 +179,7 @@ fn your_work(app: &mut ViewerApp, ui: &mut egui::Ui) {
         items.push((id.clone(), note, theme::WARN));
     }
     for (id, age) in edited.iter().filter(|(id, _)| !unsaved.iter().any(|(u, _)| u == id)).take(8) {
-        items.push((id.clone(), ago(*age), theme::TEXT_FAINT));
+        items.push((id.clone(), ago("saved", *age), theme::TEXT_FAINT));
     }
     let gap = 12.0;
     let (cols, w) = grid_cols(ui.available_width(), 260.0, gap, 4.0);

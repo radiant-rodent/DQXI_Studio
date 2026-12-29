@@ -421,7 +421,7 @@ impl Default for LightState {
 }
 
 impl LightState {
-    pub fn ensure_loaded(&mut self, root: &Path, level: &str) {
+    pub fn ensure_loaded(&mut self, root: &Path, level: &str, drafts: &super::Drafts) {
         if self.day_cycle.is_none() {
             let tbl = DayCycleTable::load(root);
             self.original_day_cycle = Some(tbl.clone());
@@ -437,7 +437,7 @@ impl LightState {
         self.selected = 0;
         self.undo.clear();
         self.undo_open = false;
-        self.load_saved(root, level);
+        self.load_saved(&drafts.project(root, level));
         // Auto-select the lighting tab that this level actually uses in-game
         let uses_24h = crate::ui::panels::level_kind::level_kind(level).map(|k| k.uses_24h).unwrap_or(false);
         self.tab = if uses_24h { 1 } else { 0 };
@@ -458,9 +458,9 @@ impl LightState {
         n
     }
 
-    pub fn save_day_cycle(&self, root: &Path) {
-        let (Some(cur), Some(orig)) = (&self.day_cycle, &self.original_day_cycle) else { return };
-        let path = root.join("editor_projects").join("day_cycle.json");
+    /// The changed day and night colours as `day_cycle.json` has them; `None` before they are loaded.
+    pub fn day_cycle_entries(&self) -> Option<Vec<serde_json::Value>> {
+        let (Some(cur), Some(orig)) = (&self.day_cycle, &self.original_day_cycle) else { return None };
         let mut entries = Vec::new();
         for (p, op) in cur.presets.iter().zip(orig.presets.iter()) {
             for ph in 0..4 {
@@ -479,6 +479,12 @@ impl LightState {
                 }
             }
         }
+        Some(entries)
+    }
+
+    pub fn save_day_cycle(&self, root: &Path) {
+        let Some(entries) = self.day_cycle_entries() else { return };
+        let path = root.join("editor_projects").join("day_cycle.json");
         if entries.is_empty() {
             let _ = std::fs::remove_file(&path);
             return;
@@ -673,10 +679,7 @@ impl LightState {
             .collect()
     }
 
-    fn load_saved(&mut self, root: &Path, level: &str) {
-        let path = root.join("editor_projects").join(format!("{level}.json"));
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    fn load_saved(&mut self, doc: &serde_json::Value) {
         let Some(arr) = doc.get("lights").and_then(|v| v.as_array()) else { return };
         for item in arr {
             let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");

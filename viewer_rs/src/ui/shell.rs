@@ -3,6 +3,7 @@
 //! their own modules; the shell only decides where they live and how to reach
 //! any project resource from anywhere.
 
+use crate::ui::panels::editor::play_spot::PlaySpot;
 use std::collections::{BTreeMap, HashSet};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
@@ -59,7 +60,7 @@ impl ViewerApp {
             Target::Audio(n) => self.open_audio(n),
             Target::Area(n) => self.open_area(n),
             Target::Level(n) => {
-                self.panels.editor.request(n);
+                self.panels.editor.request(&self.dirs.root, n);
                 self.go(Section::Editor);
             }
             Target::Command(id) => {
@@ -93,13 +94,18 @@ impl Target {
 /// Every action reachable from the command palette: (id, title, shortcut).
 pub fn commands() -> Vec<(String, String, &'static str)> {
     let mut out: Vec<(String, String, &'static str)> = vec![
-        ("save".into(), "Save level".into(), "Ctrl+S"),
-        ("saveall".into(), "Save all open edits".into(), "Ctrl+Shift+S"),
+        ("save".into(), "Save this page".into(), "Ctrl+S"),
+        ("saveall".into(), "Save everything".into(), "Ctrl+Shift+S"),
         ("undo".into(), "Undo".into(), "Ctrl+Z"),
         ("redo".into(), "Redo".into(), "Ctrl+Y"),
         ("revert".into(), "Revert every change in the open level".into(), ""),
-        ("export".into(), "Export mod".into(), ""),
+        ("export".into(), "Export for 3DS or emulator now".into(), ""),
+        ("changes".into(), "See my changes".into(), ""),
+        ("projects".into(), "Projects: switch or start a new one".into(), ""),
+        ("addmod".into(), "Add someone else's mod".into(), ""),
+        ("sharemod".into(), "Share with other modders".into(), ""),
         ("play".into(), "Play in emulator".into(), ""),
+        ("play_title".into(), "Play from the title screen".into(), ""),
         ("project".into(), "Toggle project dock".into(), "Ctrl+B"),
         ("output".into(), "Toggle output dock".into(), "Ctrl+J"),
         ("folder".into(), "Open project folder".into(), ""),
@@ -127,6 +133,9 @@ impl ViewerApp {
             Section::Monsters => crate::ui::panels::monsters::undo_active(self),
             Section::Quests => crate::ui::panels::quests::undo_active(self),
             Section::Titles => crate::ui::panels::titles::undo_active(self),
+            Section::Shops => self.panels.shops.step(true),
+            Section::Skills => self.panels.skills.step(true),
+            Section::Recipes => self.panels.recipes.step(true),
             Section::Tables => crate::ui::panels::tables::undo_active(self),
             Section::Layouts => self.panels.layouts.undo_action(),
             Section::Dialogues => self.panels.dialogues.undo_action(),
@@ -141,6 +150,9 @@ impl ViewerApp {
             Section::Monsters => crate::ui::panels::monsters::redo_active(self),
             Section::Quests => crate::ui::panels::quests::redo_active(self),
             Section::Titles => crate::ui::panels::titles::redo_active(self),
+            Section::Shops => self.panels.shops.step(false),
+            Section::Skills => self.panels.skills.step(false),
+            Section::Recipes => self.panels.recipes.step(false),
             Section::Tables => crate::ui::panels::tables::redo_active(self),
             Section::Layouts => self.panels.layouts.redo_action(),
             Section::Dialogues => self.panels.dialogues.redo_action(),
@@ -153,6 +165,11 @@ impl ViewerApp {
             Section::Editor => self.panels.editor.can_undo(),
             Section::Items => self.panels.items.can_undo(),
             Section::Monsters => self.panels.monsters.can_undo(),
+            Section::Quests => self.panels.quests.can_undo(),
+            Section::Titles => self.panels.titles.can_undo(),
+            Section::Shops => self.panels.shops.can_undo(),
+            Section::Skills => self.panels.skills.can_undo(),
+            Section::Recipes => self.panels.recipes.can_undo(),
             Section::Tables => crate::ui::panels::tables::can_undo_active(self),
             Section::Layouts => self.panels.layouts.can_undo(),
             Section::Dialogues => self.panels.dialogues.can_undo(),
@@ -165,6 +182,11 @@ impl ViewerApp {
             Section::Editor => self.panels.editor.can_redo(),
             Section::Items => self.panels.items.can_redo(),
             Section::Monsters => self.panels.monsters.can_redo(),
+            Section::Quests => self.panels.quests.can_redo(),
+            Section::Titles => self.panels.titles.can_redo(),
+            Section::Shops => self.panels.shops.can_redo(),
+            Section::Skills => self.panels.skills.can_redo(),
+            Section::Recipes => self.panels.recipes.can_redo(),
             Section::Tables => crate::ui::panels::tables::can_redo_active(self),
             Section::Layouts => self.panels.layouts.can_redo(),
             Section::Dialogues => self.panels.dialogues.can_redo(),
@@ -172,75 +194,230 @@ impl ViewerApp {
         }
     }
 
-    /// File > Save All: the open level, table and script, each through its own save path.
-    pub fn save_all(&mut self) {
+    /// Ctrl+S: writes the edits of a page into the mod.
+    pub fn save_page(&mut self, section: Section) {
+        use crate::ui::panels as pages;
         let root = self.dirs.root.clone();
-        let mut saved: Vec<&str> = Vec::new();
-        if !self.panels.editor.unsaved_levels().is_empty() {
-            self.panels.editor.save_all_levels(&root);
-            saved.push("levels");
-        }
-        if self.panels.items.modified_cells() > 0 {
-            crate::ui::panels::items::save_active(self);
-            saved.push("items");
-        }
-        if self.panels.monsters.modified_cells() > 0 {
-            crate::ui::panels::monsters::save_active(self);
-            saved.push("monsters");
-        }
-        if self.panels.tables.modified_cells() > 0 {
-            crate::ui::panels::tables::save_active(self);
-            saved.push("table");
-        }
-        if self.panels.dialogues.dirty_count() > 0 {
+        let mut saved = false;
+        // dialogue lines are also edited next to a level's characters and in the quest list
+        if matches!(section, Section::Dialogues | Section::Editor | Section::Quests) && self.panels.dialogues.dirty_count() > 0 {
             let mut panel = std::mem::take(&mut self.panels.dialogues);
             panel.save_open_bank(self);
             self.panels.dialogues = panel;
-            saved.push("dialogues");
+            saved = true;
         }
-        if self.panels.layouts.edited_panes() > 0 {
-            crate::ui::panels::layouts::save_active(self);
-            saved.push("layout");
+        match section {
+            Section::Editor if self.panels.editor.level_open() => {
+                self.panels.editor.save_to_mod(&root);
+                saved = true;
+                if let Some(e) = self.panels.editor.save_error() {
+                    self.status = e;
+                    return;
+                }
+            }
+            Section::Items if self.panels.items.has_unsaved() => {
+                pages::items::save_active(self);
+                saved = true;
+            }
+            Section::Monsters if self.panels.monsters.has_unsaved() => {
+                pages::monsters::save_active(self);
+                saved = true;
+            }
+            Section::Tables if self.panels.tables.has_unsaved() => {
+                pages::tables::save_active(self);
+                saved = true;
+            }
+            Section::Quests if self.panels.quests.has_unsaved() => {
+                pages::quests::save_active(self);
+                saved = true;
+            }
+            Section::Recipes if self.panels.recipes.has_unsaved() => {
+                pages::recipes::save_active(self);
+                saved = true;
+            }
+            Section::Titles if self.panels.titles.has_unsaved() => {
+                pages::titles::save_active(self);
+                saved = true;
+            }
+            Section::Shops if self.panels.shops.has_unsaved() => {
+                pages::shops::save_active(self);
+                saved = true;
+            }
+            Section::Skills if self.panels.skills.has_unsaved() => {
+                pages::skills::save_active(self);
+                saved = true;
+            }
+            Section::Layouts if self.panels.layouts.edited_panes() > 0 => {
+                pages::layouts::save_active(self);
+                saved = true;
+            }
+            Section::Scripts if self.panels.scripts.is_dirty() => {
+                pages::scripts::save_active(self);
+                saved = true;
+            }
+            _ => {}
         }
-        if self.panels.scripts.is_dirty() {
-            crate::ui::panels::scripts::save_active(self);
-            saved.push("script");
+        self.status = if saved { "Saving to the mod\u{2026}".into() } else { "Nothing to save on this page".into() };
+    }
+
+    /// File > Save All: every level and page with edits, into the mod.
+    pub fn save_all(&mut self) {
+        if self.not_in_mod().is_empty() {
+            self.status = "Nothing to save".into();
+            return;
         }
-        if self.panels.quests.has_unsaved() {
-            crate::ui::panels::quests::save_active(self);
-            saved.push("quests");
+        let root = self.dirs.root.clone();
+        self.panels.editor.save_levels_to_mod(&root);
+        self.panels.dialogues.save_all_banks(&root);
+        for section in [Section::Items, Section::Monsters, Section::Tables, Section::Layouts, Section::Scripts, Section::Quests, Section::Recipes, Section::Titles, Section::Shops, Section::Skills] {
+            self.save_page(section);
         }
-        if self.panels.recipes.has_unsaved() {
-            crate::ui::panels::recipes::save_active(self);
-            saved.push("recipes");
+        self.status = self.panels.editor.save_error().unwrap_or_else(|| "Saving everything to the mod\u{2026}".into());
+    }
+
+    /// A save of this page is running, so a new one has to wait.
+    fn page_busy(&self, section: Section) -> bool {
+        let p = &self.panels;
+        if self.changes.writing() {
+            return true;
         }
-        if self.panels.titles.has_unsaved() {
-            crate::ui::panels::titles::save_active(self);
-            saved.push("titles");
+        match section {
+            Section::Dialogues | Section::Editor => p.dialogues.saving(),
+            Section::Items => p.items.saving(),
+            Section::Monsters => p.monsters.saving(),
+            Section::Tables => p.tables.saving(),
+            Section::Quests => p.quests.saving() || p.dialogues.saving(),
+            Section::Recipes => p.recipes.saving(),
+            Section::Titles => p.titles.saving(),
+            Section::Shops => p.shops.saving(),
+            Section::Skills => p.skills.saving(),
+            Section::Layouts => p.layouts.saving(),
+            Section::Scripts => p.scripts.saving(),
+            _ => false,
         }
-        self.status = if saved.is_empty() {
-            "nothing to save".into()
+    }
+
+    /// Export the mod, and with `play` boot it. Edits the mod does not have yet are asked about first.
+    /// Play starts where the open level is being edited.
+    pub fn start_run(&mut self, play: bool) {
+        if play && self.panels.playtest.starts_in_level() {
+            self.play_here();
         } else {
-            format!("saving {}\u{2026}", saved.join(", "))
+            self.start_run_at(play, None);
+        }
+    }
+
+    /// `at`: the spot the game starts at, or the title screen.
+    pub fn start_run_at(&mut self, play: bool, mut at: Option<PlaySpot>) {
+        if play && !self.panels.playtest.running() && !self.quit.open() {
+            let Some(crate::ui::play_needs::Run::Play(back)) = self.play_waits(crate::ui::play_needs::Run::Play(at)) else { return };
+            at = back;
+        }
+        // the level stays in front; the page with the log is only needed for the rest and when something goes wrong
+        if at.is_none() {
+            self.go(Section::Playtest);
+        }
+        self.panels.playtest.show_run();
+        if self.panels.playtest.running() || self.quit.open() {
+            return;
+        }
+        if let Some(at) = &at {
+            self.status = format!("Starting the game in {}\u{2026}", at.label);
+        }
+        self.panels.playtest.start_at = at;
+        let (busy, unsaved) = (self.saving(), !self.not_in_mod().is_empty());
+        if self.quit.ask_before_run(play, busy, unsaved) {
+            self.panels.playtest.start_export(&self.dirs.root.clone(), play);
+        }
+    }
+
+    /// A save (or build) is still running on a worker thread.
+    pub fn saving(&self) -> bool {
+        let p = &self.panels;
+        self.changes.writing()
+            || p.editor.saving()
+            || p.items.saving()
+            || p.monsters.saving()
+            || p.tables.saving()
+            || p.dialogues.saving()
+            || p.layouts.saving()
+            || p.scripts.saving()
+            || p.quests.saving()
+            || p.recipes.saving()
+            || p.titles.saving()
+            || p.shops.saving()
+            || p.skills.saving()
+            || self.making_shopkeeper()
+    }
+
+    /// Picks up finished saves of every page; a page itself only does that while it is shown.
+    pub fn poll_saves(&mut self, ctx: &egui::Context) {
+        use crate::ui::panels as pages;
+        pages::editor::poll_jobs(self, ctx);
+        if let Some(status) = self.panels.editor.poll_map_job() {
+            self.status = status;
+        }
+        self.panels.items.poll_save();
+        self.panels.monsters.poll_save();
+        self.panels.tables.poll_save();
+        self.panels.dialogues.poll_save(ctx);
+        pages::layouts::poll_save(self, ctx);
+        pages::scripts::poll_job(self, ctx);
+        self.panels.quests.poll_save();
+        self.panels.recipes.poll_save();
+        self.panels.titles.poll_save();
+        if self.panels.shops.poll_save() {
+            self.panels.items.reread(&self.dirs);
+        }
+        self.panels.skills.poll_save();
+    }
+
+    /// Edits whose save did not work, with the reason.
+    pub fn save_errors(&self) -> Vec<String> {
+        let levels = self.panels.editor.save_error().map(|e| format!("Levels: {e}"));
+        levels.into_iter().chain(self.page_errors()).collect()
+    }
+
+    /// The same without the levels.
+    fn page_errors(&self) -> Vec<String> {
+        let p = &self.panels;
+        let mut out = Vec::new();
+        let mut add = |page: &str, unsaved: bool, error: Option<String>| {
+            if unsaved && let Some(e) = error {
+                out.push(format!("{page}: {e}"));
+            }
         };
+        let own = |e: Option<&str>| e.map(str::to_owned);
+        add("Items", p.items.has_unsaved(), own(p.items.save_error()));
+        add("Monsters", p.monsters.has_unsaved(), own(p.monsters.save_error()));
+        add("Tables", p.tables.has_unsaved(), own(p.tables.save_error()));
+        add("Dialogues", p.dialogues.unsaved_lines() > 0, own(p.dialogues.save_error()));
+        // a layout that is in the mod has no edited panes left
+        add("Layout", p.layouts.edited_panes() > 0, Some(p.layouts.save_error()));
+        add("Script", p.scripts.is_dirty(), p.scripts.save_error());
+        add("Quests", p.quests.has_unsaved(), own(p.quests.save_error()));
+        add("Recipes", p.recipes.has_unsaved(), own(p.recipes.save_error()));
+        add("Titles", p.titles.has_unsaved(), own(p.titles.save_error()));
+        add("Shops", p.shops.has_unsaved(), own(p.shops.save_error()));
+        add("Skills", p.skills.has_unsaved(), own(p.skills.save_error()));
+        out
     }
 
     pub fn run_command(&mut self, id: &str) {
         let root = self.dirs.root.clone();
         match id {
-            "save" => self.panels.editor.save_current(&root),
+            "save" => self.save_page(self.section),
             "saveall" => self.save_all(),
             "undo" => self.undo_active(),
             "redo" => self.redo_active(),
             "revert" => self.panels.editor.revert_all(),
-            "export" => {
-                self.go(Section::Playtest);
-                self.panels.playtest.open_export(&root);
-            }
-            "play" => {
-                self.go(Section::Playtest);
-                self.panels.playtest.open_play(&root);
-            }
+            "export" => self.start_run(false),
+            "changes" => self.show_changes(),
+            "projects" => self.show_projects(),
+            "addmod" => self.add_mod(),
+            "sharemod" => self.share_mod(),
+            "play" => self.start_run(true),
+            "play_title" => self.start_run_at(true, None),
             "project" => {
                 let section = self.section;
                 self.shell.toggle_project(section);
@@ -250,6 +427,7 @@ impl ViewerApp {
                 let _ = std::process::Command::new("explorer").arg(&root).spawn();
             }
             "tour" => self.tour.start(),
+            "setup" if dqxi_formats::projects::is_linked(&self.dirs.root) => self.status = "The setup belongs to the main project: open it with File > Projects".into(),
             "setup" => self.setup.start(),
             _ => {
                 if let Some(tool) = id.strip_prefix("tool:") {
@@ -262,43 +440,55 @@ impl ViewerApp {
         }
     }
 
+    /// Everything Play and Export would leave out: unsaved edits, and levels that are only saved as a draft.
+    pub fn not_in_mod(&self) -> Vec<String> {
+        let mut out = self.unsaved();
+        out.extend(self.panels.editor.only_drafts());
+        out
+    }
+
     /// Everything with edits that are not on disk yet.
     pub fn unsaved(&self) -> Vec<String> {
         let mut out = Vec::new();
-        for (id, n) in self.panels.editor.unsaved_levels() {
-            out.push(format!("Level {id}: {n} node(s) changed, not saved"));
+        for (id, _) in self.panels.editor.unsaved_levels() {
+            let parts = self.panels.editor.unsaved_parts(&id);
+            let what = if parts.is_empty() { "changes not saved".into() } else { format!("{} changed, not saved", parts.join(", ")) };
+            out.push(format!("{}: {what}", crate::ui::panels::level_kind::readable_level(&id, false)));
+        }
+        if let Some((id, what)) = self.panels.editor.unsaved_details() {
+            out.push(format!("{}: {} not saved", crate::ui::panels::level_kind::readable_level(&id, false), what.join(", ")));
         }
         let panes = self.panels.layouts.edited_panes();
         if panes > 0 {
             out.push(format!("Layout {}: {panes} pane(s) edited, not written to the mod", self.panels.layouts.name_of_selected_layout(self.data.as_deref())));
         }
-        let lines = self.panels.dialogues.dirty_count();
+        let lines = self.panels.dialogues.unsaved_lines();
         if lines > 0 {
             out.push(format!("Dialogues: {lines} edited line(s), not written to the mod"));
         }
         if self.panels.scripts.is_dirty() {
             out.push("Script: edits not compiled to the mod".to_string());
         }
-        let item_cells = self.panels.items.modified_cells();
-        if item_cells > 0 {
-            out.push(format!("Items: {item_cells} modified field(s), not written to the mod"));
-        }
-        let monster_cells = self.panels.monsters.modified_cells();
-        if monster_cells > 0 {
-            out.push(format!("Monsters: {monster_cells} modified field(s), not written to the mod"));
-        }
-        let cells = self.panels.tables.modified_cells();
-        if cells > 0 {
-            out.push(format!("Tables: {cells} modified cell(s), not written to the mod"));
+        // no counts: the pages count what differs from the original game, saved or not
+        for (page, unsaved) in [("Items", self.panels.items.has_unsaved()), ("Monsters", self.panels.monsters.has_unsaved()), ("Tables", self.panels.tables.has_unsaved())] {
+            if unsaved {
+                out.push(format!("{page}: edits not written to the mod"));
+            }
         }
         if self.panels.quests.has_unsaved() {
-            out.push(format!("Quests: {} modified field(s), not written to the mod", self.panels.quests.modified_cells()));
+            out.push("Quests: edits not written to the mod".into());
         }
         if self.panels.recipes.has_unsaved() {
             out.push(format!("Recipes: {} modified recipe(s) / book(s), not written to the mod", self.panels.recipes.modified_count()));
         }
         if self.panels.titles.has_unsaved() {
-            out.push(format!("Titles: {} modified field(s), not written to the mod", self.panels.titles.modified_cells()));
+            out.push("Titles: edits not written to the mod".into());
+        }
+        if self.panels.shops.has_unsaved() {
+            out.push("Shops: edits not written to the mod".into());
+        }
+        if self.panels.skills.has_unsaved() {
+            out.push("Skills: edits not written to the mod".into());
         }
         out
     }
@@ -386,8 +576,22 @@ const SCOPES: [(&str, &str); 9] = [
     ("area", "Areas"),
 ];
 
+#[derive(Clone, Copy)]
+enum Save {
+    Page(Section),
+    All,
+}
+
 #[derive(Default)]
 pub struct Shell {
+    /// Ctrl+S / Ctrl+Shift+S was pressed (see `save_when_due`)
+    save_due: Option<Save>,
+    /// the field to put the cursor back into after a save
+    typed_in: Option<egui::Id>,
+    /// a save the user asked for is running; its result goes to the status line
+    save_running: bool,
+    /// that save writes a level
+    level_save: bool,
     pub show_project: bool,
     project_per_ws: [bool; 6],
     project_scope: ProjectScope,
@@ -1487,6 +1691,16 @@ fn palette_row(ui: &mut egui::Ui, hit: &Hit, selected: bool, scroll_to: bool) ->
     response
 }
 
+impl Shell {
+    /// The search box with nothing but levels, for whatever needs an open one.
+    pub fn pick_level(&mut self) {
+        self.palette_open = true;
+        self.palette_scope = "level";
+        self.palette_query.clear();
+        self.palette_sig = usize::MAX;
+    }
+}
+
 /// Opens the one search box in a scope ("" = everything, "text" = game text).
 fn open_palette(shell: &mut Shell, app: &ViewerApp, scope: &'static str) {
     shell.palette_open = true;
@@ -1688,12 +1902,11 @@ fn menu_check(ui: &mut egui::Ui, label: &str, keys: &str, checked: bool) -> bool
 }
 
 pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
-    let in_editor = app.section == Section::Editor;
     ui.horizontal(|ui| {
         let (logo_rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
         crate::ui::widgets::paint_app_logo(ui.painter(), logo_rect);
         ui.add_space(4.0);
-        crate::ui::widgets::menu_button(ui, "file", "File", 238.0, |ui| {
+        crate::ui::widgets::menu_button(ui, "file", "File", 280.0, |ui| {
             if menu_item(ui, "Search or open\u{2026}", "Ctrl+P", true) {
                 open_palette(shell, app, "");
                 ui.close();
@@ -1705,21 +1918,39 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
                 shell.palette_selected = 0;
                 ui.close();
             }
-            if menu_item(ui, "Save", "Ctrl+S", in_editor) {
-                app.panels.editor.save_current(&app.dirs.root.clone());
-                ui.close();
-            }
-            if menu_item(ui, "Save All", "Ctrl+Shift+S", !app.unsaved().is_empty()) {
-                app.save_all();
+            use crate::ui::widgets::menu_row_about as entry;
+            if entry(ui, "Projects\u{2026}", "Switch to another mod or start a new one", "", true) {
+                app.show_projects();
                 ui.close();
             }
             ui.separator();
-            if menu_item(ui, "Export mod\u{2026}", "", true) {
-                let root = app.dirs.root.clone();
-                app.go(Section::Playtest);
-                app.panels.playtest.open_export(&root);
+            if entry(ui, "Save this page", "Puts what you changed here into your mod", "Ctrl+S", app.section.saves()) {
+                shell.save_due = Some(Save::Page(app.section));
                 ui.close();
             }
+            if entry(ui, "Save everything", "The same for all pages and levels at once", "Ctrl+Shift+S", !app.not_in_mod().is_empty()) {
+                shell.save_due = Some(Save::All);
+                ui.close();
+            }
+            if entry(ui, "See my changes\u{2026}", "Everything your mod changes, with Undo", "", true) {
+                app.show_changes();
+                ui.close();
+            }
+            ui.separator();
+            if entry(ui, "Export for 3DS or emulator\u{2026}", "Makes the files that are needed to play your mod", "", true) {
+                app.go(Section::Playtest);
+                app.panels.playtest.show_run();
+                ui.close();
+            }
+            if entry(ui, "Share with other modders\u{2026}", "Makes a small .zip to add in their DQXI Studio", "", true) {
+                app.share_mod();
+                ui.close();
+            }
+            if entry(ui, "Add someone else's mod\u{2026}", "Brings their changes into your mod", "", true) {
+                app.add_mod();
+                ui.close();
+            }
+            ui.separator();
             if menu_item(ui, "Open project folder", "", true) {
                 let _ = std::process::Command::new("explorer").arg(&app.dirs.root).spawn();
                 ui.close();
@@ -1798,7 +2029,7 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
                 app.tour.start();
                 ui.close();
             }
-            if menu_item(ui, "Setup wizard", "", true) {
+            if menu_item(ui, "Setup wizard", "", !dqxi_formats::projects::is_linked(&app.dirs.root)) {
                 app.setup.start();
                 ui.close();
             }
@@ -1825,70 +2056,48 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
                 ui.label(theme::faint_label(format!("DQXI Studio {}", crate::updates::VERSION)));
             });
         });
-        ui.add_space(16.0);
-        // workspace tabs
-        let current = app.section.workspace();
-        for ws in WORKSPACES {
-            let selected = ws == current;
-            let title = ws.title();
-            let galley = ui.painter().layout_no_wrap(
-                title.to_string(),
-                egui::FontId::proportional(12.5),
-                if selected { theme::ACCENT } else { theme::TEXT_DIM },
-            );
-            let w = (galley.size().x + 18.0).max(54.0);
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(w, 26.0), egui::Sense::click());
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if ui.is_rect_visible(rect) {
-                if selected {
-                    ui.painter().rect_filled(rect, 6.0, Color32::from_rgba_unmultiplied(255, 255, 255, 11));
-                    ui.painter().line_segment(
-                        [Pos2::new(rect.left() + 8.0, rect.bottom() - 1.0), Pos2::new(rect.right() - 8.0, rect.bottom() - 1.0)],
-                        Stroke::new(2.0, theme::ACCENT),
-                    );
-                } else if response.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, theme::BG_HOVER);
-                }
-                let ink = if selected {
-                    theme::ACCENT
-                } else if response.hovered() {
-                    theme::TEXT
-                } else {
-                    theme::TEXT_DIM
-                };
-                let draw_g = ui.painter().layout_no_wrap(title.to_string(), egui::FontId::proportional(12.5), ink);
-                ui.painter().galley(
-                    Pos2::new(rect.center().x - draw_g.size().x * 0.5, rect.center().y - draw_g.size().y * 0.5),
-                    draw_g,
-                    ink,
-                );
-            }
-            if response.clicked() && !selected {
-                app.go(ws.sections()[0]);
-            }
-        }
+        // the menus are commands, the categories are places: a line and a framed strip with icons keep them apart
+        ui.add_space(8.0);
+        crate::ui::icons::vsep(ui);
+        ui.add_space(8.0);
+        workspace_strip(app, ui);
         // what is left after the menus and workspace tabs: the right-hand tools shrink instead of
         // drawing over the tabs in a narrow window (search and Quick Open stay on Ctrl+P / the Home page)
         let room = ui.available_width();
         let (show_search, show_quick, show_version, short_version) = (room > 640.0, room > 500.0, room > 300.0, room < 760.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::ui::widgets::btn_primary(ui, "Play", Some(Icon::Play), None, true)
-                .on_hover_text("Validate, export Luma, and boot Azahar with the mod applied")
+            let place = app.panels.editor.open_place();
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.menu_button("\u{25BC}", |ui| {
+                let here = place.as_ref().map_or("Where I am editing (no level open)".to_string(), |p| format!("Where I am editing: {p}"));
+                if ui.add_enabled(place.is_some(), egui::Button::new(here)).clicked() {
+                    app.play_here();
+                    ui.close();
+                }
+                if ui.button("Title screen").clicked() {
+                    app.start_run_at(true, None);
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text("Choose where the game starts");
+            let starting = app.panels.playtest.running();
+            let tip = match place.filter(|_| app.panels.playtest.starts_in_level()) {
+                Some(p) => format!("Starts the game with your mod in {p}: next to the selected object, or where the view points"),
+                None => "Starts the game with your mod at the title screen. With a level open in the Level Editor it starts there".into(),
+            };
+            if crate::ui::widgets::btn_primary(ui, if starting { "Starting\u{2026}" } else { "Play" }, Some(Icon::Play), None, !starting)
+                .on_hover_text(tip)
                 .clicked()
             {
-                let root = app.dirs.root.clone();
-                app.go(Section::Playtest);
-                app.panels.playtest.open_play(&root);
+                app.start_run(true);
             }
+            ui.spacing_mut().item_spacing.x = 8.0;
             if crate::ui::widgets::btn_secondary(ui, "Export", None, true)
                 .on_hover_text("Validate the mod workspace, then write the selected target")
                 .clicked()
             {
-                let root = app.dirs.root.clone();
-                app.go(Section::Playtest);
-                app.panels.playtest.open_export(&root);
+                app.start_run(false);
             }
             // one search box: opens anything by name, or finds words in game text (Tab picks where to look)
             shell.palette_anchor = None;
@@ -1904,6 +2113,41 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// Home, World, Assets… as one framed switch; the open one is raised.
+fn workspace_strip(app: &mut ViewerApp, ui: &mut egui::Ui) {
+    const H: f32 = 28.0;
+    let current = app.section.workspace();
+    let font = egui::FontId::proportional(12.5);
+    // in a narrow window the names alone have to do
+    let icon_w = if ui.ctx().content_rect().width() > 1200.0 { 19.0 } else { 0.0 };
+    let widths = WORKSPACES.map(|ws| ui.painter().layout_no_wrap(ws.title().to_string(), font.clone(), theme::TEXT).size().x + icon_w + 20.0);
+    let (strip, _) = ui.allocate_exact_size(Vec2::new(widths.iter().sum::<f32>() + 4.0, H), egui::Sense::hover());
+    ui.painter().rect(strip, 7.0, theme::BG, Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+    let mut left = strip.left() + 2.0;
+    for (ws, w) in WORKSPACES.into_iter().zip(widths) {
+        let rect = egui::Rect::from_min_size(Pos2::new(left, strip.top() + 2.0), Vec2::new(w, H - 4.0));
+        left += w;
+        let selected = ws == current;
+        let response = ui.interact(rect, ui.scope_id().with(("workspace", ws.title())), egui::Sense::click());
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if selected {
+            ui.painter().rect(rect, 5.0, theme::BG_HOVER, Stroke::new(1.0, theme::BORDER_LIGHT), egui::StrokeKind::Inside);
+        } else if response.hovered() {
+            ui.painter().rect_filled(rect, 5.0, theme::BG_RAISED);
+        }
+        let ink = if selected { theme::ACCENT } else { theme::TEXT };
+        if icon_w > 0.0 {
+            ws.sections()[0].paint_icon(ui.painter(), Pos2::new(rect.left() + 16.0, rect.center().y), ink);
+        }
+        ui.painter().text(Pos2::new(rect.left() + 10.0 + icon_w, rect.center().y), egui::Align2::LEFT_CENTER, ws.title(), font.clone(), ink);
+        if response.clicked() && !selected {
+            app.go(ws.sections()[0]);
+        }
+    }
 }
 
 /// The top bar's search box: looks like a field, opens the search pop-up.
@@ -1950,6 +2194,9 @@ fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
     let response = ui.menu_button(egui::RichText::new(label).color(color), |ui| {
         ui.set_max_width(430.0);
         ui.label(theme::faint_label("Which game the whole project reads and edits"));
+        if dqxi_formats::projects::is_linked(&app.dirs.root) {
+            ui.label(theme::dim_label("All your projects share the game files. Open the main project (File > Projects) to switch or update the version."));
+        }
         let unsaved = app.unsaved();
         if !unsaved.is_empty() {
             ui.label(theme::dim_label(format!("Save or close {} unsaved document(s) first.", unsaved.len())));
@@ -1957,7 +2204,7 @@ fn version_menu(app: &mut ViewerApp, ui: &mut egui::Ui, short: bool) {
         if let Some(to) = app.versions.unfinished.clone() {
             ui.label(theme::dim_label(format!("A switch to {} was interrupted: pick it again to finish.", app.versions.label(&to))));
         }
-        let free = !busy && unsaved.is_empty();
+        let free = !busy && unsaved.is_empty() && !dqxi_formats::projects::is_linked(&app.dirs.root);
         for v in app.versions.list.clone() {
             ui.separator();
             let current = v.name == app.versions.active;
@@ -2171,20 +2418,62 @@ fn document_tabs(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
     }
 }
 
+/// Ctrl+S / Ctrl+Shift+S, also while typing. A field that is being typed in lets go of the cursor for one frame first,
+/// because some only take over what was typed then; the save follows in the next frame, or when an older one is done.
+fn save_when_due(app: &mut ViewerApp, shell: &mut Shell, ctx: &egui::Context) {
+    let ready = match shell.save_due {
+        Some(Save::All) => !app.saving(),
+        Some(Save::Page(section)) => !app.page_busy(section),
+        None => false,
+    };
+    if ready {
+        match shell.save_due.take() {
+            Some(Save::Page(section)) => app.save_page(section),
+            _ => app.save_all(),
+        }
+        shell.save_running = app.saving();
+        shell.level_save = app.panels.editor.saving();
+    } else if shell.save_running && !app.saving() {
+        shell.save_running = false;
+        let mut errors = app.page_errors();
+        if shell.level_save {
+            errors.extend(app.panels.editor.mod_save_errors());
+        }
+        app.status = if errors.is_empty() { "Saved to the mod".into() } else { format!("Saving did not work: {}", errors.join("; ")) };
+    }
+    if let Some(id) = shell.typed_in.take() {
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+    if app.quit.open() {
+        return;
+    }
+    let key = ctx.input(|i| (i.modifiers.command && i.key_pressed(egui::Key::S)).then_some(i.modifiers.shift));
+    if let Some(all) = key {
+        shell.save_due = Some(if all { Save::All } else { Save::Page(app.section) });
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            shell.typed_in = Some(id);
+        }
+        ctx.request_repaint();
+    }
+}
+
 /// Everything around the central panel. Call once per frame from `App::ui`.
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let mut shell = std::mem::take(&mut app.shell);
     shell.init(&app.dirs.root.clone());
     app.panels.editor.ensure_maps(&app.dirs.root.clone());
+    app.panels.editor.check_unsaved(&ctx, &app.dirs.root.clone());
     let now = ctx.input(|i| i.time);
     shell.record_status(now, &app.status.clone());
 
     // global shortcuts
-    let save_all = ctx.input(|i| i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::S));
-    if save_all {
-        app.save_all();
+    if app.saving() {
+        app.poll_saves(&ctx);
+        ctx.request_repaint_after(std::time::Duration::from_millis(150));
     }
+    save_when_due(app, &mut shell, &ctx);
     for target in std::mem::take(&mut app.opened) {
         let key = (target.kind(), target.name().to_string());
         shell.docs.retain(|d| (d.kind(), d.name().to_string()) != key);
@@ -2194,13 +2483,12 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         }
         shell.current_doc = Some(shell.docs.len() - 1);
     }
-    let (quick, project, output, save, undo, redo) = ctx.input(|i| {
+    let (quick, project, output, undo, redo) = ctx.input(|i| {
         let c = i.modifiers.command;
         (
             c && !i.modifiers.shift && i.key_pressed(egui::Key::P),
             c && i.key_pressed(egui::Key::B),
             c && i.key_pressed(egui::Key::J),
-            c && !i.modifiers.shift && i.key_pressed(egui::Key::S),
             c && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
             c && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
         )
@@ -2225,70 +2513,13 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     if output {
         shell.show_output = !shell.show_output;
     }
-    if !ctx.egui_wants_keyboard_input() {
-        match app.section {
-            Section::Editor => {
-                if save {
-                    let root = app.dirs.root.clone();
-                    app.panels.editor.save_current(&root);
-                }
-                if undo {
-                    app.panels.editor.undo_action();
-                }
-                if redo {
-                    app.panels.editor.redo_action();
-                }
-            }
-            Section::Items => {
-                if save {
-                    crate::ui::panels::items::save_active(app);
-                }
-                if undo {
-                    crate::ui::panels::items::undo_active(app);
-                }
-                if redo {
-                    crate::ui::panels::items::redo_active(app);
-                }
-            }
-            Section::Monsters => {
-                if save {
-                    crate::ui::panels::monsters::save_active(app);
-                }
-                if undo {
-                    crate::ui::panels::monsters::undo_active(app);
-                }
-                if redo {
-                    crate::ui::panels::monsters::redo_active(app);
-                }
-            }
-            Section::Quests => {
-                if save {
-                    crate::ui::panels::quests::save_active(app);
-                }
-                if undo {
-                    crate::ui::panels::quests::undo_active(app);
-                }
-                if redo {
-                    crate::ui::panels::quests::redo_active(app);
-                }
-            }
-            Section::Recipes => {
-                if save {
-                    crate::ui::panels::recipes::save_active(app);
-                }
-            }
-            Section::Titles => {
-                if save {
-                    crate::ui::panels::titles::save_active(app);
-                }
-                if undo {
-                    crate::ui::panels::titles::undo_active(app);
-                }
-                if redo {
-                    crate::ui::panels::titles::redo_active(app);
-                }
-            }
-            _ => {}
+    // the Tables page reads these keys itself, around its cell editor
+    if !ctx.egui_wants_keyboard_input() && app.section != Section::Tables {
+        if undo {
+            app.undo_active();
+        }
+        if redo {
+            app.redo_active();
         }
     }
 
@@ -2376,7 +2607,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     ("Ctrl+Shift+P", "Command palette"),
                     ("Ctrl+F", "Search everywhere"),
                     ("Ctrl+B / Ctrl+J", "Show or hide the Project dock / Output"),
-                    ("Ctrl+S / Ctrl+Shift+S", "Save / Save All"),
+                    ("Ctrl+S / Ctrl+Shift+S", "Save this page / everything to the mod"),
                     ("Ctrl+Z / Ctrl+Y", "Undo / Redo in the front editor"),
                     ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous section"),
                     ("Alt+Left / Mouse Back", "Go back to previous section"),

@@ -285,6 +285,10 @@ Note (new_map): `tools/new_map.py` now renames members through `tools/pack.py` (
 
 ## The `+0x1B8` "triggers" are arrival points (locators), 2026-11-21
 
+**Emulator-proven 2026-12-29:** "Continue" puts the hero at point 101 (0x65) of the level in the save's respawn record (0x6FD8), or at
+the origin without such a point. The 2D twin is container 804, field +0xC0, 36-byte records (cells at +0x10/+0x12, number at +0x19).
+Used by `dqxi_formats::start_here`.
+
 The 48-byte `+0x1B8` records (3D) and the 36-byte `+0xC0` records (2D, locator byte at +0x19, byte +0x18 = 0/2/4/6, probably the facing)
 are **arrival points**: the low byte of the 3D id word (+0x28, `0x01nn`) is the locator number that exits use. Over all exported levels, of the
 643 exits with a locator >= 4, the destination level has a record with that number 622 times (a random level: 42). The 3D and 2D records of a
@@ -309,6 +313,8 @@ the `RCommand_*` handler) and exits (`TrgMapJumpEvent`, `base.MapJumpEvent`), an
   at 0). The 108-byte `+0x240` gimmicks have it at **+0x54..+0x5C** (b014_104a pots at Y = pi/2). `tools/map_tool.py` exports both.
 * Which monsters spawn in a level: **traced, see [ENCOUNTERS.md](ENCOUNTERS.md)**. Container arrays +0x00 (88 B zones), +0x08 (136 B spawn points)
   and +0x18 (60 B areas) name encount_table rows by their u32 id at row +0x5C. Earlier searches compared only the low u16.
+* **Correction (emulator, 2026-12-29):** +0x0E is the level whose **2D map** is shown, +0x10 the one whose **3D room** (model and
+  collision) is loaded. 38 levels (`m045_002a`) have only +0x0E and are black in 3D; setting +0x10 loads the room.
 * **Room donor (data check, 2026-11-22):** `level_map` u16 at **+0x0E** (and +0x10) is the map id whose room/background a level shows
   (0xFFFF = its own). Campsites `*_3xx` point at the shared camp rooms `x001_001a..013a` (f001_301a -> 988 = x001_001a), small rooms at
   `x002_*`, story versions at their `a` level (b002_001c -> 108 = b002_001a). It agrees with all 263 sibling guesses and gives a room to 165

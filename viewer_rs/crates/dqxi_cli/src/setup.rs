@@ -182,18 +182,6 @@ pub fn status(root: &Path) -> Value {
     })
 }
 
-/// `local_paths.save(key=value)`: keeps the other keys.
-fn save_local(root: &Path, key: &str, value: &str) -> Result<(), String> {
-    let p = root.join("local_paths.json");
-    let mut data = std::fs::read_to_string(&p)
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or(json!({}));
-    data[key] = json!(value);
-    dqxi_formats::extract::write_text(&p, &(serde_json::to_string_pretty(&data).unwrap() + "\n")).map_err(|e| e.to_string())
-}
-
 fn absolute(p: &str) -> PathBuf {
     let p = PathBuf::from(p);
     std::path::absolute(&p).unwrap_or(p)
@@ -385,7 +373,7 @@ pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
                 eprintln!("{}", res["problem"].as_str().unwrap_or(""));
                 return 1;
             }
-            if let Err(e) = save_local(root, "rom", &p.to_string_lossy()) {
+            if let Err(e) = paths::set_rom(root, &p) {
                 eprintln!("{e}");
                 return 1;
             }
@@ -398,7 +386,7 @@ pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
                 eprintln!("{} has no dq11tool/ctr/formats.py; choose the folder of the translation tool checkout (the one that contains dq11tool/).", p.display());
                 return 1;
             }
-            if let Err(e) = save_local(root, "translate_root", &p.to_string_lossy()) {
+            if let Err(e) = paths::set_local(root, "translate_root", &p.to_string_lossy()) {
                 eprintln!("{e}");
                 return 1;
             }

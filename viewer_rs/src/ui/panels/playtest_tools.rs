@@ -15,7 +15,6 @@ pub struct PlaytestTools {
     msg: String,
     status: Option<serde_json::Value>,
     profile: String,
-    use_arrive: bool,
     use_monster: bool,
     use_skill: bool,
     skill: i64,
@@ -157,17 +156,13 @@ pub fn section(app: &mut ViewerApp, ui: &mut egui::Ui) {
         ui.set_min_width(ui.available_width());
         ui.label(egui::RichText::new("Test Shortcuts").size(13.5).strong().color(theme::TEXT));
         ui.label(theme::faint_label(
-            "Built into a separate test copy (build/test_mod), never modifying your mod/. Test save starts in Heliodor church.",
+            "Built into a separate test copy, your mod stays as it is. It starts where Play starts.",
         ));
         ui.add_space(6.0);
-        let arrive_txt = match &target {
-            Some((map, _pos, label)) => format!("Start next to {label} in {}", super::level_kind::readable_level(map, false)),
-            None => "Start next to selected object (select one in Level Editor)".to_string(),
-        };
-        ui.add_enabled(target.is_some(), egui::Checkbox::new(&mut t.use_arrive, arrive_txt))
-            .on_hover_text("Moves the level's arrival points in front of the object and points the church exits at the level");
-
-        let mob = crate::ui::panels::editor::monster_name(monster as u32);
+        let mut mob = crate::ui::panels::editor::monster_name(monster as u32);
+        if mob == format!("monster {monster}") {
+            mob = "the monster picked under Monsters".into(); // names not loaded yet
+        }
         ui.add_enabled(target.is_some(), egui::Checkbox::new(&mut t.use_monster, format!("Only {mob} in this level")))
             .on_hover_text("Every encounter group in this level spawns only the monster selected in the Monsters panel");
 
@@ -189,7 +184,7 @@ pub fn section(app: &mut ViewerApp, ui: &mut egui::Ui) {
         ui.add_enabled(weapon.is_some(), egui::Checkbox::new(&mut t.use_weapon, wtxt))
             .on_hover_text("Applies this weapon's field & battle model to all weapons of its kind");
 
-        let any = (t.use_arrive && target.is_some()) || (t.use_monster && target.is_some()) || t.use_skill || (t.use_weapon && weapon.is_some());
+        let any = (t.use_monster && target.is_some()) || t.use_skill || (t.use_weapon && weapon.is_some());
         let has_test_mod = t.test_built || root.join("build").join("test_mod").join("romfs").is_dir();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -198,12 +193,9 @@ pub fn section(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 .clicked()
             {
                 let mut args: Vec<String> = Vec::new();
-                if let Some((map, pos, _)) = &target {
-                    if t.use_arrive || t.use_monster {
+                if let Some((map, _, _)) = &target {
+                    if t.use_monster {
                         args.extend(["--level".into(), map.clone()]);
-                    }
-                    if t.use_arrive {
-                        args.extend(["--at".into(), format!("{},{},{}", pos[0], pos[1], pos[2] + 1.0)]);
                     }
                     if t.use_monster {
                         args.extend(["--only-monster".into(), monster.to_string()]);
@@ -233,7 +225,8 @@ pub fn section(app: &mut ViewerApp, ui: &mut egui::Ui) {
             ui.label(egui::RichText::new(&t.msg).small().color(if t.msg.starts_with("Failed") { theme::ERR } else { theme::TEXT_DIM }));
         }
     });
-    if play_test_now {
-        app.panels.playtest.start_play_test_build(&root);
+    if play_test_now && !(app.panels.playtest.starts_in_level() && app.level_cannot_play()) {
+        let at = if app.panels.playtest.starts_in_level() { app.panels.editor.play_spot(&root) } else { None };
+        app.start_test_build(at);
     }
 }

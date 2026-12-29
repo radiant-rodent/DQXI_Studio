@@ -675,6 +675,15 @@ pub(super) fn poll_job(app: &mut ViewerApp, ctx: &egui::Context) {
         lt.job_msg_kind = kind.clone();
         lt.job_msg = if res.ok { format!("Done: {}", res.summary()) } else { format!("Failed: {}", res.summary()) };
     }
+    if let Some(level) = kind.strip_prefix("events_of ") {
+        let events = app.dirs.root.join("editor_projects/events");
+        if res.ok {
+            let _ = std::fs::copy(events.join(format!("{level}.json")), events.join(format!("{level}.built.json")));
+        } else {
+            app.panels.editor.events_wait.insert(level.to_string());
+        }
+        return;
+    }
     if !res.ok {
         return;
     }
@@ -1071,15 +1080,15 @@ pub(super) fn model_import_row(p: &mut EditorPanel, ui: &mut egui::Ui, root: &st
         lt.lm_scale = 1.0;
     }
     ui.horizontal(|ui| {
-        crate::ui::file_pick::path_field(ui, "level_model_obj", &mut lt.lm_obj, "or build one from an OBJ model", "Choose the level model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::OBJ), 200.0);
+        crate::ui::file_pick::path_field(ui, "level_model_obj", &mut lt.lm_obj, "Or an OBJ model", "Choose the level model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::OBJ), 200.0);
         ui.label("scale");
         ui.add(egui::DragValue::new(&mut lt.lm_scale).speed(0.01).range(0.001..=1000.0))
             .on_hover_text("Model units to game units: 1.7 game units = adult height");
     });
     let busy = lt.job.running();
     if ui
-        .add_enabled(!busy && !lt.lm_obj.trim().is_empty(), egui::Button::new("Build model from OBJ"))
-        .on_hover_text("One mesh per material, textures from the MTL (map_Kd) or its colours (Kd), vertex colours as baked light (0.5 = unlit). Built on the Heliodor church background, the donor the game loads. Warns about roofs over the walkable area.")
+        .add_enabled(!busy && !lt.lm_obj.trim().is_empty(), egui::Button::new("Turn the OBJ into a 3D map"))
+        .on_hover_text("Pictures and colours come from the MTL file next to the OBJ. Vertex colours are used as light. You get a warning when a roof covers a place the player can walk on.")
         .clicked()
     {
         let obj = std::path::PathBuf::from(lt.lm_obj.trim());
@@ -1098,7 +1107,7 @@ pub(super) fn model_import_row(p: &mut EditorPanel, ui: &mut egui::Ui, root: &st
 }
 
 /// Levels that place each character row of a region (game_assets/maps/npc_usage.json, tools/npc_usage.py).
-pub(super) fn npc_usage(root: &std::path::Path, region: i32) -> std::collections::HashMap<usize, Vec<String>> {
+pub(crate) fn npc_usage(root: &std::path::Path, region: i32) -> std::collections::HashMap<usize, Vec<String>> {
     static CACHE: crate::data::reload_cell::ReloadCell<serde_json::Value> = crate::data::reload_cell::ReloadCell::new();
     let doc = CACHE.get_or_init(|| {
         std::fs::read_to_string(root.join("game_assets/maps/npc_usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null)

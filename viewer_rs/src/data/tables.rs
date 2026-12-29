@@ -582,6 +582,7 @@ pub struct TableDoc {
     pub schema: Option<Schema>,
     pub bytes: Vec<u8>,
     pristine: Vec<u8>,
+    saved: super::table_save::Saved,
     rows: Vec<usize>,
     pub row_size: usize,
     labels: Vec<String>,
@@ -610,6 +611,7 @@ impl TableDoc {
             rel,
             schema,
             pristine: bytes.clone(),
+            saved: Default::default(),
             bytes,
             rows: Vec::new(),
             row_size: 0,
@@ -1122,6 +1124,28 @@ impl TableDoc {
         Ok(pos)
     }
 
+    /// Overwrites the bytes at `pos` and adds `tail` at the end, as one undo step.
+    pub fn write_raw(&mut self, pos: usize, new: &[u8], tail: Vec<u8>) {
+        let Some(old) = self.bytes.get(pos..pos + new.len()).map(<[u8]>::to_vec) else { return };
+        if old == new && tail.is_empty() {
+            return;
+        }
+        self.bytes[pos..pos + new.len()].copy_from_slice(new);
+        self.bytes.extend_from_slice(&tail);
+        self.undo.push(Edit { pos, old, new: new.to_vec(), tail });
+        self.redo.clear();
+        self.refresh_labels();
+    }
+
+    /// Makes the last two undo steps one, if they changed the same bytes in place.
+    pub fn join_last(&mut self) {
+        if let [.., a, b] = &mut self.undo[..]
+            && a.pos == b.pos && a.new.len() == b.new.len() && a.tail.is_empty() && b.tail.is_empty() {
+                a.new = std::mem::take(&mut b.new);
+                self.undo.pop();
+            }
+    }
+
     /// The schema's id column, if the table has one.
     pub fn id_field(&self) -> Option<Field> {
         let name = self.schema.as_ref()?.id.clone()?;
@@ -1395,8 +1419,57 @@ impl TableDoc {
         true
     }
 
+    /// What a save of this copy writes.
+    pub fn save(&self) -> super::table_save::TableSave {
+        super::table_save::TableSave::new(&self.rel, &self.pristine, &self.bytes, &self.saved, |pos| self.cell(pos))
+    }
+
+    /// The unsaved edits, for the recovery file.
+    pub fn rescue(&self) -> Option<super::table_save::Rescue> {
+        super::table_save::Rescue::new(&self.rel, &self.pristine, &self.saved, &self.bytes)
+    }
+
+    /// Makes those edits again, as one undo step.
+    pub fn put_back(&mut self, edits: &super::table_save::Rescue) -> Result<(), String> {
+        let new = edits.onto(&self.bytes, |pos| self.cell(pos))?;
+        let old = &self.bytes;
+        if new.len() < old.len() {
+            return Err("the table is longer than it was".into());
+        }
+        let same = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = old.len() - old.iter().zip(&new).skip(same).collect::<Vec<_>>().iter().rev().take_while(|(a, b)| a == b).count();
+        self.write_raw(same, &new[same..end], new[self.bytes.len()..].to_vec());
+        Ok(())
+    }
+
+    /// The value that the byte at `pos` belongs to: a field, else a 4-byte word.
+    fn cell(&self, pos: usize) -> super::table_save::Cell {
+        let word = pos / 4 * 4..pos / 4 * 4 + 4;
+        let Some(row) = self.rows.first().and_then(|r| pos.checked_sub(*r)).map(|o| o / self.row_size.max(1)).and_then(|r| self.rows.get(r)) else {
+            return (word, true);
+        };
+        let at = |f: &Field| row + f.offset..row + f.offset + f.ty.width();
+        if let Some(f) = self.fields().iter().find(|f| at(f).contains(&pos)) {
+            return (at(f), f.ty == FieldType::Text || self.schema.is_none());
+        }
+        if self.fields().iter().any(|f| at(f).start < word.end && word.start < at(f).end) {
+            return (pos..pos + 1, false);
+        }
+        (word, true)
+    }
+
     pub fn has_changes(&self) -> bool {
         self.bytes != self.pristine
+    }
+
+    /// Edits since the last save (`has_changes` compares with the original file).
+    pub fn unsaved(&self) -> bool {
+        self.saved.misses(&self.pristine, &self.bytes)
+    }
+
+    /// Where `row` starts in `bytes`.
+    pub fn row_start(&self, row: usize) -> Option<usize> {
+        self.rows.get(row).copied()
     }
 
     /// Raw bytes for `row` in the current (possibly edited) document.
@@ -1428,7 +1501,8 @@ impl TableDoc {
 
     /// Throw away every edit and go back to the file as it is on disk.
     pub fn revert(&mut self) {
-        self.bytes.copy_from_slice(&self.pristine);
+        // new texts and lists made the copy longer
+        self.bytes.clone_from(&self.pristine);
         self.undo.clear();
         self.redo.clear();
         self.refresh_labels();
@@ -1445,14 +1519,15 @@ impl TableDoc {
 ///
 /// The game stores two kinds: UTF-16 text (dialogue and item names, often with
 /// `\x01 text \x02 reading \x03` ruby tags) and plain ASCII asset ids (`m001a`,
-/// `n_hat`, `i_use_001`). Blocks are padded to four bytes with `@`. A block of
-/// printable ASCII is an asset id; anything else is UTF-16.
+/// `n_hat`, `i_use_001`). Blocks are padded to four bytes with `@`. An id ends with one
+/// zero byte, UTF-16 with two: hiragana such as "どく" is printable ASCII byte by byte ("i0O0").
 pub fn decode_string(payload: &[u8]) -> String {
     let mut body = payload;
     while body.last() == Some(&b'@') {
         body = &body[..body.len() - 1];
     }
-    if body.ends_with(&[0, 0]) {
+    let utf16 = body.ends_with(&[0, 0]);
+    if utf16 {
         body = &body[..body.len() - 2];
     } else if body.last() == Some(&0) {
         body = &body[..body.len() - 1];
@@ -1460,7 +1535,7 @@ pub fn decode_string(payload: &[u8]) -> String {
     if body.is_empty() {
         return String::new();
     }
-    if body.iter().all(|b| (0x20..0x7F).contains(b)) {
+    if !utf16 && body.iter().all(|b| (0x20..0x7F).contains(b)) {
         return String::from_utf8_lossy(body).into_owned();
     }
     let units: Vec<u16> = body
@@ -1475,7 +1550,7 @@ pub fn decode_string(payload: &[u8]) -> String {
 }
 
 /// Drop `\x01 kanji \x02 kana \x03` ruby annotations, keeping the kanji.
-fn strip_ruby(text: &str) -> String {
+pub fn strip_ruby(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -1517,6 +1592,9 @@ mod tests {
         let text: Vec<u8> = "やくそう".encode_utf16().flat_map(|u| u.to_le_bytes()).chain([0, 0]).collect();
         assert_eq!(decode_string(&text), "やくそう");
         assert_eq!(decode_string(b"\0@@@"), "");
+        // every byte of this one is a printable letter
+        let text: Vec<u8> = "どくけしそう".encode_utf16().flat_map(|u| u.to_le_bytes()).chain([0, 0]).collect();
+        assert_eq!((decode_string(&text).as_str(), dqxi_formats::table::decode_string(&text).as_str()), ("どくけしそう", "どくけしそう"));
     }
 
     /// An item name already in English (UTF-16 that decodes to plain ASCII) must be written as UTF-16 again: the

@@ -14,35 +14,6 @@ pub fn project_root() -> PathBuf {
     crate::workspace::find().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The translation toolkit checkout; same lookup order as tools/local_paths.py.
-pub fn translate_root(root: &Path) -> PathBuf {
-    let mut cands: Vec<PathBuf> = Vec::new();
-    if let Ok(p) = std::env::var("DQXI_TRANSLATE_ROOT") {
-        cands.push(PathBuf::from(p));
-    }
-    if let Some(p) = local_paths(root).get("translate_root").and_then(|v| v.as_str()) {
-        cands.push(PathBuf::from(p));
-    }
-    cands.push(root.join("third_party").join("dq-xi-3ds-translation-tool"));
-    if let Some(parent) = root.parent() {
-        cands.push(parent.join("3DS_Translate"));
-    }
-    cands
-        .iter()
-        .find(|p| p.join("dq11tool").join("ctr").join("formats.py").is_file())
-        .cloned()
-        .unwrap_or_else(|| cands[0].clone())
-}
-
-/// `local_paths.json` in the repository root: this machine's ROM and toolkit locations.
-pub fn local_paths(root: &Path) -> serde_json::Map<String, serde_json::Value> {
-    std::fs::read_to_string(root.join("local_paths.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
-}
-
 #[derive(Clone)]
 pub struct Dirs {
     pub root: PathBuf,
@@ -67,8 +38,11 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn detect() -> Self {
-        let root = project_root();
-        let reference = translate_root(&root);
+        Self::at(project_root())
+    }
+
+    pub fn at(root: PathBuf) -> Self {
+        let reference = dqxi_formats::paths::translate(&root);
         let local = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
         let assets = root.join("game_assets");
         let choose = |new: PathBuf, old: PathBuf| {

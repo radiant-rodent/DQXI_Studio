@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use eframe::egui;
+use crate::ui::history::History;
 use serde_json::{json, Value};
 
 use super::*;
@@ -124,6 +125,80 @@ pub struct LevelEvents {
     pub(super) playing: Option<String>,
     boss: Option<BossForm>,
     confirm_delete: Option<usize>,
+    /// undo steps of the open level's events, and of the levels opened before
+    history: History<Value>,
+    histories: HashMap<String, History<Value>>,
+    /// undo steps of the level itself at the last look
+    level_steps: usize,
+}
+
+/// The events with every setting a step and a rule can have, as the editor writes them.
+fn filled(doc: &Value, steps: &Value) -> Value {
+    fn fill(list: &mut Value, steps: &Value) {
+        for s in list.as_array_mut().into_iter().flatten().filter(|s| s.is_object()) {
+            let spec = &steps[s["do"].as_str().unwrap_or("")];
+            for (k, field) in spec["fields"].as_object().into_iter().flatten() {
+                if s.get(k).is_none() {
+                    s[k] = field[1].clone();
+                }
+            }
+            for b in spec["branches"].as_array().into_iter().flatten().filter_map(|b| b.as_str()) {
+                if !s[b].is_array() {
+                    s[b] = json!([]);
+                }
+                fill(&mut s[b], steps);
+            }
+        }
+    }
+    let mut doc = doc.clone();
+    for e in doc["events"].as_array_mut().into_iter().flatten() {
+        fill(&mut e["steps"], steps);
+    }
+    for (list, conds) in [("events", "only_if"), ("conditions", "visible_if"), ("exits", "works_if")] {
+        for e in doc[list].as_array_mut().into_iter().flatten().filter(|e| !e[conds].is_array()) {
+            e[conds] = json!([]);
+        }
+    }
+    doc
+}
+
+impl LevelEvents {
+    /// Looks for an edit of the events since the last call; true if there was one. `level_steps`: undo steps of the level itself.
+    pub(super) fn note(&mut self, control: Option<egui::Id>, level_steps: usize) -> bool {
+        if level_steps > std::mem::replace(&mut self.level_steps, level_steps) {
+            self.history.clear_redo();
+        }
+        let Self { history, doc: Some(doc), .. } = self else { return false };
+        // drawing a step fills in what its file leaves out
+        let steps = self.catalog.as_ref().map_or(&Value::Null, |c| &c["steps"]);
+        if history.is_at(|d| d != doc && filled(d, steps) == filled(doc, steps)) {
+            history.settle(doc.clone());
+        }
+        history.note(|d| d == doc, || doc.clone(), control, level_steps)
+    }
+
+    /// The level's undo step after which the newest event edit was made.
+    pub(super) fn undo_at(&self) -> Option<usize> {
+        self.history.undo_at()
+    }
+
+    pub(super) fn redo_at(&self) -> Option<usize> {
+        self.history.redo_at()
+    }
+
+    pub(super) fn step(&mut self, back: bool) {
+        let Some(doc) = self.history.step(back) else { return };
+        let n = doc["events"].as_array().map_or(0, |a| a.len());
+        self.doc = Some(doc);
+        self.sel = self.sel.filter(|i| *i < n);
+        self.confirm_delete = None;
+        self.msg.clear();
+    }
+
+    /// The level's own undo went one step back or on.
+    pub(super) fn level_stepped(&mut self, level_steps: usize) {
+        self.level_steps = level_steps;
+    }
 }
 
 fn events_file(root: &std::path::Path, level: &str) -> std::path::PathBuf {
@@ -212,6 +287,7 @@ pub(super) fn scenario_changes(le: &LevelEvents) -> Vec<(i64, i64, i64, Option<V
 
 pub(super) fn poll(app: &mut ViewerApp, ctx: &egui::Context) {
     let root = app.dirs.root.clone();
+    app.panels.editor.note_events(crate::ui::history::control(ctx));
     let le = &mut app.panels.editor.level_events;
     // the doc is the project file: keep it on disk as it changes
     if !le.for_level.is_empty() && le.doc.is_some() && le.doc != le.on_disk {
@@ -434,7 +510,7 @@ fn flags_path(root: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Names the user gave to game flags (editor_projects/flags.json), shared by every level.
-pub(super) fn flag_names(root: &std::path::Path) -> BTreeMap<i64, String> {
+pub(crate) fn flag_names(root: &std::path::Path) -> BTreeMap<i64, String> {
     let mut g = FLAGS.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none() {
         let m = std::fs::read_to_string(flags_path(root))
@@ -447,7 +523,7 @@ pub(super) fn flag_names(root: &std::path::Path) -> BTreeMap<i64, String> {
     g.clone().unwrap_or_default()
 }
 
-pub(super) fn set_flag_name(root: &std::path::Path, id: i64, name: &str) {
+pub(crate) fn set_flag_name(root: &std::path::Path, id: i64, name: &str) {
     let mut m = flag_names(root);
     if name.trim().is_empty() {
         m.remove(&id);
@@ -461,7 +537,7 @@ pub(super) fn set_flag_name(root: &std::path::Path, id: i64, name: &str) {
 }
 
 /// A flag no retail script uses and no other named flag has, named `name`.
-pub(super) fn new_flag(root: &std::path::Path, name: &str) -> i64 {
+pub(crate) fn new_flag(root: &std::path::Path, name: &str) -> i64 {
     let names = flag_names(root);
     let used = flags_in_events(root);
     let id = free_flags(root).into_iter().find(|f| !names.contains_key(f) && !used.contains(f)).unwrap_or(900);
@@ -495,7 +571,7 @@ fn flags_in_events(root: &std::path::Path) -> HashSet<i64> {
 }
 
 /// game_assets/maps/free_flags.json (tools/free_flags.py): flag ids no retail script reads or writes, highest first.
-pub(super) fn free_flags(root: &std::path::Path) -> Vec<i64> {
+pub(crate) fn free_flags(root: &std::path::Path) -> Vec<i64> {
     static CACHE: crate::data::reload_cell::ReloadCell<Vec<i64>> = crate::data::reload_cell::ReloadCell::new();
     CACHE
         .get_or_init(|| {
@@ -1202,10 +1278,12 @@ fn step_fields(ui: &mut egui::Ui, ctx: &Ctx, s: &mut Value, salt: &str) -> bool 
             }
             match (kind.as_str(), k.as_str(), ty) {
                 ("shake", "power", _) => {
-                    let mut f = v.as_f64().unwrap_or(0.3) as f32;
-                    changed |= ui.add(egui::Slider::new(&mut f, 0.05..=1.0).show_value(false)).changed();
+                    let mut f = v.as_f64().unwrap_or(0.3);
+                    if ui.add(egui::Slider::new(&mut f, 0.05..=1.0).show_value(false)).changed() {
+                        *v = json!((f * 100.0).round() / 100.0);
+                        changed = true;
+                    }
                     ui.label(theme::faint_label(if f < 0.2 { "light" } else if f < 0.5 { "medium" } else { "strong" }));
-                    *v = json!((f * 100.0).round() / 100.0);
                 }
                 ("zoom", "zoom", _) => {
                     let mut z = v.as_i64().unwrap_or(28);
@@ -1355,8 +1433,10 @@ fn step_fields(ui: &mut egui::Ui, ctx: &Ctx, s: &mut Value, salt: &str) -> bool 
                 }
                 (_, _, "float") => {
                     let mut f = v.as_f64().unwrap_or(0.0);
-                    changed |= ui.add(egui::DragValue::new(&mut f).speed(0.05)).changed();
-                    *v = json!(f);
+                    if ui.add(egui::DragValue::new(&mut f).speed(0.05)).changed() {
+                        *v = json!(f);
+                        changed = true;
+                    }
                 }
                 _ => {
                     let mut n = v.as_i64().unwrap_or(0);
@@ -1499,7 +1579,7 @@ fn steps_ui(ui: &mut egui::Ui, ctx: &Ctx, steps: &mut Value, salt: &str) -> bool
         let s = &mut steps[i];
         let kind = s["do"].as_str().unwrap_or("").to_string();
         let open_id = ui.make_persistent_id(("le_step_open", salt, i));
-        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(cfg!(test)); // tests draw every setting
         let color = step_color(&kind);
         egui::Frame::new()
             .fill(if open { theme::BG_PANEL } else { theme::BG_INPUT })
@@ -1618,37 +1698,30 @@ fn steps_ui(ui: &mut egui::Ui, ctx: &Ctx, steps: &mut Value, salt: &str) -> bool
     egui::Popup::from_toggle_button_response(&add_btn)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.set_min_width(230.0);
-            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                for (gi, (group, kinds)) in STEP_GROUPS.iter().enumerate() {
-                    if gi > 0 {
-                        ui.add_space(4.0);
-                    }
-                    ui.label(theme::faint_label(*group));
-                    for k in *kinds {
-                        if ctx.steps.get(*k).is_none() {
-                            continue;
+            // side by side, so that every step is in sight without scrolling
+            ui.horizontal_top(|ui| {
+                for half in [&STEP_GROUPS[..STEP_GROUPS.len() / 2], &STEP_GROUPS[STEP_GROUPS.len() / 2..]] {
+                    ui.vertical(|ui| {
+                        ui.set_width(210.0);
+                        for (group, kinds) in half {
+                            ui.label(theme::faint_label(*group));
+                            for k in kinds.iter().filter(|k| ctx.steps.get(**k).is_some()) {
+                                let (rect, resp) = ui.allocate_exact_size(egui::vec2(210.0, 24.0), egui::Sense::click());
+                                let p = ui.painter_at(rect);
+                                if resp.hovered() {
+                                    p.rect_filled(rect, 3.0, theme::BG_HOVER);
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                p.circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 3.5, step_color(k));
+                                p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, step_label(k), egui::FontId::proportional(12.5), theme::TEXT);
+                                if resp.clicked() {
+                                    added = Some(k.to_string());
+                                    ui.close();
+                                }
+                            }
+                            ui.add_space(4.0);
                         }
-                        let w = ui.available_width().max(210.0);
-                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 24.0), egui::Sense::click());
-                        let p = ui.painter_at(rect);
-                        if resp.hovered() {
-                            p.rect_filled(rect, 3.0, theme::BG_HOVER);
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        p.circle_filled(egui::pos2(rect.left() + 10.0, rect.center().y), 3.5, step_color(k));
-                        p.text(
-                            egui::pos2(rect.left() + 20.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            step_label(k),
-                            egui::FontId::proportional(12.5),
-                            theme::TEXT,
-                        );
-                        if resp.clicked() {
-                            added = Some(k.to_string());
-                            ui.close();
-                        }
-                    }
+                    });
                 }
             });
         });
@@ -1798,10 +1871,16 @@ pub(super) fn ensure(app: &mut ViewerApp, scene: &Scene) {
         queue(le, "bg2d", "Reading 2D backdrops", "tools.level_music", vec!["bg2d-list".into(), "--mod".into(), mod_dir(&root)]);
     }
     if le.for_level != scene.id {
-        le.for_level = scene.id.clone();
+        le.note(None, 0);
+        let left = std::mem::replace(&mut le.for_level, scene.id.clone());
+        let history = std::mem::take(&mut le.history);
+        le.histories.insert(left, history);
         let doc = read_doc(&events_file(&root, &scene.id)).unwrap_or_else(empty_doc);
         // compiled into mod/ before: as recorded; never compiled: only an empty doc counts as "in the game"
         le.built = read_doc(&built_file(&root, &scene.id)).or_else(|| is_empty_doc(&doc).then(|| doc.clone()));
+        // steps from before only fit the file they were made in
+        le.history = le.histories.remove(&scene.id).filter(|h| h.is_at(|d| *d == doc)).unwrap_or_default();
+        le.level_steps = usize::MAX;
         le.on_disk = Some(doc.clone());
         le.doc = Some(doc);
         le.battle = None;
@@ -2028,7 +2107,34 @@ fn boss_form(ui: &mut egui::Ui, le: &mut LevelEvents, ctx: &Ctx) {
 }
 
 // ---------------------------------------------------------------------------------------------------- the window
-pub(super) fn open_window(app: &mut ViewerApp, sel: Option<usize>, tab: u8) {
+/// Levels with an event that turns the flag on: by a step of its own, or by winning its battle.
+pub(crate) fn levels_turning_on(root: &std::path::Path, flag: i64) -> Vec<String> {
+    fn on(v: &Value, flag: i64) -> bool {
+        match v {
+            Value::Object(o) => {
+                let is = |k: &str| o.get(k).and_then(Value::as_i64) == Some(flag);
+                let not_off = |k: &str| o.get(k).and_then(Value::as_i64) != Some(0);
+                (o.get("do").and_then(Value::as_str) == Some("set_flag") && is("flag") && not_off("value"))
+                    || (is("win_flag") && not_off("win_value"))
+                    || o.values().any(|x| on(x, flag))
+            }
+            Value::Array(a) => a.iter().any(|x| on(x, flag)),
+            _ => false,
+        }
+    }
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(root.join("editor_projects").join("events")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(level) = name.strip_suffix(".json").filter(|n| !n.ends_with(".built")) else { continue };
+        if std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| on(&v, flag)) {
+            out.push(level.to_string());
+        }
+    }
+    out.sort();
+    out
+}
+
+pub(crate) fn open_window(app: &mut ViewerApp, sel: Option<usize>, tab: u8) {
     let le = &mut app.panels.editor.level_events;
     le.window = true;
     le.tab = tab;
@@ -2250,6 +2356,7 @@ pub(super) fn window(app: &mut ViewerApp, ectx: &egui::Context, scene: &Scene) {
             }
         });
     after_ctx(le, ctx);
+    app.panels.editor.note_events(crate::ui::history::control(ectx));
     if !open {
         app.panels.editor.level_events.window = false;
     }
@@ -3193,5 +3300,27 @@ pub(crate) fn draw_badges_2d(le: &LevelEvents, level: &str, painter: &egui::Pain
                 painter.circle_filled(c, 1.4, ink);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod turning_on_tests {
+    #[test]
+    fn only_events_that_turn_the_flag_on_count() {
+        let root = std::env::temp_dir().join(format!("dqxi_turning_on_{}", std::process::id()));
+        let dir = root.join("editor_projects/events");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, text) in [
+            ("step.json", r#"{"events":[{"steps":[{"do":"if","then":[{"do":"set_flag","flag":653,"value":1}]}]}]}"#),
+            ("fight.json", r#"{"events":[{"steps":[{"do":"battle","win_flag":653}]}]}"#),
+            ("off.json", r#"{"events":[{"steps":[{"do":"set_flag","flag":653,"value":0}]}]}"#),
+            ("asks.json", r#"{"events":[{"only_if":[{"flag":653}],"steps":[]}]}"#),
+            ("step.built.json", r#"{"events":[{"steps":[{"do":"set_flag","flag":653}]}]}"#),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        let found = super::levels_turning_on(&root, 653);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, ["fight", "step"]);
     }
 }

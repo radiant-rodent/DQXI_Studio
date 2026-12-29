@@ -468,7 +468,7 @@ pub fn apply_day_cycle(doc: &Py, bg: &[u8], chara: &[u8]) -> Option<(Vec<u8>, Ve
 fn retail_models(root: &Path) -> std::path::PathBuf {
     root.join("game_data").join("romfs").join("2d").join("model")
 }
-fn effect_out(root: &Path) -> std::path::PathBuf {
+pub(crate) fn effect_out(root: &Path) -> std::path::PathBuf {
     root.join("editor_projects").join("effects2d")
 }
 fn registry_path(root: &Path) -> std::path::PathBuf {

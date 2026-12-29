@@ -253,7 +253,7 @@ fn load_mod(root: &Path, mod_dir: &Path, log: &dyn Fn(String)) -> Result<LoadedM
             log(format!("  note: ignoring unknown mod.json keys: {}", unknown.join(", ")));
         }
     } else if mod_dir.is_dir() {
-        log("  note: mod/mod.json is missing; export still works, metadata is empty".into());
+        log("  note: the mod has no name yet (it gets one when you share it)".into());
     }
 
     let romfs_root = mod_dir.join("romfs");

@@ -133,7 +133,7 @@ impl Default for MatState {
 }
 
 impl MatState {
-    pub fn ensure_loaded(&mut self, root: &Path, level: &str) {
+    pub fn ensure_loaded(&mut self, root: &Path, level: &str, drafts: &super::Drafts) {
         if self.loaded_for == level {
             return;
         }
@@ -151,7 +151,7 @@ impl MatState {
         self.undo.clear();
         self.undo_open = false;
         self.tex_cache.clear();
-        self.load_saved(root, level);
+        self.load_saved(&drafts.project(root, level));
     }
 
     pub fn select_material(&mut self, i: usize, mesh: Option<&Mesh>) {
@@ -328,10 +328,7 @@ impl MatState {
             .collect()
     }
 
-    fn load_saved(&mut self, root: &Path, level: &str) {
-        let path = root.join("editor_projects").join(format!("{level}.json"));
-        let Ok(text) = std::fs::read_to_string(&path) else { return };
-        let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    fn load_saved(&mut self, doc: &serde_json::Value) {
         let Some(arr) = doc.get("materials").and_then(|v| v.as_array()) else { return };
         for item in arr {
             let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");

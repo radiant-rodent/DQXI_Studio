@@ -127,10 +127,8 @@ pub fn generated(root: &Path, level: &str) -> bool {
 
 pub fn load(root: &Path, level: &str) -> Option<Vec<Shape>> {
     let bg = root.join("game_data/packs/3d/bg");
-    let mut names = vec![level.to_string()];
-    if level.len() > 1 {
-        names.push(format!("{}a", &level[..level.len() - 1]));
-    }
+    // many levels show another level's room, and the game takes the collision from there
+    let names = [dqxi_formats::level_write::bg_name(root, level)];
     // a collision generated from a model (tools/collision_gen.py) is what Save to mod builds on, so it is what the editor shows
     let read = |name: &str, kind: &str| {
         std::fs::read(root.join("game_assets/maps").join(name).join(format!("{name}_{kind}.generated.rcb")))

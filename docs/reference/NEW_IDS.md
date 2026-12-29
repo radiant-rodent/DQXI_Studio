@@ -111,13 +111,15 @@ this, so a code cave there runs in the emulator and crashes a console (found in 
 
 ## In DQXI Studio
 
-* **Level Editor > ⋯ > New level from this one…**: name field, a plain list of what Create level does, then
+* **Level Editor > ⋯ > New level from this one…**: a name, how the player gets there, then
   `python -m tools.table_extend editor map <level> <title>`. The level gets the name `<area>_9NNa`, the next map id,
   copies of the donor's extracted files in `game_data/` and `game_assets/maps/` under the new name (so every editor
   tool treats it like any other level), and opens. Exits list new levels first under Destination, by their title.
-* **Items / Monsters > + New …**: "Where it goes" = *New row, nothing existing changes* (default; items show
-  `N of 5 left`) or *Unused placeholder slot*. A new row runs `table_extend editor item|monster`, reopens the grown
-  tables and applies the dialog's values as unsaved edits. Disabled while the panel has unsaved edits.
+* **Items / Monsters > + New ...**: always adds a new row with its own id (`table_extend::editor_add_item|monster`) and
+  reopens the grown tables; other edits must be saved first (the window has a "Save now" button). Items fall back to one
+  of the game's empty rows only when the table is full. The windows do not mention rows or slots.
+* **Quests / Accolades > + New ...**: take the first free entry by themselves (quests: 59 and 89 only; accolades: id 0).
+  Quest 21 "A Right Riddle" has condition type 255 like the free ones but is real: do not use the type alone as the test.
 * `editor_projects/new_ids.json` lists what was added (map id, name, title, donor; item / monster rows).
 * Safety: code changes go through `tools/code_edit.py` (`mod/code/edits.json` "new_ids") and are checked with
   `tools/luma_check.py`. `export_mod.stage_member` refuses to replace a grown table with a smaller one (a panel that

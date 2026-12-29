@@ -276,6 +276,8 @@ pub struct View2D {
     zoom: f32,
     pan: egui::Vec2,
     fit: bool,
+    /// size of the canvas in the last frame
+    canvas: egui::Vec2,
     /// viewport size at the last automatic fit; a resize refits until the user pans or zooms
     fit_size: egui::Vec2,
     user_moved: bool,
@@ -400,6 +402,7 @@ impl Default for View2D {
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             fit: true,
+            canvas: egui::Vec2::ZERO,
             fit_size: egui::Vec2::ZERO,
             user_moved: false,
             pending_focus: None,
@@ -598,6 +601,18 @@ fn push_tile(stroke: &mut Vec<(usize, u16, u16)>, c: (usize, u16, u16)) {
 }
 
 fn load_sprite_table(root: &Path) -> HashMap<i32, Vec<String>> {
+    let mut all = game_sprite_table(root);
+    for o in super::shopkeeper::read(root) {
+        if let (Some(rows), Ok(id), Ok(like)) = (all.get_mut(&(o.region - 1)), usize::try_from(o.id), usize::try_from(o.like))
+            && let (true, Some(s)) = (id < rows.len(), rows.get(like).cloned())
+        {
+            rows[id] = s;
+        }
+    }
+    all
+}
+
+fn game_sprite_table(root: &Path) -> HashMap<i32, Vec<String>> {
     std::fs::read_to_string(root.join("game_assets/maps/sprites2d.json"))
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -744,11 +759,86 @@ impl View2D {
         Some((doc.level.clone(), self.selected.and_then(|i| doc.objects.get(i)).cloned()))
     }
 
+    #[cfg(test)]
+    pub fn has_grid(&self) -> bool {
+        !self.grids.is_empty()
+    }
+
+    /// The hero fits on the ground here.
+    fn free(&self, x: i64, y: i64) -> bool {
+        let ground = |g: &&CollGrid| g.depth == 0 && g.grid_type == 0;
+        let open = |x: i64| {
+            self.grids.iter().filter(ground).any(|g| {
+                let (cx, cy) = (x - g.x as i64, y - g.y as i64);
+                (0..g.w as i64).contains(&cx) && (0..g.h as i64).contains(&cy) && g.flags[cy as usize * g.w + cx as usize] & BLOCKED == 0
+            })
+        };
+        // the hero is two cells wide
+        open(x) && open(x + 1)
+    }
+
+    /// Cells that can be walked to from an arrival point. Free cells are also behind walls and around the map.
+    fn walked(&self) -> std::collections::HashSet<[i64; 2]> {
+        let objects = self.doc.as_ref().map(|d| d.objects.as_slice()).unwrap_or_default();
+        let mut walked = std::collections::HashSet::new();
+        let mut open: Vec<[i64; 2]> = objects.iter().filter(|o| !o.deleted && o.has_position && o.kind == "trigger").map(|o| [o.x as i64, o.y as i64]).filter(|c| self.free(c[0], c[1])).collect();
+        while let Some([x, y]) = open.pop() {
+            if walked.insert([x, y]) {
+                open.extend([[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]].into_iter().filter(|c| !walked.contains(c) && self.free(c[0], c[1])));
+            }
+        }
+        walked
+    }
+
+    #[cfg(test)]
+    pub fn test_walked(&self) -> std::collections::HashSet<[i64; 2]> {
+        self.walked()
+    }
+
+    /// Cell for a test run: below the selected object, else in the middle of the view. With the object's name.
+    pub fn play_cell(&self) -> Option<([usize; 2], Option<String>)> {
+        let objects = self.doc.as_ref().map(|d| d.objects.as_slice()).unwrap_or_default();
+        let chosen = self.selected.and_then(|i| objects.get(i)).filter(|o| !o.deleted && o.has_position);
+        let ground = |g: &&CollGrid| g.depth == 0 && g.grid_type == 0;
+        let want = match chosen {
+            Some(o) if o.kind == "trigger" => [o.x as i64, o.y as i64],
+            Some(o) => [o.x as i64, o.y as i64 + 2],
+            None => {
+                let middle = (self.canvas * 0.5 - self.pan) / (self.zoom.max(0.01) * 8.0);
+                [middle.x as i64, middle.y as i64]
+            }
+        };
+        let taken = |x: i64, y: i64| chosen.is_some_and(|o| o.kind != "trigger" && (o.x as i64 - x).abs() < 2 && (o.y as i64 - y).abs() < 2);
+        let far = |x: i64, y: i64, to: [i64; 2]| (x - to[0]).pow(2) + (y - to[1]).pow(2);
+        let walked = self.walked();
+        let nearest = |cells: &mut dyn Iterator<Item = [i64; 2]>| cells.filter(|c| !taken(c[0], c[1])).min_by_key(|c| (far(c[0], c[1], want), *c));
+        let best = nearest(&mut walked.iter().copied()).or_else(|| {
+            let cells = self.grids.iter().filter(ground).flat_map(|g| (0..g.h).flat_map(move |y| (0..g.w).map(move |x| [(g.x + x) as i64, (g.y + y) as i64])));
+            nearest(&mut cells.filter(|c| self.free(c[0], c[1])))
+        });
+        let [x, y] = best.unwrap_or(want);
+        Some(([x.max(0) as usize, y.max(0) as usize], chosen.map(|o| if o.label.is_empty() { o.kind.replace('_', " ") } else { o.label.clone() })))
+    }
+
     pub fn has_data(root: &Path, level: &str) -> bool {
         root.join("game_assets/maps").join(level).join("scene2d.json").is_file()
     }
 
-    pub(crate) fn ensure(&mut self, ctx: &egui::Context, root: &Path, level: &str) {
+    pub fn shows(&self, level: &str) -> bool {
+        self.loaded_for == level
+    }
+
+    /// The level as it is on disk, with the view on its middle: for a test run without the 2D view.
+    pub fn from_files(root: &Path, level: &str) -> Option<View2D> {
+        let (doc, mut grids) = load_doc(root, level)?;
+        CollGrid::enrich_from_dmap(&mut grids, root, level);
+        let size = grids.iter().fold([0, 0], |s, g| [s[0].max(g.x + g.w), s[1].max(g.y + g.h)]);
+        let mut v = View2D { loaded_for: level.into(), doc: Some(doc), grids, ..Default::default() };
+        v.pan = v.canvas * 0.5 - egui::vec2(size[0] as f32, size[1] as f32) * (v.zoom.max(0.01) * 4.0);
+        Some(v)
+    }
+
+    pub(crate) fn ensure(&mut self, ctx: &egui::Context, root: &Path, level: &str, drafts: &super::editor::Drafts) {
         if self.loaded_for != level {
             self.loaded_for = level.to_string();
             let (doc, grids) = match load_doc(root, level) {
@@ -786,11 +876,8 @@ impl View2D {
             self.undo.clear();
             self.redo.clear();
             self.drag = None;
-            // 2D edits saved earlier in the level's project file
-            let project = std::fs::read_to_string(root.join("editor_projects").join(format!("{level}.json")))
-                .ok()
-                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .unwrap_or(serde_json::Value::Null);
+            // 2D edits made earlier: unsaved ones of a level that was in the background, else the project file's
+            let project = drafts.project(root, level);
             let saved = Some(parse_objects(&project["level2d"]["objects"])).filter(|o| !o.is_empty());
             if let (Some(doc), Some(mut saved)) = (self.doc.as_mut(), saved) {
                 // projects saved before gimmicks were exported lack them: keep the retail ones
@@ -984,6 +1071,28 @@ impl View2D {
     }
 
     // -- editing ---------------------------------------------------------------------------------------------
+    /// Is the character in the 2D version of the level? `None` while that is not open.
+    pub(super) fn has_person(&self, id: i64) -> Option<bool> {
+        self.doc.as_ref().map(|d| d.objects.iter().any(|o| !o.deleted && o.kind == "actor" && o.entity_id == Some(id)))
+    }
+
+    pub(super) fn select_person(&mut self, id: i64) {
+        self.selected = self.doc.as_ref().and_then(|d| d.objects.iter().position(|o| o.kind == "actor" && o.entity_id == Some(id)));
+    }
+
+    pub(super) fn forget_sprites(&mut self) {
+        self.sprite_table = None;
+    }
+
+    /// The selected character, and the same one at this spot at other moments of the story, become another one.
+    pub(super) fn swap_person(&mut self, was: i64, new: i64) {
+        let Some(at) = self.selected.and_then(|i| self.doc.as_ref()?.objects.get(i)).filter(|o| o.entity_id == Some(was)).map(|o| (o.x, o.y)) else { return };
+        self.snapshot();
+        for o in self.objects_mut().into_iter().flatten().filter(|o| o.kind == "actor" && o.entity_id == Some(was) && (o.x, o.y) == at) {
+            o.set("entity_id", new);
+        }
+    }
+
     fn objects_mut(&mut self) -> Option<&mut Vec<Obj2D>> {
         self.doc.as_mut().map(|d| &mut d.objects)
     }
@@ -1044,6 +1153,14 @@ impl View2D {
 
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
+    }
+
+    pub fn steps(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn clear_redo(&mut self) {
+        self.redo.clear();
     }
 
     pub fn can_redo(&self) -> bool {
@@ -1180,6 +1297,27 @@ impl View2D {
                     || o.npc_path != r.npc_path
             }
         }
+    }
+
+    /// Moves one object and changes one walk cell (editor_save_tests.rs).
+    #[cfg(test)]
+    pub(crate) fn test_edit(&mut self) {
+        self.doc.as_mut().expect("2D data").objects[0].x += 8.0;
+        let grid = self.grids.iter_mut().find(|g| !g.is_new && !g.flags.is_empty()).expect("a walk grid");
+        let v = grid.flags[0] ^ 1;
+        grid.set(0, v);
+    }
+
+    /// The same with an undo step.
+    #[cfg(test)]
+    pub(crate) fn test_step(&mut self) {
+        self.snapshot();
+        self.doc.as_mut().expect("2D data").objects[0].x += 8.0;
+    }
+
+    /// Whether this view has `level` loaded.
+    pub fn holds(&self, level: &str) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.level == level)
     }
 
     pub fn change_count(&self) -> usize {
@@ -2709,7 +2847,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui, level: &str, region: i32) {
     let root = app.dirs.root.clone();
     let ctx = ui.ctx().clone();
     let view = &mut app.panels.editor.view2d;
-    view.ensure(&ctx, &root, level);
+    view.ensure(&ctx, &root, level, &Default::default());
 
     let Some(doc) = view.doc.as_ref() else {
         ui.centered_and_justified(|ui| {
@@ -2989,6 +3127,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui, level: &str, region: i32) {
             view.pan -= anchor * (view.zoom / old - 1.0);
         }
     }
+    view.canvas = rect.size();
     let (zoom, origin) = (view.zoom, rect.min + view.pan);
     let to_screen = |p: egui::Pos2| origin + p.to_vec2() * zoom;
 

@@ -24,6 +24,8 @@ the editor.
 | [Collision](reference/COLLISION.md) | The collision files |
 | [2D maps](reference/MAP2D_EFFECTS.md) | Animated tiles, light effects, draw order |
 | [Encounters](reference/ENCOUNTERS.md) | Which monsters a level spawns |
+| [Shops](reference/SHOPS.md) | Goods per act, who opens which shop, prices |
+| [Skills](reference/SKILLS.md) | Skill panels, groups, MP, bonuses, spells by level |
 | [Dialogue](reference/DIALOGUE_FORMAT.md) | How the game picks what an NPC says |
 | [Gimmicks](reference/GIMMICK_DECOMP.md) | Chests, search spots, doors |
 | [New ids](reference/NEW_IDS.md) | Adding items, monsters, chests and maps |

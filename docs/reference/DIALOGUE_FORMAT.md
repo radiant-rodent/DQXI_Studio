@@ -92,7 +92,7 @@ this into `npc_talks.json` (`scenarios`); the Inspector shows the names, a chapt
   53,901 -> 56,061 strings; `text_tool.py verify`: all 792 banks still rebuild byte-identically.
 * **Line byte +0x08 = service menu step** (no text): 7 shop, 8 church, 9 inn, 10 bank, 13 casino prize counter (read from
   which characters carry it; others 1, 21..27 not named). Exported as `m`. The old guess that `npc_list` row bytes 4..7 are
-  shop / inn / bank flags was wrong (byte 4 is set on priests) and is removed.
+  shop / inn / bank flags was wrong (byte 4 is set on priests) and is removed. Byte 1 is the shop (`SHOPS.md`).
 * **Church text** = `ui/common_*/church_msg`: 67 rows (steps) x 8 columns (priest styles; column 5 = Tickington's Tockle
   church). Row word +0x20: low byte 1 = Yes / No question, byte 2 = 1 = narration. Menu labels: `church_text` (Confession,
   Divination, Resurrection, Purification, Benediction, Rectification, Enable 3D, Switch to 2D, Save Code, Absolution, Quit,

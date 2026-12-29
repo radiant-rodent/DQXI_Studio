@@ -2,6 +2,34 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.3.0
+
+### Highlights
+
+- **Shops page:** what every shop sells, its prices and what the shopkeeper says, sorted by town. Before, shops were only a raw table.
+- **Skills page:** change skill boards and spells on the game's own skill screen, including costs, names and descriptions.
+- **Your own shopkeepers:** any character can open a shop with their own goods and lines.
+- **Play where you are editing:** Play starts the game in the level you have open. You no longer have to load a save and walk there.
+- **Combine mods:** two mods that changed the same game file used to overwrite each other. Now you can add someone else's mod to yours, and if both changed the same thing, you pick which one counts. "Share with other modders" makes a small .zip for this.
+- **Several projects:** work on different mods side by side without setting up the game again.
+- **See my changes:** a list of everything your mod changes, where you can undo single changes.
+- **Safer saving:** Ctrl+S now puts your work into the mod on every page. In levels it only saved a draft, so edits could be missing in the game. Unsaved work can be restored after a crash.
+
+Changes you made in older versions are kept. A backup is made on the first start.
+
+### Fixes
+
+- Level and table edits could get lost when switching, saving or restarting
+- Recipes and events had no undo
+- A level still counted as unsaved after you had undone every change
+- Play closed the game at the title screen
+- Some levels showed the wrong 3D room, and some models and battle backdrops were drawn in pieces
+- Some names were garbled in the Japanese version
+- The setup skipped steps after it was stopped halfway
+
+![Skills page](docs/images/0.3.0_skills.png)
+![Shops page](docs/images/0.3.0_shops.png)
+
 ## 0.2.5
 
 Some models had wrong or missing textures because the setup skipped part of the game's material data, which says how textures are placed on a model. This is fixed. Existing projects are repaired in the background the first time you start this version.

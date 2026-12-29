@@ -33,9 +33,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn new(root: &Path) -> Paths {
-        let data_root = std::env::var_os("DQ11_EMUTEST")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("third_party").join("emutest"));
+        let data_root = crate::paths::emutest(root);
         let data_root = std::path::absolute(&data_root).unwrap_or(data_root);
         let azahar = data_root.join("azahar");
         let user = azahar.join("user");
@@ -71,6 +69,7 @@ const RPC_VERSION: u32 = 2;
 const MAX_DATA: usize = 32 * 1024;
 const HEADER: usize = 0x10;
 const READ_MEMORY: u32 = 1;
+const WRITE_MEMORY: u32 = 2;
 const PROCESS_LIST: u32 = 3;
 const SET_GET_PROCESS: u32 = 4;
 const TAKE_SCREENSHOT: u32 = 5;
@@ -183,6 +182,21 @@ impl Rpc {
         Ok(out)
     }
 
+    /// Waits until the game runs and selects it for memory access.
+    pub fn wait_for_game(&mut self, limit: Duration, mut alive: impl FnMut() -> bool) -> Result<(), String> {
+        let end = Instant::now() + limit;
+        while Instant::now() < end {
+            if !alive() {
+                return Err("the emulator closed while starting".into());
+            }
+            if let Some(&(pid, _, _)) = self.process_list().ok().and_then(|l| l.into_iter().find(|(_, tid, _)| *tid == TITLE_ID)).as_ref() {
+                return self.set_process(pid);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err("the emulator does not answer".into())
+    }
+
     pub fn set_process(&mut self, pid: u32) -> Result<(), String> {
         self.req(SET_GET_PROCESS, 1, pid).map(|_| ())
     }
@@ -201,6 +215,13 @@ impl Rpc {
             out.extend_from_slice(&reply);
         }
         Some(out)
+    }
+
+    pub fn write_memory(&mut self, addr: u32, data: &[u8]) -> Result<(), String> {
+        let mut d = addr.to_le_bytes().to_vec();
+        d.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        d.extend_from_slice(data);
+        self.request(WRITE_MEMORY, &d, self.timeout, true).map(|_| ())
     }
 
     /// The next rendered frame: PNG bytes, or raw RGB888 with `raw` (width, height, data).
@@ -441,7 +462,7 @@ pub fn profile(extra: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
+pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
     fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
     let (mut files, mut bytes) = (0usize, 0u64);
     for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
@@ -534,9 +555,34 @@ pub fn install_mod(paths: &Paths, mod_dir: Option<&Path>) -> Result<ModInstall, 
     Ok(done)
 }
 
+/// What was saved in the emulator since the last start, so the next start does not throw it away.
+pub const LAST_SESSION: &str = "last_session";
+
+/// Copies the emulated card's save to `saves/last_session`, unless it is one of the snapshots already.
+pub(crate) fn keep_session(paths: &Paths) -> Result<(), String> {
+    let slots = |dir: &Path| (0..3).map(|i| fs::read(dir.join("00000001").join(format!("Data{i}"))).ok()).collect::<Vec<_>>();
+    let now = slots(&paths.save_dir);
+    if now.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let known = fs::read_dir(&paths.saves).into_iter().flatten().flatten().any(|e| slots(&e.path()) == now);
+    if known {
+        return Ok(());
+    }
+    let to = paths.saves.join(LAST_SESSION);
+    if to.is_dir() {
+        fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    copy_dir_all(&paths.save_dir, &to).map(|_| ())
+}
+
 /// Copies `saves/<name>` (`00000001/` + `00000001.metadata`) into the emulated SD card (`az.install_save`);
 /// `None` leaves no save, so the game starts fresh.
 pub fn install_save(paths: &Paths, name: Option<&str>) -> Result<(), String> {
+    // `start_here` has looked already, before it replaced its own test save
+    if name != Some(crate::start_here::NAME) {
+        keep_session(paths)?;
+    }
     if paths.save_dir.is_dir() {
         fs::remove_dir_all(&paths.save_dir).map_err(|e| format!("{}: {e}", paths.save_dir.display()))?;
     }
@@ -1375,7 +1421,24 @@ pub fn run_cli(root: &Path, args: &[String]) -> crate::tools::ToolOut {
             let r = boot(root, &o, &say);
             crate::tools::ToolOut { stdout: out.into_inner(), stderr: String::new(), code: r.code }
         }
-        _ => fail("usage: dqxi emu boot <rom> [options] | dqxi emu stop".into(), 2),
+        Some("here") => {
+            let r = (|| {
+                let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+                let numbers: Vec<f32> = get("--at").ok_or("--at is missing")?.split(',').filter_map(|v| v.parse().ok()).collect();
+                let spot = crate::start_here::Spot {
+                    level: get("--level").ok_or("--level is missing")?,
+                    flat: args.iter().any(|a| a == "--2d"),
+                    at: [0, 1, 2].map(|i| numbers.get(i).copied().unwrap_or(0.0)),
+                    facing: get("--facing").and_then(|v| v.parse().ok()).unwrap_or(0.0),
+                };
+                let shot = get("--shot").map(PathBuf::from).unwrap_or_else(|| Paths::new(root).runs.join("here.png"));
+                let (export, save, gpu) = (get("--mod").map(PathBuf::from), get("--save").unwrap_or_default(), get("--gpu").unwrap_or("opengl".into()));
+                crate::start_here::check(root, export.as_deref(), &spot, &save, &shot, &gpu, &get("--then").unwrap_or_default(), &say)
+            })();
+            let (code, stderr) = r.map_or_else(|e: String| (1, e + "\n"), |_| (0, String::new()));
+            crate::tools::ToolOut { stdout: out.take(), stderr, code }
+        }
+        _ => fail("usage: dqxi emu boot <rom> [options] | dqxi tool tools.emu here --level <id> --at x,y,z [--2d] [--facing r] [--mod dir] [--save id] [--shot png] [--then \"A;DOWN;wait=2;flag=27508:1\"] | dqxi emu stop".into(), 2),
     }
 }
 

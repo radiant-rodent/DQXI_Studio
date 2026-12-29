@@ -30,6 +30,11 @@ impl<T: 'static> ReloadCell<T> {
         Self { slot: RwLock::new(None) }
     }
 
+    /// Empties this one only.
+    pub fn clear(&self) {
+        *self.slot.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     pub fn get(&self) -> Option<&'static T> {
         let now = GENERATION.load(Ordering::SeqCst);
         match *self.slot.read().unwrap_or_else(|e| e.into_inner()) {

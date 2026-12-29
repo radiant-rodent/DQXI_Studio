@@ -303,6 +303,15 @@ impl LayoutsPanel {
         self.replace_preview = None;
     }
 
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> String {
+        self.tools.job.error.clone().unwrap_or_else(|| "not written to the mod".into())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.tools.job.running
+    }
+
     pub fn save_layout(app: &mut ViewerApp) {
         let Some(idx) = app.panels.layouts.target_layout_idx.or(app.panels.layouts.selected) else {
             return;
@@ -324,11 +333,13 @@ impl LayoutsPanel {
             Ok(pretty) => {
                 if let Err(err) = std::fs::write(&proj_path, pretty) {
                     app.status = format!("Could not write project file: {err}");
+                    app.panels.layouts.tools.job.error = Some(app.status.clone());
                     return;
                 }
             }
             Err(err) => {
                 app.status = format!("Could not serialize {kind}: {err}");
+                app.panels.layouts.tools.job.error = Some(app.status.clone());
                 return;
             }
         }
@@ -337,6 +348,12 @@ impl LayoutsPanel {
         app.panels.layouts.pending_mod_save = Some(rel.clone());
         app.panels.layouts.tools.start_replace(&app.dirs.root, "layout", &rel, Vec::new(), true);
         app.status = format!("Saving & staging {display}…");
+    }
+
+    /// The open layout when it has unsaved edits, for the recovery file.
+    pub(crate) fn rescue(&self) -> Option<(String, Value)> {
+        (self.edited_panes() > 0).then_some(())?;
+        Some((self.loaded_rel.clone()?, self.doc.clone()?))
     }
 
     fn is_target_editable(&self) -> bool {
@@ -669,6 +686,20 @@ fn resolve_pending_request(data: &Data, root: &std::path::Path, p: &mut LayoutsP
     }
 }
 
+/// Opens layout `rel` with the edits of the recovery file; false without such a layout.
+pub(crate) fn put_back(app: &mut ViewerApp, rel: &str, doc: Value) -> bool {
+    let Some(data) = app.data.as_deref() else { return false };
+    let Some(index) = data.layouts.index_of_rel(rel) else { return false };
+    let p = &mut app.panels.layouts;
+    select_index(data, &app.dirs.root, p, index);
+    p.apply_edit(true, |d| {
+        *d = doc;
+        true
+    });
+    p.mark_doc_dirty();
+    true
+}
+
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let Some(data) = app.data.as_deref() else {
         ui.centered_and_justified(|ui| {
@@ -699,40 +730,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         }
     }
 
-    // Poll background asset replace/export job and clear dirty status on successful stage
-    let job_done = app.panels.layouts.tools.job.poll();
-    if job_done {
-        app.panels.layouts.tools.message = app.panels.layouts.tools.job.message.clone();
-        app.panels.layouts.tools.error = app.panels.layouts.tools.job.error.clone();
-        if app.panels.layouts.tools.error.is_none() {
-            if let Some(rel) = app.panels.layouts.pending_mod_save.take() {
-                if app
-                    .panels
-                    .layouts
-                    .target_layout_idx
-                    .and_then(|i| app.data.as_deref()?.layouts.items.get(i))
-                    .is_some_and(|l| l.rel == rel)
-                {
-                    app.panels.layouts.orig_doc = app.panels.layouts.doc.clone();
-                }
-                app.status = format!("Staged {rel} into mod/romfs");
-            }
-            if let Some(prev) = app.panels.layouts.tools.preview_path(&app.dirs.root) {
-                app.panels.layouts.preview_seq += 1;
-                app.panels.layouts.replace_preview = load_preview(
-                    ui.ctx(),
-                    &prev,
-                    app.panels.layouts.preview_seq,
-                    "layout",
-                );
-            }
-        } else {
-            app.panels.layouts.pending_mod_save = None;
-            if let Some(err) = &app.panels.layouts.tools.error {
-                app.status = format!("Layout save failed: {err}");
-            }
-        }
-    }
+    poll_save(app, ui.ctx());
 
     // Step active BFLAN animation playback (60 FPS)
     if app.panels.layouts.anim_playing
@@ -780,6 +778,43 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         .show(ui, |ui| show_center(app, ui));
 }
 
+/// Picks up a finished replace / export job; a layout that is in the mod now counts as saved.
+pub(crate) fn poll_save(app: &mut ViewerApp, ctx: &egui::Context) {
+    let job_done = app.panels.layouts.tools.job.poll();
+    if job_done {
+        app.panels.layouts.tools.message = app.panels.layouts.tools.job.message.clone();
+        app.panels.layouts.tools.error = app.panels.layouts.tools.job.error.clone();
+        if app.panels.layouts.tools.error.is_none() {
+            if let Some(rel) = app.panels.layouts.pending_mod_save.take() {
+                if app
+                    .panels
+                    .layouts
+                    .target_layout_idx
+                    .and_then(|i| app.data.as_deref()?.layouts.items.get(i))
+                    .is_some_and(|l| l.rel == rel)
+                {
+                    app.panels.layouts.orig_doc = app.panels.layouts.doc.clone();
+                }
+                app.status = format!("Staged {rel} into mod/romfs");
+            }
+            if let Some(prev) = app.panels.layouts.tools.preview_path(&app.dirs.root) {
+                app.panels.layouts.preview_seq += 1;
+                app.panels.layouts.replace_preview = load_preview(
+                    ctx,
+                    &prev,
+                    app.panels.layouts.preview_seq,
+                    "layout",
+                );
+            }
+        } else {
+            app.panels.layouts.pending_mod_save = None;
+            if let Some(err) = &app.panels.layouts.tools.error {
+                app.status = format!("Layout save failed: {err}");
+            }
+        }
+    }
+}
+
 fn handle_shortcuts(app: &mut ViewerApp, ui: &egui::Ui) {
     let wants_kbd = ui.ctx().egui_wants_keyboard_input();
     let p = &mut app.panels.layouts;
@@ -788,10 +823,6 @@ fn handle_shortcuts(app: &mut ViewerApp, ui: &egui::Ui) {
     }
 
     let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl || i.modifiers.mac_cmd, i.modifiers.shift));
-    if ctrl && ui.input(|i| i.key_pressed(egui::Key::S)) {
-        LayoutsPanel::save_layout(app);
-        return;
-    }
 
     if ui.input(|i| i.key_pressed(egui::Key::Q)) {
         p.tool = LayoutTool::Select;
@@ -1878,7 +1909,7 @@ fn show_header_and_anim_bar(app: &mut ViewerApp, ui: &mut egui::Ui, item: &Layou
         app.open_layout(&rel);
     }
     if let Some(area) = jump_area_req {
-        app.panels.editor.request(&area);
+        app.panels.editor.request(&app.dirs.root, &area);
         app.go(crate::app::Section::Editor);
     }
 }
@@ -3097,7 +3128,7 @@ fn show_info(app: &mut ViewerApp, ui: &mut egui::Ui) {
     } else if let Some(tex) = jump_tex {
         app.open_textures(&tex, None);
     } else if let Some(area) = jump_area {
-        app.panels.editor.request(&area);
+        app.panels.editor.request(&app.dirs.root, &area);
         app.go(crate::app::Section::Editor);
     }
 }

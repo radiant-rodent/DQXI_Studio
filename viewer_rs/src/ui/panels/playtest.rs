@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 
+use dqxi_formats::start_here;
+use super::editor::play_spot::PlaySpot;
 use crate::app::ViewerApp;
 use crate::theme;
 use crate::utils::{human_size, project_root};
@@ -39,9 +41,11 @@ pub struct Settings {
     pub out_dir: String,
     /// SD card root, e.g. `E:\`. Used by "Copy to SD".
     pub sd_card: String,
-    /// Stop as soon as the title screen is live and show the screenshot.
+    /// Stop as soon as the title screen is live and show the screenshot. Named anew on disk: up to 0.2.5 it was on
+    /// unless switched off, so Play closed the game again.
+    #[serde(rename = "only_boot")]
     pub smoke: bool,
-    /// A name from `third_party/emutest/saves/`, or "" for a clean boot.
+    /// A name from `third_party/emutest/saves/`, "" for the test save, or `NO_SAVE`.
     pub save: String,
     /// Real seconds to wait for the title screen (the game runs 10-20x).
     pub seconds: f64,
@@ -50,6 +54,10 @@ pub struct Settings {
     pub gpu: String,
     /// Also run the slow whole-tree asset validators (~85 s on this machine).
     pub deep_assets: bool,
+    /// Play always starts at the title screen instead of in the open level.
+    pub title: bool,
+    /// the save such a run starts with (`start_here::Slot::id`), or "" for the test save
+    pub here_save: String,
     /// For the `.3ds` target: build/validate `romfs.bin` only (fast check).
     pub no_rom: bool,
 }
@@ -60,17 +68,31 @@ impl Default for Settings {
             target: "luma".into(),
             out_dir: "out".into(),
             sd_card: String::new(),
-            smoke: true,
+            smoke: false,
             save: String::new(),
             seconds: 120.0,
             gpu: "opengl".into(), // Vulkan crashes Azahar at boot on some drivers
             deep_assets: false,
             no_rom: false,
+            title: false,
+            here_save: String::new(),
         }
     }
 }
 
+/// `Settings::save` for a start without any save
+const NO_SAVE: &str = "-";
+
 impl Settings {
+    /// The save a start from the title screen has on its card.
+    fn boot_save(&self) -> Option<String> {
+        match self.save.as_str() {
+            NO_SAVE => None,
+            "" => Some(start_here::TEST_SAVE.into()),
+            name => Some(name.into()),
+        }
+    }
+
     fn path(root: &Path) -> PathBuf {
         root.join("editor_projects").join("playtest_settings.json")
     }
@@ -203,6 +225,16 @@ pub struct PlaytestPanel {
     verdict: Option<serde_json::Value>,
     screenshot_note: Option<String>,
     pub tools: crate::ui::panels::playtest_tools::PlaytestTools,
+    /// the last run started in a level
+    in_level: bool,
+    here_saves: Option<Vec<dqxi_formats::start_here::Slot>>,
+    /// where the next Play starts; none for the title screen
+    pub start_at: Option<super::editor::play_spot::PlaySpot>,
+    /// tests: the runs that would have started (true = Play); nothing is exported or booted
+    #[cfg(test)]
+    pub started: Vec<bool>,
+    #[cfg(test)]
+    pub started_at: Option<dqxi_formats::start_here::Spot>,
 }
 
 impl Default for PlaytestPanel {
@@ -230,6 +262,13 @@ impl Default for PlaytestPanel {
             verdict: None,
             screenshot_note: None,
             tools: Default::default(),
+            in_level: false,
+            here_saves: None,
+            start_at: None,
+            #[cfg(test)]
+            started: Vec::new(),
+            #[cfg(test)]
+            started_at: None,
         }
     }
 }
@@ -273,16 +312,17 @@ impl PlaytestPanel {
         "export & play".into()
     }
 
-    /// Toolbar "Export": show the panel and start the validated export.
-    pub fn open_export(&mut self, root: &Path) {
+    /// Shows the page an export or Play reports on.
+    pub fn show_run(&mut self) {
         self.tab = Tab::ExportPlay;
-        self.start_export(root, false);
     }
 
-    /// Toolbar "Play": show the panel, export Luma, boot Azahar.
-    pub fn open_play(&mut self, root: &Path) {
-        self.tab = Tab::ExportPlay;
-        self.start_export(root, true);
+    pub fn starts_in_level(&self) -> bool {
+        !self.settings.title
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
     }
 
     fn begin_job(&mut self, kind: JobKind, first: String) -> Option<Sender<JobMsg>> {
@@ -321,6 +361,12 @@ impl PlaytestPanel {
     }
 
     fn start_export_dir(&mut self, root: &Path, mod_dir: PathBuf, play_after: bool, custom_banner: Option<&str>) {
+        #[cfg(test)]
+        if true {
+            self.started_at = self.start_at.take().filter(|_| play_after).map(|s| s.spot);
+            self.started.push(play_after);
+            return;
+        }
         let kind = if play_after { JobKind::Play } else { JobKind::Export };
         let target = if play_after {
             "luma".to_string()
@@ -339,8 +385,10 @@ impl PlaytestPanel {
         };
         let root = root.to_path_buf();
         let settings = self.settings.clone();
+        let here = self.start_at.take().filter(|_| play_after);
+        self.in_level = here.is_some();
         std::thread::spawn(move || {
-            run_export_job(root, mod_dir, settings, target, play_after, tx);
+            run_export_job(root, mod_dir, settings, target, play_after, here, tx);
         });
     }
 
@@ -405,7 +453,8 @@ impl PlaytestPanel {
         });
     }
 
-    fn poll(&mut self, ui: &egui::Ui) {
+    /// Each frame. How a run that started in a level went, once it is through.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<String, String>> {
         let mut finished: Option<(bool, String)> = None;
         if let Some(rx) = &self.job {
             loop {
@@ -439,10 +488,13 @@ impl PlaytestPanel {
             self.summary_bad = !ok;
             // A finished job usually changed the mod workspace or the log files.
             self.changes_scanned = false;
+            let text = self.summary.clone();
+            return std::mem::take(&mut self.in_level).then_some(if ok { Ok(text) } else { Err(text) });
         }
         if self.running {
-            ui.ctx().request_repaint_after(Duration::from_millis(120));
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
+        None
     }
 
     fn save_settings(&mut self, root: &Path) {
@@ -548,22 +600,42 @@ impl PlaytestPanel {
                 .num_columns(2)
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label(theme::dim_label("Start from"));
+                    ui.label(theme::dim_label("Play starts"));
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut self.settings.title, false, "Where I am editing")
+                            .on_hover_text("In the level that is open in the Level Editor: next to the selected object, or where the view points");
+                        ui.radio_value(&mut self.settings.title, true, "At the title screen");
+                    });
+                    ui.end_row();
+                    if !self.settings.title {
+                        let saves = self.here_saves.get_or_insert_with(|| {
+                            dqxi_formats::start_here::saves(root, std::env::var_os("APPDATA").map(PathBuf::from).as_deref())
+                        });
+                        ui.label(theme::dim_label("Party and story of"));
+                        ui.horizontal(|ui| {
+                            let chosen = saves.iter().find(|s| s.id() == self.settings.here_save);
+                            let text = chosen.map_or("Test save".into(), |s| s.label());
+                            egui::ComboBox::from_id_salt("playtest_here_save").selected_text(text).width(330.0).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.settings.here_save, String::new(), "Test save");
+                                for s in saves.iter().filter(|s| s.source != start_here::TEST_SAVE) {
+                                    ui.selectable_value(&mut self.settings.here_save, s.id(), s.label());
+                                }
+                            });
+                        });
+                        ui.end_row();
+                    }
+                    ui.label(theme::dim_label(if self.settings.title { "Start from" } else { "Without a level" }));
                     ui.horizontal(|ui| {
                         egui::ComboBox::from_id_salt("playtest_save")
-                            .selected_text(if self.settings.save.is_empty() {
-                                "Title screen (no save)".to_string()
-                            } else {
-                                self.settings.save.clone()
+                            .selected_text(match self.settings.save.as_str() {
+                                "" => "Title screen, with the test save".to_string(),
+                                NO_SAVE => "Title screen, without a save".to_string(),
+                                name => name.to_string(),
                             })
-                            .width(210.0)
+                            .width(240.0)
                             .show_ui(ui, |ui| {
-                                if ui.selectable_value(&mut self.settings.save, String::new(), "Title screen (no save)").clicked() {
-                                    self.saves_scanned = false;
-                                }
-                                if self.saves.is_empty() {
-                                    ui.label(theme::faint_label("No test saves found in third_party/emutest/saves"));
-                                }
+                                ui.selectable_value(&mut self.settings.save, String::new(), "Title screen, with the test save");
+                                ui.selectable_value(&mut self.settings.save, NO_SAVE.into(), "Title screen, without a save");
                                 for name in &self.saves {
                                     ui.selectable_value(&mut self.settings.save, name.clone(), name);
                                 }
@@ -580,15 +652,15 @@ impl PlaytestPanel {
             ui.add_space(4.0);
             crate::ui::widgets::toggle_switch(
                 ui,
-                "Smoke test only (close at title screen & save screenshot)",
+                if self.settings.title { "Only check that the game boots" } else { "Without a level: only check that the game boots" },
                 &mut self.settings.smoke,
                 true,
             )
-            .on_hover_text("Off = leave Azahar running so you can play interactively.");
+            .on_hover_text("On: the game closes again at the title screen and you get a picture. Off: it stays open so you can play.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if crate::ui::widgets::btn_primary(ui, "Play", Some(crate::ui::icons::Icon::Play), None, !busy)
-                    .on_hover_text("Validate changes, export Luma, and boot Azahar")
+                    .on_hover_text("Build your mod and start the game with it")
                     .clicked()
                 {
                     *action = Some(Action::Play);
@@ -600,14 +672,14 @@ impl PlaytestPanel {
                     *action = Some(Action::StopEmulator);
                 }
                 if crate::ui::widgets::btn_secondary(ui, "Run checks", None, !busy)
-                    .on_hover_text("Validate mod files without building or launching")
+                    .on_hover_text("Check your mod without building or starting it")
                     .clicked()
                 {
                     *action = Some(Action::Checks);
                 }
-                if self.settings.smoke && !busy {
-                    ui.label(egui::RichText::new("Smoke test is on: the emulator closes at the title screen").color(theme::WARN).size(12.0))
-                        .on_hover_text("Turn off \"Smoke test only\" above to keep playing.");
+                if self.settings.title && self.settings.smoke && !busy {
+                    ui.label(egui::RichText::new("The game will close at the title screen").color(theme::WARN).size(12.0))
+                        .on_hover_text("Turn off \"Only check that the game boots\" above to keep playing.");
                 }
                 if busy {
                     let elapsed = self.job_started.map(|t| t.elapsed().as_secs()).unwrap_or(0);
@@ -664,7 +736,7 @@ impl PlaytestPanel {
             ui.label(theme::faint_label(match self.settings.target.as_str() {
                 "3ds" => "Full cartridge rebuild (~4 GB) for emulators and flash carts.",
                 "cia" => "Installable package (~2.7 GB) for 3DS custom firmware via FBI.",
-                _ => "Changed files only — copy to your 3DS SD card for Luma LayeredFS.",
+                _ => "Only what you changed. For a 3DS or 2DS with Luma3DS: set its SD card in Settings, then Copy to SD.",
             }))
             .on_hover_text(format!("Writes to {}", self.settings.out_path(root).display()));
             if self.settings.target == "3ds" {
@@ -675,7 +747,7 @@ impl PlaytestPanel {
             ui.horizontal(|ui| {
                 let lbl = format!("Export {}", target_short(&self.settings.target));
                 if crate::ui::widgets::btn_secondary(ui, &lbl, None, !busy)
-                    .on_hover_text("Validate changes, then write the export")
+                    .on_hover_text("Check your mod, then build it")
                     .clicked()
                 {
                     *action = Some(Action::Export);
@@ -703,7 +775,8 @@ impl PlaytestPanel {
                 .inner_margin(egui::Margin::symmetric(10, 7))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(egui::RichText::new(&self.summary).color(accent).size(12.5).strong());
+                    // `vertical`: the column's own layout stretches the words of a wrapped line
+                    ui.vertical(|ui| ui.label(egui::RichText::new(&self.summary).color(accent).size(12.5).strong()));
                 });
             ui.add_space(8.0);
         }
@@ -803,7 +876,7 @@ impl PlaytestPanel {
                                 ui.label(theme::faint_label("(nothing yet)"));
                             }
                             for line in self.log.iter().rev().take(600).rev() {
-                                ui.label(egui::RichText::new(line).monospace().size(11.5).color(log_color(line)));
+                                ui.vertical(|ui| ui.label(egui::RichText::new(line).monospace().size(11.5).color(log_color(line))));
                             }
                         });
                 });
@@ -1115,7 +1188,6 @@ impl PlaytestPanel {
 // entry point
 // ---------------------------------------------------------------------------
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
-    app.panels.playtest.poll(ui);
 
     let root = app.dirs.root.clone();
     // The save picker has to be filled before the combo is drawn; scanning is
@@ -1188,8 +1260,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
 
     match action {
-        Some(Action::Export) => app.panels.playtest.start_export(&root, false),
-        Some(Action::Play) => app.panels.playtest.start_export(&root, true),
+        Some(Action::Export) => app.start_run(false),
+        Some(Action::Play) => app.start_run(true),
         Some(Action::Checks) => app.panels.playtest.start_checks(&root),
         Some(Action::CopyToSd) => app.panels.playtest.start_copy_to_sd(&root),
         Some(Action::StopEmulator) => app.panels.playtest.start_stop_emulator(&root),
@@ -1241,7 +1313,16 @@ fn draw_screenshot(app: &mut ViewerApp, ui: &mut egui::Ui) {
 // ---------------------------------------------------------------------------
 // jobs
 // ---------------------------------------------------------------------------
-fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: String, play_after: bool, tx: Sender<JobMsg>) {
+/// What an export left, and what to do with it.
+fn exported(target: &str, out: &Path) -> String {
+    match target {
+        "3ds" => format!("Your mod is ready: a full game image in {}", out.join("3ds").display()),
+        "cia" => format!("Your mod is ready: an installable package in {}", out.join("cia").display()),
+        _ => format!("Your mod is ready: {}. For a console, put it on the SD card with Copy to SD.", out.join("luma").display()),
+    }
+}
+
+fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: String, play_after: bool, here: Option<PlaySpot>, tx: Sender<JobMsg>) {
     // 1. Pre-flight validation. Errors stop everything before a single byte is
     //    written; warnings (e.g. a missing mod.json) do not.
     let rows = validate_workspace_dir(&root, &mod_dir, &settings, &tx);
@@ -1297,7 +1378,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
     if !play_after {
         let ok = export_code == 0 && report_ok;
         let summary = if ok {
-            format!("Export OK \u{2014} {}. Report: {}", target, out.join("EXPORT_REPORT.json").display())
+            exported(&target, &out)
         } else {
             format!(
                 "Export failed (exit {export_code}). The log above and {} say why; nothing else was changed.",
@@ -1325,15 +1406,25 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
         let _ = tx.send(JobMsg::Finished {
             ok: false,
             summary: format!(
-                "Play stopped: no game image found ({} or build/DQXI.3ds). Set the dump in Setup (local_paths.json \"rom\").",
+                "Play stopped: the game file is not there: {}. Press Play again to choose it.",
                 rom.display()
             ),
         });
         return;
     }
-    if !settings.save.is_empty()
-        && !root.join("third_party/emutest/saves").join(&settings.save).is_dir()
-    {
+    if let Some(here) = here {
+        let done = play_here(&root, &rom, &out.join("luma"), &settings, &here, &|line| {
+            let _ = tx.send(JobMsg::Line(line));
+        });
+        let ok = done.is_ok();
+        let _ = tx.send(JobMsg::Finished { ok, summary: done.unwrap_or_else(|e| format!("Play stopped: {e}")) });
+        return;
+    }
+    if let Err(e) = start_here::ensure_test_save(&root) {
+        let _ = tx.send(JobMsg::Line(format!("The test save could not be written: {e}")));
+    }
+    let save = settings.boot_save();
+    if save.as_ref().is_some_and(|s| !dqxi_formats::emu::Paths::new(&root).saves.join(s).is_dir()) {
         let _ = tx.send(JobMsg::Finished {
             ok: false,
             summary: format!(
@@ -1345,23 +1436,20 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
     }
     if !settings.smoke {
         // Interactive Play: start the project's portable Azahar and leave it running.
-        let save_opt = if settings.save.is_empty() { None } else { Some(settings.save.as_str()) };
         match dqxi_formats::azahar::launch_project_azahar(
             &root,
             &rom,
             Some(&out.join("luma")),
-            save_opt,
+            save.as_deref(),
             &settings.gpu,
             &|line| {
                 let _ = tx.send(JobMsg::Line(line));
             },
         ) {
-            Ok(pid) => {
+            Ok(_) => {
                 let _ = tx.send(JobMsg::Finished {
                     ok: true,
-                    summary: format!(
-                        "Play OK: Azahar launched (pid {pid}). Use Stop emulator (or close its window) when done."
-                    ),
+                    summary: "The game is running. Close its window or press Stop when you are done.".into(),
                 });
             }
             Err(err) => {
@@ -1375,8 +1463,9 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let shot = root
-        .join("third_party/emutest/runs/playtest")
+    let shot = dqxi_formats::emu::Paths::new(&root)
+        .runs
+        .join("playtest")
         .join(format!("play-{stamp}.png"));
     if let Some(parent) = shot.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -1386,7 +1475,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
     boot.seconds = settings.seconds.max(30.0);
     boot.shot = Some(shot.clone());
     boot.gpu = settings.gpu.clone();
-    boot.save = (!settings.save.is_empty()).then(|| settings.save.clone());
+    boot.save = save;
     let boot_code = dqxi_formats::emu::boot(&root, &boot, &|line| {
         let _ = tx.send(JobMsg::Line(line));
     })
@@ -1412,13 +1501,40 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
         _ => (false, "emulator finished with an unexpected status"),
     };
     let summary = if ok && settings.smoke {
-        "Play OK: title screen reached and the emulator was closed. Screenshot below.".to_string()
+        "The game boots: it reached the title screen and was closed again. Picture below.".to_string()
     } else if ok {
-        "Play OK: Azahar is running at the title screen. Use Stop emulator (or close its window) when done.".to_string()
+        "The game is running. Close its window or press Stop when you are done.".to_string()
     } else {
         format!("{what} (exit {boot_code}).")
     };
     let _ = tx.send(JobMsg::Finished { ok, summary });
+}
+
+/// Starts the test copy of the mod at the spot and presses the keys that lead there.
+fn play_here(root: &Path, rom: &Path, export: &Path, settings: &Settings, here: &PlaySpot, log: &dyn Fn(String)) -> Result<String, String> {
+    use dqxi_formats::emu;
+    start_here::ensure_test_save(root)?;
+    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
+    let save = start_here::pick(&start_here::saves(root, app_data.as_deref()), &settings.here_save).ok_or("there is no save to start with")?;
+    log(format!("Starting in {} with {}", here.label, save.label()));
+    emu::kill_test_emulators(&emu::Paths::new(root)); // the last test run
+    let ready = start_here::prepare(root, Some(export), &here.spot, &save)?;
+    let mut rpc = emu::Rpc::new(Duration::from_secs(1), 1)?;
+    let other = rpc.process_list().is_ok_and(|l| !l.is_empty());
+    let mut game = dqxi_formats::azahar::start_project_azahar(root, rom, Some(&ready.dir), Some(start_here::NAME), &settings.gpu, log)?;
+    let by_hand = |why: &str| Ok(format!("The game is starting. {why}: choose Continue and the first save to get to {}.", here.label));
+    if other {
+        return by_hand("Another emulator is open, so the keys are yours to press");
+    }
+    if let Some(why) = &ready.no_keys {
+        return by_hand(&format!("The keys cannot be pressed for you ({why})"));
+    }
+    let mut alive = || matches!(game.try_wait(), Ok(None));
+    rpc.wait_for_game(Duration::from_secs(40), &mut alive)?;
+    match start_here::press_to_level(&mut rpc, ready.map, Duration::from_secs(120), alive)? {
+        id if id == ready.map => Ok(format!("Playing in {}.", here.label)),
+        _ => Ok(format!("The game's story moved the hero away from {}. Another save may help.", here.label)),
+    }
 }
 
 fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobMsg>) {
@@ -1564,12 +1680,6 @@ fn validate_workspace_dir(root: &Path, mod_dir: &Path, settings: &Settings, tx: 
             }
             Err(err) => add(CheckLevel::Error, "mod.json", format!("invalid JSON: {err}")),
         }
-    } else {
-        add(
-            CheckLevel::Warn,
-            "mod.json",
-            "missing; the export works but the report has no mod name/author".into(),
-        );
     }
 
     // --- RomFS overrides ---------------------------------------------------
@@ -1806,13 +1916,14 @@ fn target_short(id: &str) -> &'static str {
     }
 }
 fn scan_saves(root: &Path) -> Vec<String> {
-    let dir = root.join("third_party/emutest/saves");
+    let dir = dqxi_formats::emu::Paths::new(root).saves;
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut names: Vec<String> = entries
         .flatten()
         .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
+    names.retain(|n| n != start_here::NAME && n != start_here::TEST_SAVE);
     names.sort();
     names
 }
@@ -2019,7 +2130,11 @@ mod tests {
         let root = scratch("settings");
         let mut settings = Settings::load(&root);
         assert_eq!(settings.target, "luma");
-        assert!(settings.smoke);
+        assert!(!settings.smoke, "Play leaves the game running");
+        let path = Settings::path(&root);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"smoke":true,"target":"luma"}"#).unwrap();
+        assert!(!Settings::load(&root).smoke, "the old default does not count");
         settings.target = "3ds".into();
         settings.sd_card = r"E:\".into();
         settings.deep_assets = true;
@@ -2129,3 +2244,15 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod save_choice_tests {
+    use super::*;
+
+    #[test]
+    fn the_title_screen_has_the_test_save_unless_told_otherwise() {
+        let with = |save: &str| Settings { save: save.into(), ..Default::default() }.boot_save();
+        assert_eq!(Settings::default().boot_save().as_deref(), Some("test_save"));
+        assert_eq!((with("mine").as_deref(), with(NO_SAVE)), (Some("mine"), None));
+    }
+}

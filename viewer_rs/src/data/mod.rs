@@ -22,6 +22,7 @@ pub mod scene_anim;
 pub mod script_types;
 pub mod scripts;
 pub mod symbols;
+pub mod table_save;
 pub mod tables;
 pub mod textures;
 pub mod versions;

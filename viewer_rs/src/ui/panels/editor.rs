@@ -16,6 +16,8 @@ use crate::render::mesh::Mesh;
 use crate::theme;
 use crate::utils::{human_count, human_size};
 
+#[path = "play_spot.rs"]
+pub mod play_spot;
 #[path = "level_tools.rs"]
 pub(crate) mod level_tools;
 #[path = "level_map.rs"]
@@ -111,6 +113,7 @@ static MAPS: crate::data::reload_cell::ReloadCell<Vec<String>> = crate::data::re
 /// Readable name of a level (`game_assets/maps/level_labels.json`, tools/level_labels.py).
 #[derive(Clone, Debug, Default)]
 pub struct LevelLabel {
+    pub title: String,
     /// Project dock folder, "b011 · Cobblestone"
     pub group: String,
     /// "3D room, 5 talking NPCs, 1 exit"
@@ -128,6 +131,12 @@ pub struct LevelLabel {
 
 static LEVEL_LABELS: crate::data::reload_cell::ReloadCell<std::collections::HashMap<String, LevelLabel>> = crate::data::reload_cell::ReloadCell::new();
 
+/// After a level got another room.
+fn reload_labels(root: &Path) {
+    LEVEL_LABELS.clear();
+    load_labels(root);
+}
+
 pub(crate) fn load_labels(root: &Path) -> &'static std::collections::HashMap<String, LevelLabel> {
     LEVEL_LABELS.get_or_init(|| {
         let doc = std::fs::read_to_string(root.join("game_assets/maps/level_labels.json"))
@@ -136,21 +145,32 @@ pub(crate) fn load_labels(root: &Path) -> &'static std::collections::HashMap<Str
         let Some(levels) = doc.as_ref().and_then(|d| d.get("levels")).and_then(|v| v.as_object()) else {
             return Default::default();
         };
+        let rooms = dqxi_formats::level_write::Rooms::read(root);
         let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        // two towns the game's list of place names leaves out; their people say where they live
+        let named = |group: String| [("b017", "Lonalulu"), ("b020", "Angri-La")].iter().fold(group, |g, (code, name)| g.replace(&format!("unnamed area {code}"), name));
         levels
             .iter()
             .map(|(id, v)| {
+                let geometry = rooms.of(id);
+                // lists made before 2026-12-29 name the level of the 2D map as the 3D room
+                let mut summary = s(v, "summary");
+                if geometry.is_none() && let Some(rest) = summary.strip_prefix("room of ") {
+                    let rest = rest.split_once(", ").map_or(String::new(), |(_, r)| format!(", {r}"));
+                    summary = format!("no 3D room{rest}");
+                }
                 (
                     id.clone(),
                     LevelLabel {
-                        group: s(v, "group"),
-                        summary: s(v, "summary"),
+                        title: s(v, "title"),
+                        group: named(s(v, "group")),
+                        summary,
                         details: v
                             .get("details")
                             .and_then(|d| d.as_array())
                             .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
                             .unwrap_or_default(),
-                        geometry: v.get("geometry").and_then(|g| g.as_str()).map(str::to_owned),
+                        geometry,
                         empty: v.get("empty").and_then(|e| e.as_bool()).unwrap_or(false),
                         actor_names: id_map(v, "actor_names"),
                         actor_lines: id_map(v, "actor_lines"),
@@ -351,7 +371,49 @@ impl LevelLabel {
     }
 }
 
-fn load_entities(root: &Path) {
+/// Own characters look like the ones they were made from.
+pub(super) fn own_looks(root: &Path) {
+    let own = super::shopkeeper::read(root);
+    let Some(tables) = NPC_TABLES.get().filter(|_| !own.is_empty()) else { return };
+    let mut tables = tables.clone();
+    for o in own {
+        let rows = tables.entry(o.region - 1).or_default();
+        if let (Ok(id), Some(like)) = (usize::try_from(o.id), usize::try_from(o.like).ok().and_then(|l| rows.get(l)).cloned())
+            && let Some(row) = rows.get_mut(id)
+        {
+            *row = like;
+        }
+    }
+    NPC_TABLES.clear();
+    let _ = NPC_TABLES.set(tables);
+}
+
+/// The character has a model of its own in the area's list (r001 = 1).
+pub(super) fn has_look(region: i32, id: i64) -> bool {
+    let entity = || NPC_TABLES.get()?.get(&(region - 1))?.get(usize::try_from(id).ok()?);
+    entity().is_some_and(|e| !e.model.is_empty())
+}
+
+/// The game gives the character something to say.
+pub(super) fn has_talk(region: i32, id: i64) -> bool {
+    NPC_TALKS.get().is_some_and(|t| t["regions"][region.to_string()]["characters"].get(id.to_string()).is_some())
+}
+
+/// Number of the open level's area (r001 = 1).
+pub(super) fn open_region() -> Option<i32> {
+    let r = CUR_REGION.load(std::sync::atomic::Ordering::Relaxed);
+    (r >= 0).then_some(r + 1)
+}
+
+/// Which character of the area an actor is.
+pub(super) fn person(o: &SceneObject) -> Option<i64> {
+    if o.kind != "actor" {
+        return None;
+    }
+    o.props.iter().find(|p| p.name == "entity id").map(|p| p.value)
+}
+
+pub(crate) fn load_entities(root: &Path) {
     super::loot_ui::ensure_loaded(root);
     super::encounters_ui::ensure_loaded(root);
     if ENTITIES.get().is_some() {
@@ -401,6 +463,7 @@ fn load_entities(root: &Path) {
         })
         .unwrap_or_default();
     let _ = NPC_TABLES.set(tables);
+    own_looks(root);
     let drops: Vec<(u32, u32)> = doc
         .as_ref()
         .and_then(|v| v.get("fixed_drops"))
@@ -1018,6 +1081,24 @@ fn quest_giver_section(app: &mut ViewerApp, ui: &mut egui::Ui, region_1: usize, 
         });
 }
 
+/// `text`, or as much of its start as fits into `width` with an ellipsis.
+fn cut_to_width(ui: &egui::Ui, text: &str, width: f32) -> String {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let fits = |s: &str| ui.painter().layout_no_wrap(s.to_owned(), font.clone(), theme::TEXT).size().x <= width;
+    if fits(text) {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut low, mut high) = (0, chars.len());
+    while low < high {
+        let mid = (low + high + 1) / 2;
+        let part: String = chars[..mid].iter().chain(&['\u{2026}']).collect();
+        if fits(&part) { low = mid } else { high = mid - 1 }
+    }
+    let start: String = chars[..low].iter().collect();
+    format!("{}\u{2026}", start.trim_end_matches([' ', '\u{b7}']))
+}
+
 fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, level: &str) {
     let class = obj.props.iter().find(|p| p.name == "entity class").map(|p| p.value).unwrap_or(0);
     let Some(id) = obj.props.iter().find(|p| p.name == "entity id").map(|p| p.value) else { return };
@@ -1027,6 +1108,7 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
     if class & 0x300 == 0 || region < 0 {
         return;
     }
+    super::shopkeeper::section(app, ui, region + 1, id, level);
     quest_giver_section(app, ui, (region + 1) as usize, id as usize);
     let Some(talks) = NPC_TALKS.get().filter(|v| !v.is_null()) else {
         crate::ui::widgets::section_card(ui, "insp_Dialogue", "Dialogue", true, |ui| {
@@ -1199,7 +1281,7 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
             restructure(app, ui, "Add dialogue...");
             return;
         };
-        restructure(app, ui, "Restructure (add / remove conversations, blocks, lines)...");
+        restructure(app, ui, "Add or remove lines...");
         crate::ui::panels::dialogues::DialoguesPanel::prepare(app, ui.ctx());
         if !app.panels.dialogues.ready() {
             ui.horizontal(|ui| {
@@ -1228,7 +1310,7 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
         ui.checkbox(&mut app.panels.editor.talk_overlay, "Dialogue window in the level view")
             .on_hover_text("Shows the selected line in the game's own talk window over the level view, where you can edit it");
         if app.panels.editor.talk_overlay && app.panels.editor.talk_focus.as_ref().map_or(true, |f| f.lines.is_empty()) {
-            ui.label(theme::faint_label("Nothing to preview yet: this character has no lines of their own. Press \"Level view\" on a line, or add lines with Restructure."));
+            ui.label(theme::faint_label("Nothing to preview yet: this character has no lines of their own. Press \"Level view\" on a line, or press \"Add or remove lines\"."));
         } else if !app.panels.editor.talk_overlay {
             ui.label(theme::faint_label("The window is off (closing it with the cross turns this off). Tick the box to bring it back."));
         }
@@ -1292,30 +1374,38 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
                 time_names(time),
                 service.map(|(what, _)| format!("  \u{b7}  opens {what}")).unwrap_or_default()
             );
-            egui::CollapsingHeader::new(egui::RichText::new(title).color(theme::TEXT_DIM))
+            // a header never wraps or cuts its title, it would push the panel wider
+            let room = (ui.available_width() - 28.0).max(60.0);
+            let shown = cut_to_width(ui, &title, room);
+            let cut = shown != title;
+            let header = egui::CollapsingHeader::new(egui::RichText::new(shown).color(theme::TEXT_DIM))
                 .id_salt(("talk", id, t))
                 .default_open(open_service)
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(theme::faint_label("Plays once the chapter"));
+                    // rows of their own: a selection box does not wrap, it would push the panel wider
+                    ui.label(theme::faint_label("Plays once the chapter"));
+                    ui.horizontal(|ui| {
                         let chapters = talks["scenarios"].as_array().map(|a| a.len()).unwrap_or(0);
-                        egui::ComboBox::from_id_salt(("talk_chapter", id, t)).selected_text(chapter_name(talks, cond[0] as u64)).width(210.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("talk_chapter", id, t)).selected_text(chapter_name(talks, cond[0] as u64)).width((ui.available_width() - 60.0).clamp(80.0, 210.0)).truncate().show_ui(ui, |ui| {
                             for g in 0..chapters {
                                 let jp = talks["scenarios"][g]["title"].as_str().unwrap_or("");
                                 ui.selectable_value(&mut cond[0], g as u8, format!("{g}  {}  {jp}", chapter_name(talks, g as u64)));
                             }
                         });
+                        ui.add(egui::DragValue::new(&mut cond[0]).range(0..=255)).on_hover_text("The chapter's number: the id scripts pass to SetScenarioFlag / GetScenarioFlag");
+                    });
+                    ui.horizontal(|ui| {
                         ui.label(theme::faint_label("has reached"));
                         let stages = chapter_stages(talks, cond[0] as u64);
-                        egui::ComboBox::from_id_salt(("talk_stage", id, t)).selected_text(stage_label(cond[1] as u64)).width(150.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt(("talk_stage", id, t)).selected_text(stage_label(cond[1] as u64)).width((ui.available_width() - 80.0).clamp(80.0, 150.0)).truncate().show_ui(ui, |ui| {
                             for (stage, text) in &stages {
                                 let short: String = text.chars().take(34).collect();
                                 ui.selectable_value(&mut cond[1], *stage as u8, format!("{}  {short}", stage_label(*stage))).on_hover_text(text);
                             }
                         });
-                        ui.add(egui::DragValue::new(&mut cond[0]).range(0..=255)).on_hover_text("The chapter's number: the id scripts pass to SetScenarioFlag / GetScenarioFlag");
-                        ui.label(theme::faint_label("\u{2265}"));
                         ui.add(egui::DragValue::new(&mut cond[1]).range(0..=255)).on_hover_text("The stage number inside the chapter");
+                    });
+                    ui.horizontal_wrapped(|ui| {
                         for (bit, name) in [(1u8, "morning"), (2, "day"), (4, "evening"), (8, "night")] {
                             let mut on = cond[2] & bit != 0;
                             if ui.checkbox(&mut on, name).changed() {
@@ -1517,6 +1607,9 @@ fn dialogue_section(app: &mut ViewerApp, ui: &mut egui::Ui, obj: &SceneObject, l
                         }
                     }
                 });
+            if cut {
+                header.header_response.on_hover_text(title);
+            }
             // the widgets above edit a copy: keep it (or drop it when it is back to the game's value)
             if cond != orig {
                 app.panels.editor.talk_edits.insert(edit_key, cond);
@@ -1742,17 +1835,59 @@ pub struct Scene {
 struct Parked {
     scene: Arc<Scene>,
     original: Vec<SceneObject>,
-    selected_object: Option<usize>,
+    pub(super) selected_object: Option<usize>,
     camera: Camera,
     mesh: Option<Arc<Mesh>>,
     undo: Vec<Vec<SceneObject>>,
     redo: Vec<Vec<SceneObject>>,
     dirty: bool,
     status: String,
+    clean: Option<Clean>,
+    unsaved_parts: Vec<&'static str>,
+}
+
+/// A level as it was opened or last saved: `EditorPanel::state_doc`, to see whether an undo brought it back there.
+struct Clean {
+    doc: serde_json::Value,
+    /// the 2D view had this level loaded
+    with_2d: bool,
+}
+
+/// The parts of a level's project file and what they are called in the list of unsaved work.
+const PARTS: [(&str, &str); 9] = [
+    ("edits", "objects"),
+    ("ops", "objects"),
+    ("objects", "objects"),
+    ("collision", "collision"),
+    ("collision_meshes", "collision"),
+    ("lights", "lights"),
+    ("day_cycle", "day and night colours"),
+    ("materials", "materials"),
+    ("level2d", "2D version"),
+];
+
+/// Unsaved edits of levels in the background, as the project file they would be saved to. Everything that reads a
+/// level's project goes through `project`, so a level comes back with its edits when it is opened again.
+#[derive(Default)]
+pub struct Drafts(std::collections::HashMap<String, serde_json::Value>);
+
+impl Drafts {
+    /// The level's newest edits: the unsaved ones, else `editor_projects/<level>.json`, else null.
+    pub fn project(&self, root: &Path, level: &str) -> serde_json::Value {
+        if let Some(v) = self.0.get(level) {
+            return v.clone();
+        }
+        std::fs::read_to_string(root.join("editor_projects").join(format!("{level}.json")))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(serde_json::Value::Null)
+    }
 }
 
 struct Loaded {
     scene: Scene,
+    /// the level's project file (null without one)
+    saved: serde_json::Value,
     mesh: Option<Mesh>,
 }
 
@@ -1761,9 +1896,9 @@ pub struct EditorPanel {
     pub view2d: crate::ui::panels::editor2d::View2D,
     maps: Vec<String>,
     selected_map: Option<String>,
-    scene: Option<Arc<Scene>>,
+    pub(super) scene: Option<Arc<Scene>>,
     original: Vec<SceneObject>,
-    selected_object: Option<usize>,
+    pub(super) selected_object: Option<usize>,
     pub camera: Camera,
     mesh: Option<Arc<Mesh>>,
     mesh_id: u64,
@@ -1856,6 +1991,12 @@ pub struct EditorPanel {
     pub show_scene_dock: bool,
     /// Scene dock on the right, Inspector on the left
     pub swap_docks: bool,
+    /// the level in front without unsaved edits; `None` until it is loaded
+    clean: Option<Clean>,
+    /// what differs from `clean`, in words
+    unsaved_parts: Vec<&'static str>,
+    /// something was clicked or typed since the last look at `clean`
+    recheck: bool,
     /// show the Scene / Inspector dock as a free window instead of a side panel
     pub float_scene: bool,
     pub float_inspector: bool,
@@ -1888,6 +2029,24 @@ pub struct EditorPanel {
     tools: crate::ui::asset_jobs::AssetTools,
     /// other open levels, by id
     parked: std::collections::HashMap<String, Parked>,
+    /// levels whose draft was saved in this session but not written to the mod
+    not_in_mod: std::collections::BTreeSet<String>,
+    /// levels (and "<level> events") that went into the mod since the project was opened
+    saved_now: std::collections::BTreeSet<String>,
+    /// levels of the mod that were not made here (`drafts::outside`): a save does not replace them unasked
+    pub(crate) outside: std::collections::BTreeSet<String>,
+    /// the ones of them the user said may be replaced
+    replace_ok: std::collections::BTreeSet<String>,
+    /// levels only the editor has
+    not_in_game: std::collections::BTreeSet<String>,
+    /// levels whose events are not in the mod, except the one in front
+    events_wait: std::collections::BTreeSet<String>,
+    /// name, map picture, music and the like brought back after a crash, until the level has loaded its own
+    pub(crate) rescued: Option<crate::ui::recovery::Details>,
+    /// the level file being written to the mod, and whether chest or monster group edits go with it
+    staging: Option<(String, bool)>,
+    /// their unsaved edits besides the objects (collision, lights, materials, 2D view)
+    pub(crate) drafts: Drafts,
     /// real models drawn at actors (View > Models)
     pub show_models: bool,
     models: std::collections::HashMap<String, ModelState>,
@@ -2000,6 +2159,18 @@ impl Default for EditorPanel {
             edit_group: None,
             tools: Default::default(),
             parked: Default::default(),
+            clean: None,
+            unsaved_parts: Vec::new(),
+            recheck: false,
+            not_in_mod: Default::default(),
+            saved_now: Default::default(),
+            outside: Default::default(),
+            replace_ok: Default::default(),
+            not_in_game: Default::default(),
+            events_wait: Default::default(),
+            rescued: None,
+            staging: None,
+            drafts: Default::default(),
             show_models: true,
             models: Default::default(),
             model_tx: model_channel.0,
@@ -2051,18 +2222,99 @@ impl EditorPanel {
     }
 
     /// Opens `map` the next time the editor is drawn.
-    pub fn request(&mut self, map: &str) {
+    pub fn request(&mut self, root: &Path, map: &str) {
         if self.selected_map.as_deref() == Some(map) && self.scene.is_some() {
             return;
         }
-        self.park_current();
+        self.park_current(root);
         self.selected_map = Some(map.to_string());
         self.scene = None;
         self.loading = false;
     }
 
+    /// Loads what belongs to the level in front besides its objects (collision, lights, materials) once per level.
+    fn ensure_layers(&mut self, root: &Path) {
+        let Some(level) = self.scene.as_ref().map(|s| s.id.clone()) else { return };
+        if self.collision_for != level {
+            let shapes = crate::data::collision::load(root, &level).unwrap_or_default();
+            self.collision_moves = vec![[0.0; 3]; shapes.len()];
+            self.collision_dropped = vec![false; shapes.len()];
+            self.collision_vertex_deltas = vec![std::collections::BTreeMap::new(); shapes.len()];
+            self.collision_meshes.clear();
+            self.collision_undo.clear();
+            self.collision = Arc::new(shapes);
+            self.collision_for = level.clone();
+            self.collision_sel = None;
+            self.collision_pick = None;
+            self.collision_verts.clear();
+            self.collision_gizmo = None;
+            self.level_tools.clear_walk();
+            let project = self.drafts.project(root, &level);
+            collision_edit::load_saved(&project, self);
+        }
+        self.lights.ensure_loaded(root, &level, &self.drafts);
+        self.materials.ensure_loaded(root, &level, &self.drafts);
+        let with_2d = self.view2d.holds(&level);
+        if !self.dirty && self.clean.as_ref().is_none_or(|c| c.with_2d != with_2d) {
+            self.clean = self.state_doc(root).map(|doc| Clean { doc, with_2d });
+        }
+    }
+
+    /// Everything Save would write for the level in front, with the day and night colours all levels share.
+    fn state_doc(&self, root: &Path) -> Option<serde_json::Value> {
+        let (_, mut doc) = self.project_doc(root)?;
+        doc["day_cycle"] = self.lights.day_cycle_entries().unwrap_or_default().into();
+        Some(doc)
+    }
+
+    /// Undo, a reset or moving something back by hand can bring the level to where it was saved: then nothing is
+    /// unsaved. Looks after a click or a key, one frame later, when its edit is done.
+    pub fn check_unsaved(&mut self, ctx: &egui::Context, root: &Path) {
+        if std::mem::take(&mut self.recheck) {
+            self.compare_with_saved(root);
+        }
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::PointerButton { pressed: false, .. }))) {
+            self.recheck = true;
+            ctx.request_repaint();
+        }
+    }
+
+    fn compare_with_saved(&mut self, root: &Path) {
+        if self.view2d.take_edited() {
+            self.dirty = true;
+        }
+        if !self.dirty {
+            self.unsaved_parts.clear();
+            return;
+        }
+        let (Some(now), Some(clean)) = (self.state_doc(root), &self.clean) else { return };
+        self.unsaved_parts = PARTS.iter().filter(|(key, _)| now[*key] != clean.doc[*key]).map(|(_, name)| *name).collect();
+        self.unsaved_parts.dedup();
+        if now == clean.doc {
+            self.dirty = false;
+            // an older copy from when this level was in the background
+            if let Some(scene) = &self.scene {
+                self.drafts.0.remove(&scene.id);
+            }
+        }
+    }
+
+    /// What is unsaved in a level, in words; empty before the first look.
+    pub fn unsaved_parts(&self, level: &str) -> &[&'static str] {
+        if self.scene.as_ref().is_some_and(|s| s.id == level) {
+            return &self.unsaved_parts;
+        }
+        self.parked.get(level).map_or(&[], |p| &p.unsaved_parts)
+    }
+
     /// Moves the level in front into the background, keeping its edits.
-    fn park_current(&mut self) {
+    fn park_current(&mut self, root: &Path) {
+        if self.view2d.take_edited() {
+            self.dirty = true;
+        }
+        if self.dirty && let Some((level, project)) = self.project_doc(root) {
+            self.drafts.0.insert(level, project);
+        }
         let (Some(map), Some(scene)) = (self.selected_map.clone(), self.scene.take()) else { return };
         self.parked.insert(
             map,
@@ -2076,6 +2328,8 @@ impl EditorPanel {
                 redo: std::mem::take(&mut self.redo),
                 dirty: std::mem::replace(&mut self.dirty, false),
                 status: std::mem::take(&mut self.status),
+                clean: self.clean.take(),
+                unsaved_parts: std::mem::take(&mut self.unsaved_parts),
             },
         );
         self.gizmo = None;
@@ -2096,6 +2350,8 @@ impl EditorPanel {
         self.redo = p.redo;
         self.dirty = p.dirty;
         self.status = p.status;
+        self.clean = p.clean;
+        self.unsaved_parts = p.unsaved_parts;
         self.loading = false;
         true
     }
@@ -2104,38 +2360,144 @@ impl EditorPanel {
     pub fn unsaved_levels(&self) -> Vec<(String, usize)> {
         let mut out = Vec::new();
         if let Some(scene) = &self.scene {
-            let n = self.changed_objects().len();
-            if self.dirty || n > 0 {
-                out.push((scene.id.clone(), n));
+            if self.dirty {
+                out.push((scene.id.clone(), self.changed_objects().len()));
             }
         }
-        for (id, p) in &self.parked {
-            let n = changed_between(&p.scene.objects, &p.original).len();
-            if p.dirty || n > 0 {
-                out.push((id.clone(), n));
-            }
+        for (id, p) in self.parked.iter().filter(|(_, p)| p.dirty) {
+            out.push((id.clone(), changed_between(&p.scene.objects, &p.original).len()));
         }
         out.sort();
         out
     }
 
+    /// Name, map picture, music and the like of the level in front that wait for a Save to mod. Events have a draft
+    /// file of their own; everything else is gone when the app closes.
+    pub fn unsaved_details(&self) -> Option<(String, Vec<&'static str>)> {
+        if let Some(d) = &self.rescued {
+            return Some((d.level.clone(), vec!["name, map or music"]));
+        }
+        let id = self.scene.as_ref()?.id.clone();
+        let what: Vec<_> = level_card::pending(self).into_iter().filter(|w| *w != "events").collect();
+        (!what.is_empty()).then_some((id, what))
+    }
+
+    /// Unsaved edits for the recovery file: the levels' project files, the day and night colours, and `unsaved_details`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn rescue(&mut self, root: &Path) -> (std::collections::BTreeMap<String, serde_json::Value>, Option<serde_json::Value>, Option<crate::ui::recovery::Details>) {
+        if self.view2d.take_edited() {
+            self.dirty = true;
+        }
+        let mut levels: std::collections::BTreeMap<_, _> = self.parked.iter().filter(|(_, p)| p.dirty).map(|(id, _)| (id.clone(), self.drafts.project(root, id))).collect();
+        if self.dirty {
+            levels.extend(self.project_doc(root));
+        }
+        let day_cycle = self.lights.day_cycle_entries().filter(|e| !levels.is_empty() && !e.is_empty()).map(|e| serde_json::json!({ "entries": e }));
+        (levels, day_cycle, self.rescued.clone().or_else(|| level_card::rescue(self)))
+    }
+
+    /// Edits from the recovery file become the level's draft; one that was there is copied to `old`.
+    pub(crate) fn put_back(&mut self, root: &Path, old: &Path, level: &str, project: &serde_json::Value) -> Result<(), String> {
+        crate::ui::recovery::keep(&root.join("editor_projects").join(format!("{level}.json")), old);
+        write_project(root, level, &[], project)?;
+        self.not_in_mod.insert(level.to_string());
+        Ok(())
+    }
+
+    /// What was found at the start: drafts of an earlier session or an older version that the mod does not have.
+    /// The look takes a moment; what was saved to the mod in the meantime is not waiting any more.
+    pub fn drafts_found(&mut self, d: &dqxi_formats::drafts::Drafts) {
+        (self.outside, self.not_in_game) = (d.outside.clone(), d.not_in_game.clone());
+        self.not_in_mod.extend(d.levels.iter().filter(|l| !self.saved_now.contains(*l)).cloned());
+        self.events_wait.extend(d.events.iter().filter(|l| !self.saved_now.contains(&format!("{l} events"))).cloned());
+        // these went along with the first level
+        if d.shared && self.saved_now.iter().all(|l| l.ends_with(" events")) {
+            level_card::found_shared_drafts(&d.shared_what);
+        }
+    }
+
+    /// Level edits that are safe in a draft but not in the mod.
+    pub fn only_drafts(&self) -> Vec<String> {
+        let unsaved = self.unsaved_levels();
+        let mut out: Vec<String> = self
+            .not_in_mod
+            .iter()
+            .filter(|id| !unsaved.iter().any(|(u, _)| u == *id) && !self.not_in_game.contains(*id))
+            .map(|id| format!("{}: changes to the level", super::level_kind::readable_level(id, false)))
+            .collect();
+        if let Some(scene) = &self.scene
+            && !self.not_in_game.contains(&scene.id)
+            && level_card::pending(self).contains(&"events")
+        {
+            out.push(format!("{}: events", super::level_kind::readable_level(&scene.id, false)));
+        }
+        let front = self.scene.as_ref().map(|s| &s.id);
+        out.extend(self.events_wait.iter().filter(|id| Some(*id) != front).map(|id| format!("{}: events", super::level_kind::readable_level(id, false))));
+        if level_card::shared_drafts() {
+            out.extend(level_card::shared_in_words());
+        }
+        out
+    }
+
+    /// The level in front has something the mod does not.
+    fn front_waits(&self) -> bool {
+        self.scene.as_ref().is_some_and(|s| self.dirty || self.not_in_mod.contains(&s.id) || !level_card::pending(self).is_empty() || level_card::shared_drafts())
+    }
+
+    /// Save All: every level with edits goes into its draft and from there into the mod.
+    pub fn save_levels_to_mod(&mut self, root: &Path) {
+        let front = self.scene.as_ref().map(|s| s.id.clone()).filter(|_| self.front_waits());
+        self.save_all_levels(root);
+        let failed: Vec<String> = self.unsaved_levels().into_iter().map(|(id, _)| id).collect();
+        let front = front.filter(|id| !failed.contains(id));
+        let mut others: Vec<String> = self.not_in_mod.iter().filter(|id| Some(*id) != front.as_ref() && !failed.contains(id)).cloned().collect();
+        // chest and monster group edits go along with any level
+        if front.is_none() && others.is_empty() && level_card::shared_drafts() {
+            others.extend(self.parked.keys().find(|id| root.join("editor_projects").join(format!("{id}.json")).is_file()).cloned());
+        }
+        // chests and monster groups from an earlier session: any level with a draft takes them along
+        if front.is_none() && others.is_empty() && level_card::shared_drafts() {
+            others.extend(level_card::any_level(self, root));
+        }
+        if front.is_some() || !others.is_empty() || !self.events_wait.is_empty() {
+            level_card::flush(self, root, front.into_iter().chain(others).collect());
+        }
+    }
+
     /// Writes the project file of every level that has unsaved edits.
     pub fn save_all_levels(&mut self, root: &Path) -> usize {
         let mut saved = 0;
-        if self.dirty {
-            self.save_project(root);
+        if self.dirty && self.save_project(root) {
             saved += 1;
         }
-        for p in self.parked.values_mut().filter(|p| p.dirty) {
-            match write_project(root, &p.scene, &p.original, &[], &[], &[], &[], &[], &[], &[], None) {
+        let mut failed = Vec::new();
+        for (id, p) in self.parked.iter_mut().filter(|(_, p)| p.dirty) {
+            let project = self.drafts.project(root, id);
+            match write_project(root, id, &p.scene.objects, &project) {
                 Ok(_) => {
                     p.dirty = false;
+                    // read again when it is opened
+                    p.clean = None;
+                    p.unsaved_parts.clear();
+                    self.drafts.0.remove(id);
+                    self.not_in_mod.insert(id.clone());
                     saved += 1;
                 }
-                Err(e) => self.status = e,
+                Err(e) => failed.push(format!("{id}: {e}")),
             }
         }
+        if saved > 0 {
+            self.lights.save_day_cycle(root);
+        }
+        if !failed.is_empty() {
+            self.status = failed.join("; ");
+        }
         saved
+    }
+
+    /// Why levels are still unsaved after Save All.
+    pub fn save_error(&self) -> Option<String> {
+        (self.dirty || self.parked.values().any(|p| p.dirty)).then(|| self.status.clone())
     }
 
     pub fn revert_all(&mut self) {
@@ -2157,15 +2519,66 @@ impl EditorPanel {
         };
     }
 
-    pub fn can_undo(&self) -> bool {
+    fn can_undo_level(&self) -> bool {
+        if self.view2d.on {
+            return self.view2d.can_undo();
+        }
         !self.undo.is_empty() || !self.collision_undo.is_empty() || !self.lights.undo.is_empty() || !self.materials.undo.is_empty()
     }
 
+    fn can_redo_level(&self) -> bool {
+        if self.view2d.on { self.view2d.can_redo() } else { !self.redo.is_empty() }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.can_undo_level() || self.events_shown() && self.level_events.undo_at().is_some()
+    }
+
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        self.can_redo_level() || self.events_shown() && self.level_events.redo_at().is_some()
+    }
+
+    /// The event builder holds the events of the level in front.
+    fn events_shown(&self) -> bool {
+        self.scene.as_ref().is_some_and(|s| s.id == self.level_events.for_level)
+    }
+
+    fn level_steps(&self) -> usize {
+        self.undo.len() + self.collision_undo.len() + self.lights.undo.len() + self.materials.undo.len() + self.view2d.steps()
+    }
+
+    /// Looks for an edit in the event builder and makes it an undo step.
+    fn note_events(&mut self, control: Option<egui::Id>) {
+        let steps = self.level_steps();
+        if self.events_shown() && self.level_events.note(control, steps) {
+            self.redo.clear();
+            self.view2d.clear_redo();
+        }
     }
 
     pub fn undo_action(&mut self) {
+        self.note_events(None);
+        let events = self.level_events.undo_at().filter(|_| self.events_shown());
+        if events.is_some_and(|at| self.level_steps() <= at || !self.can_undo_level()) {
+            self.level_events.step(true);
+            return;
+        }
+        self.undo_level();
+        self.level_events.level_stepped(self.level_steps());
+    }
+
+    pub fn redo_action(&mut self) {
+        self.note_events(None);
+        let events = self.level_events.redo_at().filter(|_| self.events_shown());
+        if events.is_some_and(|at| self.level_steps() >= at || !self.can_redo_level()) {
+            self.level_events.step(false);
+            return;
+        }
+        self.redo_level();
+        self.level_events.level_stepped(self.level_steps());
+    }
+
+    fn undo_level(&mut self) {
         if self.view2d.on {
             self.view2d.undo();
             return;
@@ -2233,7 +2646,7 @@ impl EditorPanel {
         }
     }
 
-    pub fn redo_action(&mut self) {
+    fn redo_level(&mut self) {
         if self.view2d.on {
             self.view2d.redo();
             return;
@@ -2246,9 +2659,8 @@ impl EditorPanel {
             }
     }
 
-    /// Ctrl+S: write the project file for the open level.
-    pub fn save_current(&mut self, root: &Path) {
-        self.save_project(root);
+    pub fn level_open(&self) -> bool {
+        self.scene.is_some()
     }
 
     fn scan_maps(&mut self, root: &Path) {
@@ -2291,7 +2703,7 @@ impl EditorPanel {
 
     fn select(&mut self, root: &Path, pool: &crate::utils::Pool, map: &str) {
         if self.scene.is_some() && self.selected_map.as_deref() != Some(map) {
-            self.park_current();
+            self.park_current(root);
         }
         if self.restore(map) {
             return;
@@ -2305,6 +2717,8 @@ impl EditorPanel {
         self.undo.clear();
         self.redo.clear();
         self.dirty = false;
+        self.clean = None;
+        self.unsaved_parts.clear();
         self.loading = true;
         self.status = format!("Loading {map}\u{2026}");
         let scene_path = root.join("game_assets/maps").join(map).join("scene.json");
@@ -2332,7 +2746,8 @@ impl EditorPanel {
                     // show the sibling's room, the way collision::load already does for the wall shapes
                     mesh = sibling_background(&root, &map_name).and_then(|path| crate::render::mesh::load_obj(&path).ok());
                 }
-                Ok(Loaded { scene, mesh })
+                let saved = Drafts::default().project(&root, &map_name);
+                Ok(Loaded { scene, saved, mesh })
             })();
             let _ = tx.send(result);
         });
@@ -2342,7 +2757,9 @@ impl EditorPanel {
         let Ok(result) = self.rx.try_recv() else { return };
         self.loading = false;
         match result {
-            Ok(loaded) => {
+            Ok(mut loaded) => {
+                self.original = loaded.scene.objects.clone();
+                restore_objects(&loaded.saved, &mut loaded.scene.objects);
                 let count = loaded.scene.objects.len();
                 self.status = match &loaded.mesh {
                     Some(mesh) => format!(
@@ -2352,7 +2769,7 @@ impl EditorPanel {
                         human_size(mesh.vertices.len() as u64 * 4 + mesh.indices.len() as u64 * 4)
                     ),
                     None => format!(
-                        "{} objects  \u{b7}  no converted background mesh (run: dqxi convert --models)",
+                        "{} objects  \u{b7}  no 3D room",
                         human_count(count)
                     ),
                 };
@@ -2383,7 +2800,6 @@ impl EditorPanel {
                 } else {
                     None
                 };
-                self.original = loaded.scene.objects.clone();
                 // scripted shots: DQXI_EDITOR_CAM="x,y,z,distance,azimuth,elevation"
                 if let Ok(v) = std::env::var("DQXI_EDITOR_CAM") {
                     let f: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
@@ -2400,6 +2816,7 @@ impl EditorPanel {
                    
                 }
                 self.scene = Some(Arc::new(loaded.scene));
+                self.clean = None;
             }
             Err(e) => {
                 self.status = e;
@@ -2414,30 +2831,60 @@ impl EditorPanel {
         }
     }
 
-    fn save_project(&mut self, root: &Path) {
-        let Some(scene) = &self.scene else { return };
-        let level2d = self.view2d.project_section(&scene.id);
-        let light_edits = self.lights.project_json();
-        self.lights.save_day_cycle(root);
-        let mat_edits = self.materials.project_json(self.mesh.as_deref());
-        match write_project(
-            root,
-            scene,
-            &self.original,
-            &self.collision,
-            &self.collision_moves,
-            &self.collision_dropped,
-            &self.collision_vertex_deltas,
-            &self.collision_meshes,
-            &light_edits,
-            &mat_edits,
-            level2d,
-        ) {
-            Ok(path) => {
-                self.dirty = false;
-                self.status = format!("Saved project {path}");
+    /// Id and project file content of the level in front, with every layer. A layer that is not loaded for this level
+    /// (the 2D view of a level only seen in 3D) keeps what the project has.
+    fn project_doc(&self, root: &Path) -> Option<(String, serde_json::Value)> {
+        let scene = self.scene.as_ref()?;
+        let mut doc = objects_project(scene, &self.original);
+        let old = self.drafts.project(root, &scene.id);
+        if self.collision_for == scene.id {
+            (doc["collision"], doc["collision_meshes"]) = collision_project(
+                &self.collision,
+                &self.collision_moves,
+                &self.collision_dropped,
+                &self.collision_vertex_deltas,
+                &self.collision_meshes,
+            );
+        } else {
+            for key in ["collision", "collision_boxes", "collision_meshes"] {
+                if old[key].is_array() {
+                    doc[key] = old[key].clone();
+                }
             }
-            Err(e) => self.status = e,
+        }
+        if self.lights.loaded_for == scene.id {
+            doc["lights"] = self.lights.project_json().into();
+        } else if old["lights"].is_array() {
+            doc["lights"] = old["lights"].clone();
+        }
+        if self.materials.loaded_for == scene.id {
+            doc["materials"] = self.materials.project_json(self.mesh.as_deref()).into();
+        } else if old["materials"].is_array() {
+            doc["materials"] = old["materials"].clone();
+        }
+        doc["level2d"] = self.view2d.project_section(&scene.id).unwrap_or_else(|| old["level2d"].clone());
+        Some((scene.id.clone(), doc))
+    }
+
+    /// Writes the project file of the level in front; false when that did not work (`status` says why).
+    fn save_project(&mut self, root: &Path) -> bool {
+        let Some((id, doc)) = self.project_doc(root) else { return false };
+        self.lights.save_day_cycle(root);
+        let objects = self.scene.as_ref().map_or(&[][..], |s| &s.objects);
+        match write_project(root, &id, objects, &doc) {
+            Ok(path) => {
+                self.drafts.0.remove(&id);
+                self.not_in_mod.insert(id);
+                self.dirty = false;
+                self.unsaved_parts.clear();
+                self.clean = self.state_doc(root).map(|doc| Clean { doc, with_2d: self.view2d.holds(&self.scene.as_ref().map_or("", |s| &s.id)) });
+                self.status = format!("Saved project {path}");
+                true
+            }
+            Err(e) => {
+                self.status = e;
+                false
+            }
         }
     }
 
@@ -2477,12 +2924,24 @@ impl EditorPanel {
             Err(e) => self.status = format!("Export failed: {e}"),
         }
     }
+    /// Save to mod for a level that was made elsewhere, once the user said so. A copy of it is kept.
+    pub(crate) fn replace_built_level(&mut self, root: &Path) {
+        let Some(map) = self.scene.as_ref().map(|s| s.id.clone()) else { return };
+        match dqxi_formats::drafts::keep_level(root, &map) {
+            Ok(backup) => {
+                self.replace_ok.insert(map);
+                self.save_to_mod(root);
+                self.status = format!("Saving to the mod\u{2026} The level as it was is in {backup}");
+            }
+            Err(e) => self.status = format!("Not saved, because no copy of the level could be made: {e}"),
+        }
+    }
+
     /// Writes the project and stages `mod/romfs/level3d/<map>.pack` in one go.
-    fn save_to_mod(&mut self, root: &Path) {
+    pub fn save_to_mod(&mut self, root: &Path) {
         let Some(scene) = &self.scene else { return };
         let map = scene.id.clone();
-        self.save_project(root);
-        if self.status.starts_with("Save failed") {
+        if !self.save_project(root) {
             return;
         }
         let project = root.join("editor_projects").join(format!("{map}.json"));
@@ -2490,9 +2949,8 @@ impl EditorPanel {
             self.status = "project file was not written".into();
             return;
         }
-        self.tools.import_path = project.to_string_lossy().into_owned();
         // level name, map picture, music, battle place and events go first, then the level file (level_card.rs)
-        level_card::flush(self, root, Some(map));
+        level_card::flush(self, root, vec![map]);
     }
 }
 
@@ -2819,30 +3277,9 @@ fn ops_between(objects: &[SceneObject], original: &[SceneObject]) -> Vec<serde_j
     ops
 }
 
-/// Writes `editor_projects/<level>.json` (objects plus the byte edits they imply).
-/// `level2d`: the 2D view's section (Some(Null) = no 2D changes); None keeps whatever the file already has.
-#[allow(clippy::too_many_arguments)]
-fn write_project(
-    root: &Path,
-    scene: &Scene,
-    original: &[SceneObject],
-    shapes: &[crate::data::collision::Shape],
-    collision: &[[f32; 3]],
-    dropped: &[bool],
-    vertex_deltas: &[std::collections::BTreeMap<usize, [f32; 3]>],
-    meshes: &[collision_edit::CollisionMesh],
-    lights: &[serde_json::Value],
-    materials: &[serde_json::Value],
-    level2d: Option<serde_json::Value>,
-) -> Result<String, String> {
-    validate_objects(&scene.objects)?;
-    let level2d = level2d.unwrap_or_else(|| {
-        std::fs::read_to_string(root.join("editor_projects").join(format!("{}.json", scene.id)))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .map(|v| v["level2d"].clone())
-            .unwrap_or(serde_json::Value::Null)
-    });
+/// Project file content (`editor_projects/<level>.json`) of a level's objects, plus the byte edits they imply; the
+/// other layers are empty (`EditorPanel::project_doc` fills them).
+fn objects_project(scene: &Scene, original: &[SceneObject]) -> serde_json::Value {
     let mut edits: Vec<serde_json::Value> = edits_between(&scene.objects, original)
         .into_iter()
         .map(|(offset, value)| serde_json::json!({"offset": offset, "value": value}))
@@ -2859,63 +3296,116 @@ fn write_project(
                 }
             }),
     );
-    let project = serde_json::json!({
+    serde_json::json!({
         "format": "DQXI_LEVEL_EDIT",
         "map": scene.id,
         "source": scene.source,
         "objects": scene.objects,
         "edits": edits,
         "ops": ops_between(&scene.objects, original),
-        "collision": collision
-            .iter()
-            .enumerate()
-            .filter(|(i, d)| {
-                d.iter().any(|v| v.abs() > 1e-6)
-                    || dropped.get(*i).copied().unwrap_or(false)
-                    || vertex_deltas.get(*i).is_some_and(|m| !m.is_empty())
-            })
-            // "file": chit (hero) or yhit (monsters); "shape": the index inside that file
-            .map(|(i, d)| {
-                let (file, index) = shapes.get(i).map(|s| (s.layer.file(), s.index)).unwrap_or(("chit", i));
-                let vds: serde_json::Map<String, serde_json::Value> = vertex_deltas
-                    .get(i)
-                    .map(|m| {
-                        m.iter()
-                            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let mut obj = serde_json::json!({"file": file, "shape": index, "delta": d, "drop": dropped.get(i).copied().unwrap_or(false)});
-                if !vds.is_empty() {
-                    obj["vertex_deltas"] = serde_json::Value::Object(vds);
-                }
-                obj
-            })
-            .collect::<Vec<_>>(),
+        "collision": [],
         "collision_boxes": [],
-        "collision_meshes": meshes
-            .iter()
-            .map(|m| {
-                let mut files = Vec::new();
-                if m.hero { files.push("chit"); }
-                if m.monster { files.push("yhit"); }
-                serde_json::json!({
-                    "name": m.name,
-                    "verts": m.vertices,
-                    "tris": m.triangles,
-                    "attribute": m.attribute,
-                    "files": files,
+        "collision_meshes": [],
+        "lights": [],
+        "materials": [],
+        "level2d": null,
+    })
+}
+
+/// Puts the object edits of a project file (`objects_project`) back into the objects of the game's level.
+fn restore_objects(project: &serde_json::Value, objects: &mut Vec<SceneObject>) {
+    let at = |s: &str| u32::from_str_radix(s.trim_start_matches("0x"), 16).ok();
+    let list = |key: &str| project[key].as_array().cloned().unwrap_or_default();
+    let edits: std::collections::HashMap<u32, serde_json::Value> = list("edits").into_iter().filter_map(|e| Some((at(e["offset"].as_str()?)?, e["value"].clone()))).collect();
+    let saved: Vec<SceneObject> = list("objects").into_iter().filter_map(|o| serde_json::from_value(o).ok()).collect();
+    let ops = list("ops");
+    let op = |kind: &str, offset: &str| ops.iter().find(|o| o["op"] == kind && o["offset"] == offset);
+    for o in objects.iter_mut() {
+        let f = &o.field_offsets;
+        for (values, offsets) in [(&mut o.position, &f.position), (&mut o.scale, &f.scale), (&mut o.rotation, &f.rotation)] {
+            for (v, offset) in values.iter_mut().zip(offsets) {
+                if let Some(new) = at(offset).and_then(|a| edits.get(&a)?.as_f64()) {
+                    *v = new as f32;
+                }
+            }
+        }
+        for p in o.props.iter_mut().filter(|p| p.editable) {
+            if let Some(new) = at(&p.offset).and_then(|a| edits.get(&a)) {
+                p.value = if p.ty == "f32" { new.as_f64().map(|v| (v as f32).to_bits() as i64) } else { new.as_i64() }.unwrap_or(p.value);
+            }
+        }
+        o.deleted = match saved.iter().find(|s| s.id == o.id) {
+            Some(s) => s.deleted,
+            None => op("delete", &o.record_offset).is_some(),
+        };
+        if o.kind == "actor"
+            && let Some(path) = op("npc_path", &o.record_offset)
+        {
+            o.npc_path = serde_json::from_value(path["path"].clone()).unwrap_or_default();
+        }
+    }
+    objects.extend(saved.into_iter().filter(|o| o.new_from.is_some()));
+}
+
+/// The `collision` and `collision_meshes` lists of a project file.
+fn collision_project(
+    shapes: &[crate::data::collision::Shape],
+    collision: &[[f32; 3]],
+    dropped: &[bool],
+    vertex_deltas: &[std::collections::BTreeMap<usize, [f32; 3]>],
+    meshes: &[collision_edit::CollisionMesh],
+) -> (serde_json::Value, serde_json::Value) {
+    let shapes: Vec<serde_json::Value> = collision
+        .iter()
+        .enumerate()
+        .filter(|(i, d)| {
+            d.iter().any(|v| v.abs() > 1e-6)
+                || dropped.get(*i).copied().unwrap_or(false)
+                || vertex_deltas.get(*i).is_some_and(|m| !m.is_empty())
+        })
+        // "file": chit (hero) or yhit (monsters); "shape": the index inside that file
+        .map(|(i, d)| {
+            let (file, index) = shapes.get(i).map(|s| (s.layer.file(), s.index)).unwrap_or(("chit", i));
+            let vds: serde_json::Map<String, serde_json::Value> = vertex_deltas
+                .get(i)
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+                        .collect()
                 })
+                .unwrap_or_default();
+            let mut obj = serde_json::json!({"file": file, "shape": index, "delta": d, "drop": dropped.get(i).copied().unwrap_or(false)});
+            if !vds.is_empty() {
+                obj["vertex_deltas"] = serde_json::Value::Object(vds);
+            }
+            obj
+        })
+        .collect();
+    let meshes: Vec<serde_json::Value> = meshes
+        .iter()
+        .map(|m| {
+            let mut files = Vec::new();
+            if m.hero { files.push("chit"); }
+            if m.monster { files.push("yhit"); }
+            serde_json::json!({
+                "name": m.name,
+                "verts": m.vertices,
+                "tris": m.triangles,
+                "attribute": m.attribute,
+                "files": files,
             })
-            .collect::<Vec<_>>(),
-        "lights": lights,
-        "materials": materials,
-        "level2d": level2d,
-    });
+        })
+        .collect();
+    (shapes.into(), meshes.into())
+}
+
+/// Writes a level's project file and returns its path.
+fn write_project(root: &Path, level: &str, objects: &[SceneObject], project: &serde_json::Value) -> Result<String, String> {
+    validate_objects(objects)?;
     let dir = root.join("editor_projects");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{}.json", scene.id));
-    serde_json::to_string_pretty(&project)
+    let path = dir.join(format!("{level}.json"));
+    serde_json::to_string_pretty(project)
         .map_err(|e| e.to_string())
         .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()))
         .map_err(|e| format!("Save failed: {e}"))?;
@@ -2949,46 +3439,22 @@ pub fn apply_float_edits(bytes: &mut [u8], edits: &[(String, f32)]) -> Result<us
     Ok(edits.len())
 }
 
-/// Background mesh of the variant this level shares its room with (`level_labels.json` geometry, else the first of
-/// the a/b/c/d siblings that has one).
+/// Background mesh of the level whose 3D room this one shows (`level_map`), when that is another one.
 fn sibling_background(root: &Path, map: &str) -> Option<PathBuf> {
-    let base = map.get(..map.len().checked_sub(1)?)?;
-    let mut names: Vec<String> = level_label(map).and_then(|l| l.geometry.clone()).into_iter().collect();
-    names.extend("abcd".chars().map(|c| format!("{base}{c}")));
-    for name in names.into_iter().filter(|n| n != map) {
-        let text = std::fs::read_to_string(root.join("game_assets/maps").join(&name).join("scene.json")).ok();
-        let bch = text
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("background_bch").and_then(|b| b.as_str()).map(str::to_owned));
-        if let Some(path) = bch.and_then(|bch| background_obj(root, &name, &bch)) {
-            return Some(path);
-        }
-    }
-    None
+    let name = dqxi_formats::level_write::Rooms::read(root).of(map).filter(|n| n != map)?;
+    background_obj(root, &name, &room_bch(root, &name)?)
+}
+
+/// `background_bch` of a level's scene.json.
+fn room_bch(root: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join("game_assets/maps").join(name).join("scene.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&text).ok()?["background_bch"].as_str().map(str::to_owned)
 }
 
 fn sibling_background_bch(root: &Path, map: &str) -> Option<PathBuf> {
-    let mut names: Vec<String> = level_label(map).and_then(|l| l.geometry.clone()).into_iter().collect();
-    if let Some(base) = map.get(..map.len().saturating_sub(1)) {
-        names.extend("abcd".chars().map(|c| format!("{base}{c}")));
-    }
-    for name in names {
-        let text = std::fs::read_to_string(root.join("game_assets/maps").join(&name).join("scene.json")).ok();
-        let bch = text
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("background_bch").and_then(|b| b.as_str()).map(str::to_owned));
-        if let Some(rel) = bch {
-            let p = root.join(rel.replace('\\', "/"));
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        let direct = root.join("game_data/packs/3d/bg").join(&name).join(format!("{name}.bch"));
-        if direct.is_file() {
-            return Some(direct);
-        }
-    }
-    None
+    let name = dqxi_formats::level_write::Rooms::read(root).of(map)?;
+    let file = room_bch(root, &name).map(|rel| root.join(rel.replace('\\', "/")));
+    file.into_iter().chain([root.join("game_data/packs/3d/bg").join(&name).join(format!("{name}.bch"))]).find(|p| p.is_file())
 }
 
 fn background_obj(root: &Path, map: &str, bch: &str) -> Option<PathBuf> {
@@ -3521,11 +3987,52 @@ fn object_label(i: usize, obj: &SceneObject) -> String {
     format!("{text}{tag}")
 }
 
+/// Chest contents or monster groups were edited: they reach the mod with the next level that is saved.
+pub(super) fn shared_drafts_changed() {
+    level_card::set_shared_drafts(true);
+}
+
+/// Picks up finished tool runs and starts the next step of a Save to mod.
+pub(crate) fn poll_jobs(app: &mut ViewerApp, ctx: &egui::Context) {
+    level_tools::poll_job(app, ctx);
+    level_map::poll(app, ctx);
+    level_events::poll(app, ctx);
+    level_card::poll(app, ctx);
+}
+
+impl EditorPanel {
+    /// A Save to mod (or another tool that may write files) is running.
+    pub(crate) fn saving(&self) -> bool {
+        level_card::flushing(self) || self.level_tools.job.running() || self.level_map.job.running() || level_events::busy(&self.level_events) || self.tools.job.running
+    }
+
+    /// Picks up a finished map job (its status line only does that while the level page is drawn); what to report.
+    pub(crate) fn poll_map_job(&mut self) -> Option<String> {
+        self.tools.job.poll().then(|| {
+            self.tools.message = self.tools.job.message.clone();
+            self.tools.error = self.tools.job.error.clone();
+            match &self.tools.error {
+                Some(error) => format!("map save failed: {error}"),
+                None => self.tools.message.clone(),
+            }
+        })
+    }
+
+    /// What went wrong in the last Save to mod.
+    pub(crate) fn mod_save_errors(&self) -> Vec<String> {
+        let mut out = self.level_card.last_errors.clone();
+        for m in [&self.level_tools.job_msg, &self.level_map.msg, &self.level_events.msg] {
+            if m.starts_with("Failed") && !out.contains(m) {
+                out.push(m.clone());
+            }
+        }
+        out.extend(self.tools.job.error.clone().filter(|e| !out.iter().any(|o| o.ends_with(e.as_str()))));
+        out
+    }
+}
+
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
-    level_tools::poll_job(app, ui.ctx());
-    level_map::poll(app, ui.ctx());
-    level_events::poll(app, ui.ctx());
-    level_card::poll(app, ui.ctx());
+    poll_jobs(app, ui.ctx());
     {
         let root = app.dirs.root.clone();
         let pool = &app.pool;
@@ -3563,26 +4070,11 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         }
     });
     update_box_near(&scene);
-    if app.panels.editor.collision_for != scene.id {
-        let shapes = crate::data::collision::load(&app.dirs.root, &scene.id).unwrap_or_default();
-        let panel = &mut app.panels.editor;
-        panel.collision_moves = vec![[0.0; 3]; shapes.len()];
-        panel.collision_dropped = vec![false; shapes.len()];
-        panel.collision_vertex_deltas = vec![std::collections::BTreeMap::new(); shapes.len()];
-        panel.collision_meshes.clear();
-        panel.collision_undo.clear();
-        panel.collision = Arc::new(shapes);
-        panel.collision_for = scene.id.clone();
-        panel.collision_sel = None;
-        panel.collision_pick = None;
-        panel.collision_verts.clear();
-        panel.collision_gizmo = None;
-        panel.level_tools.clear_walk();
-        collision_edit::load_saved(&app.dirs.root, &scene.id, panel);
+    {
+        let root = app.dirs.root.clone();
+        app.panels.editor.ensure_layers(&root);
     }
-    app.panels.editor.lights.ensure_loaded(&app.dirs.root, &scene.id);
     app.panels.editor.lights.tick(ui.ctx());
-    app.panels.editor.materials.ensure_loaded(&app.dirs.root, &scene.id);
     let root = app.dirs.root.clone();
     // Pause / play preview animations: P in 3D (so Space can fly up), Space in 2D
     let pause_key = if app.panels.editor.view2d.on { egui::Key::Space } else { egui::Key::P };
@@ -3595,7 +4087,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         }
     }
     if app.panels.editor.view2d.on {
-        app.panels.editor.view2d.ensure(ui.ctx(), &root, &scene.id);
+        let panel = &mut app.panels.editor;
+        panel.view2d.ensure(ui.ctx(), &root, &scene.id, &panel.drafts);
         // the 2D view handles its own keys; its edits mark the level dirty so Save / Save to mod pick them up
         if app.panels.editor.view2d.take_edited() {
             app.panels.editor.dirty = true;
@@ -4069,6 +4562,15 @@ impl EditorPanel {
     }
 
     /// Records an undo step before the first change of a drag or edit.
+    /// The selected character, and the same one at this spot at other moments of the story, become another one.
+    pub(super) fn swap_person(&mut self, was: i64, new: i64) {
+        let Some(picked) = self.selected_object.filter(|i| self.scene.as_ref().and_then(|s| s.objects.get(*i)).and_then(person) == Some(was)) else { return };
+        self.begin_change();
+        if let Some(scene) = &mut self.scene {
+            super::shopkeeper::swap_in_scene(scene, picked, was, new);
+        }
+    }
+
     fn begin_change(&mut self) {
         if let Some(scene) = &self.scene {
             self.undo.push(scene.objects.clone());
@@ -4162,7 +4664,8 @@ fn toolbar_left(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Pa
                     ui.label(theme::faint_label("Run: dqxi editor-data"));
                 }
                 for d in list {
-                    if crate::ui::widgets::btn(ui, &d.title)
+                    let title = if d.object.kind == "trigger" { "Spawn point" } else { &d.title };
+                    if crate::ui::widgets::btn(ui, title)
                         .on_hover_text(format!("A copy of a record of {}; works even when this level has none of the kind", d.level))
                         .clicked()
                     {
@@ -4328,7 +4831,11 @@ fn toolbar_overflow_menu(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path) {
     use crate::ui::widgets;
     icons::icon_menu_button(ui, "editor_more_menu", Icon::More, None, "Level & export actions", |ui| {
         let panel = &mut app.panels.editor;
-        if widgets::menu_row(ui, "Save project", "Ctrl+S", None, false, panel.dirty) {
+        if widgets::menu_row(ui, "Save to mod", "Ctrl+S", None, false, true) {
+            panel.save_to_mod(root);
+            ui.close();
+        }
+        if widgets::menu_row(ui, "Save draft", "", None, false, panel.dirty) {
             panel.save_project(root);
             ui.close();
         }
@@ -4341,7 +4848,7 @@ fn toolbar_overflow_menu(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path) {
             panel.new_level_open = !panel.new_level_open;
             ui.close();
         }
-        if widgets::menu_row(ui, "Clone level into slot\u{2026}", "", None, false, true) {
+        if widgets::menu_row(ui, "Replace another level with this one\u{2026}", "", None, false, true) {
             panel.clone_open = !panel.clone_open;
             ui.close();
         }
@@ -4379,16 +4886,16 @@ fn toolbar_save_to_mod(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path, comp
     let n_2d = app.panels.editor.view2d.change_count();
     let n_card = level_card::pending(&app.panels.editor).len();
     let total_changes = n_3d + n_2d + n_card;
-    let dirty = app.panels.editor.dirty || total_changes > 0;
+    let dirty = app.panels.editor.front_waits();
     let label = if compact { "Mod" } else { "Save to mod" };
-    let badge_str = (total_changes > 0).then(|| total_changes.to_string());
+    let badge_str = (dirty && total_changes > 0).then(|| total_changes.to_string());
     let resp = if dirty {
         crate::ui::widgets::btn_primary(ui, label, None, badge_str.as_deref(), true)
     } else {
         crate::ui::widgets::btn_secondary(ui, label, None, true)
     };
     if resp
-        .on_hover_text("Save to mod: patch level3d.bxon (and level2d.bxon when 2D has changes) and stage mod/romfs for Luma LayeredFS")
+        .on_hover_text("Save this level to your mod (Ctrl+S)")
         .clicked()
     {
         app.panels.editor.save_to_mod(root);
@@ -4398,12 +4905,8 @@ fn toolbar_save_to_mod(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path, comp
 fn toolbar_right(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path, compact: bool, rtl: bool) {
     use crate::ui::icons::{self, Icon};
     let is_2d = app.panels.editor.view2d.on;
-    let dirty = app.panels.editor.dirty || app.panels.editor.view2d.change_count() > 0 || !level_card::pending(&app.panels.editor).is_empty();
-    let (can_undo, can_redo) = if is_2d {
-        (app.panels.editor.view2d.can_undo(), app.panels.editor.view2d.can_redo())
-    } else {
-        (!app.panels.editor.undo.is_empty(), !app.panels.editor.redo.is_empty())
-    };
+    let dirty = app.panels.editor.dirty;
+    let (can_undo, can_redo) = (app.panels.editor.can_undo(), app.panels.editor.can_redo());
     let save_dot = dirty.then_some(theme::ACCENT);
 
     if rtl {
@@ -4461,7 +4964,7 @@ fn toolbar_right(app: &mut ViewerApp, ui: &mut egui::Ui, root: &Path, compact: b
 /// the draft one says what it is when the toolbar has room.
 fn save_draft_button(ui: &mut egui::Ui, dirty: bool, dot: Option<egui::Color32>) -> egui::Response {
     use crate::ui::icons::{self, Icon};
-    let tip = "Save draft  (Ctrl+S)\nKeeps your edits in editor_projects/ so you can come back to them. Save to mod writes them into the game files.";
+    let tip = "Save draft\nKeeps your edits in editor_projects/ so you can come back to them. Save to mod (Ctrl+S) also writes them into the mod.";
     if crate::ui::widgets::toolbar_labeled(ui.ctx()) {
         crate::ui::widgets::button(ui, crate::ui::widgets::BtnKind::Ghost, "Save draft", Some(Icon::Save), None, false, dirty, true).on_hover_text(tip)
     } else {
@@ -4474,57 +4977,71 @@ fn history_anchor_id() -> egui::Id {
     egui::Id::unique("editor_history_anchor")
 }
 
+impl EditorPanel {
+    pub(crate) fn has_level(&self) -> bool {
+        self.scene.is_some() || self.opening()
+    }
+
+    pub(crate) fn shot_new(&mut self, over: bool) {
+        self.clone_open = over;
+        self.new_level_open = !over;
+    }
+}
+
 /// Level > New level from this one: a copy of the open level under a new name and its OWN map id
 /// (`python -m tools.table_extend editor map`, docs/reference/NEW_IDS.md). Nothing in the game is replaced.
 fn new_level_window(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
     let mut open = true;
     let current = scene.id.clone();
     let readable = super::level_kind::readable_level(&current, false);
-    let next_id = MAPS.get().map(|m| m.len()).unwrap_or(1454) + crate::data::new_ids::current().maps.len();
+    let err_id = egui::Id::unique("new_level_error");
+    let mut failed: Option<String> = ui.data_mut(|d| d.get_temp(err_id));
+    let mut cancel = false;
     let mut created: Option<(String, String)> = None;
-    crate::ui::window::AppWindow::modal("editor_new_level", "New level")
-        .width(420.0)
+    crate::ui::window::AppWindow::modal("editor_new_level", "Create new level")
+        .width(460.0)
         .show(ui.ctx(), &mut open, |ui| {
             let panel = &mut app.panels.editor;
             ui.label(egui::RichText::new(format!("Starts as a copy of {readable}")).strong()).on_hover_text(current.as_str());
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut panel.new_level_title).hint_text("e.g. Secret cellar").desired_width(260.0));
-            });
-            ui.label(theme::faint_label("Only used in this editor (level list, exit destinations). In the game the bottom-screen map still shows the original level's name."));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new("Create level will").color(theme::TEXT_DIM));
-            for line in [
-                format!("copy this level's layout, background model and collision into new files ({}_9xx)", &current[..current.len().min(4)]),
-                format!("give it its own map number ({next_id}); no existing level is replaced"),
-                "add a row for it to the game's 11 per-level tables and raise the level count in code.bin".to_string(),
-                "open it here, ready to edit like any other level".to_string(),
-            ] {
-                ui.label(theme::dim_label(format!("\u{2022}  {line}")));
+            ui.label(theme::faint_label("It copies the level as the game has it, without your edits. No other level changes."));
+            ui.add_space(10.0);
+            ui.label(theme::dim_label("Name"));
+            ui.add_space(3.0);
+            ui.add(egui::TextEdit::singleline(&mut panel.new_level_title).hint_text("e.g. Secret cellar").desired_width(f32::INFINITY));
+            ui.label(theme::faint_label(format!("Only you see this name. The map on the bottom screen still says {}.", readable.split(" \u{b7} ").next().unwrap_or(&readable))));
+            ui.add_space(10.0);
+            ui.label(theme::dim_label("How the player gets there"));
+            ui.add_space(3.0);
+            ui.label(theme::faint_label("Select an exit in any level and choose the new level as its destination. It is at the top of that list."));
+            ui.add_space(8.0);
+            ui.label(theme::faint_label("On a real 3DS, new levels only work with the .3ds or .cia export, not with a Luma folder."));
+            if let Some(err) = &failed {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
             }
-            ui.add_space(4.0);
-            ui.label(theme::faint_label("The copy starts from the game's version of this level; edits you made to this level stay here."));
-            ui.label(theme::faint_label("To get there: select an exit in any level, Destination \u{2192} pick the new level (listed first)."));
-            ui.label(theme::faint_label("Plays in Azahar (Playtest). On a 3DS install the .3ds / .cia export: a Luma folder cannot add new files yet."));
-            ui.add_space(6.0);
+            ui.add_space(12.0);
             let name = panel.new_level_title.trim().to_string();
-            let button = ui
-                .add_enabled(!name.is_empty(), theme::filled_button("Create level", theme::ACCENT))
-                .on_disabled_hover_text("Give the level a name first")
-                .on_hover_text("Writes mod/romfs and mod/code/code.bin and lists the level in editor_projects/new_ids.json (dqxi table-extend editor map)");
-            if button.clicked() {
+            let mut create = false;
+            crate::ui::widgets::button_row(ui, |ui| {
+                create = ui.add_enabled(!name.is_empty(), theme::filled_button("Create level", theme::ACCENT)).clicked();
+                cancel = crate::ui::widgets::btn(ui, "Cancel").clicked();
+                if name.is_empty() {
+                    ui.label(theme::faint_label("Give it a name first"));
+                }
+            });
+            if create {
+                failed = None;
                 match dqxi_formats::table_extend::editor_add_map(root, &current, &name) {
                     Ok(rep) => {
                         let v: serde_json::Value = serde_json::to_value(&rep).unwrap_or_default();
                         let new_name = v.get("name").and_then(|x| x.as_str()).unwrap_or_default().to_string();
-                        let id = v.get("map_id").and_then(|x| x.as_u64()).unwrap_or(0);
                         crate::data::new_ids::invalidate();
-                        panel.status = format!("Created \u{201c}{name}\u{201d} (map {id}). Point an exit at it: select the exit, Destination \u{2192} {name}.");
+                        panel.status = format!("Added {name}. To get there, select an exit in any level and choose {name} as its destination.");
                         panel.new_level_title.clear();
                         created = Some((new_name, name.clone()));
                     }
-                    Err(e) => panel.status = format!("New level failed: {e}"),
+                    Err(e) => failed = Some(format!("The level could not be made: {e}")),
                 }
             }
         });
@@ -4535,11 +5052,17 @@ fn new_level_window(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root:
                 panel.maps.push(new_name.clone());
                 panel.maps.sort();
             }
-            panel.request(&new_name);
+            panel.request(root, &new_name);
         }
         open = false;
     }
-    panel.new_level_open = open;
+    panel.new_level_open = open && !cancel;
+    ui.data_mut(|d| match failed.filter(|_| open && !cancel) {
+        Some(f) => {
+            d.insert_temp(err_id, f);
+        }
+        None => d.remove::<String>(err_id),
+    });
 }
 
 fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
@@ -4659,9 +5182,14 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
     if app.panels.editor.clone_open {
         let mut open = true;
         let current = scene.id.clone();
-        crate::ui::window::AppWindow::modal("editor_clone_level", "Clone level into slot").width(460.0).show(ui.ctx(), &mut open, |ui| {
+        let said_id = egui::Id::unique("replace_level_said");
+        let (mut cancel, mut said) = (false, false);
+        crate::ui::window::AppWindow::modal("editor_clone_level", "Replace another level with this one").width(460.0).show(ui.ctx(), &mut open, |ui| {
             let panel = &mut app.panels.editor;
-            ui.label(theme::faint_label("Writes a copy of this level over the chosen level slot in mod/romfs (that level is replaced in the mod). Then point an exit at the slot's map id."));
+            ui.label(theme::faint_label("The level you choose becomes a copy of this one in your mod, and what was in it is gone. To add a level without losing one, use New level from this one instead."));
+            ui.add_space(10.0);
+            ui.label(theme::dim_label("Level to replace"));
+            ui.add_space(3.0);
             let maps = panel.maps.clone();
             // free slots first (own background, no exit leads in, no script checks it, not taken by the mod: tools/slot_info.py)
             let info = level_tools::slot_info(root);
@@ -4676,17 +5204,17 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
             slots.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
             let chosen_why = slots.iter().find(|s| s.0 == panel.clone_target).map(|s| (s.1, s.2.clone()));
             egui::ComboBox::from_id_salt("clone_slot")
-                .selected_text(if panel.clone_target.is_empty() { "choose slot\u{2026}".to_string() } else { panel.clone_target.clone() })
+                .selected_text(if panel.clone_target.is_empty() { "Choose a level\u{2026}".to_string() } else { super::level_kind::readable_level(&panel.clone_target, false) })
                 .width(320.0)
                 .show_ui(ui, |ui| {
                     for (m, rank, why) in &slots {
                         let name = super::level_kind::readable_level(m, false);
-                        let text = egui::RichText::new(format!("{m}  \u{b7}  {name}  \u{b7}  {why}")).color(match rank {
+                        let text = egui::RichText::new(format!("{name}  \u{b7}  {why}")).color(match rank {
                             0 => theme::OK,
                             1 => theme::TEXT_DIM,
                             _ => theme::WARN,
                         });
-                        if ui.selectable_label(panel.clone_target == *m, text).clicked() {
+                        if ui.selectable_label(panel.clone_target == *m, text).on_hover_text(m.as_str()).clicked() {
                             panel.clone_target = m.clone();
                         }
                     }
@@ -4694,19 +5222,29 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
             if let Some((rank, why)) = chosen_why {
                 ui.label(egui::RichText::new(why).color(if rank == 0 { theme::OK } else { theme::WARN }).small());
             }
+            ui.add_space(8.0);
+            ui.label(theme::dim_label("3D map"));
+            ui.label(theme::faint_label("Leave both empty to keep the one of this level."));
+            ui.add_space(3.0);
             let model_id = ui.make_persistent_id("clone_model_path");
             let mut model: String = ui.data_mut(|d| d.get_temp(model_id).unwrap_or_default());
             if let Some(built) = panel.level_tools.model_bch.take() {
                 model = built;
             }
-            crate::ui::file_pick::path_field(ui, "clone_model_bch", &mut model, "optional: background model (.bch, e.g. from Import OBJ)", "Choose the background model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::BCH), 300.0);
+            crate::ui::file_pick::path_field(ui, "clone_model_bch", &mut model, "A finished 3D map (.bch)", "Choose the background model", crate::ui::file_pick::Pick::File(crate::ui::file_pick::BCH), 300.0);
             ui.data_mut(|d| d.insert_temp(model_id, model.clone()));
             level_tools::model_import_row(panel, ui, root);
-            if ui
-                .add_enabled(!panel.clone_target.is_empty(), egui::Button::new("Clone into slot"))
-                .on_hover_text("Writes the level3d, level2d and background packs of this level under the slot's name into mod/romfs, and gives the slot this level's syscmn/level_map row (map type: dungeon / town ..., and region: which characters its entity ids mean), keeping the slot's name (tools/new_map.py). Point an exit's destination at the slot's map id to enter it.")
-                .clicked()
-            {
+            ui.add_space(12.0);
+            let mut replace = false;
+            crate::ui::widgets::button_row(ui, |ui| {
+                replace = ui.add_enabled(!panel.clone_target.is_empty(), theme::filled_button("Replace level", theme::ACCENT)).clicked();
+                cancel = crate::ui::widgets::btn(ui, "Close").clicked();
+                if panel.clone_target.is_empty() {
+                    ui.label(theme::faint_label("Choose a level first"));
+                }
+            });
+            if replace {
+                said = true;
                 // tools/new_map.py, in-process (dqxi_formats::level_tools::cmd_new_map)
                 let mut args = vec![current.clone(), panel.clone_target.clone(), root.join("mod").to_string_lossy().into_owned()];
                 if !model.trim().is_empty() {
@@ -4719,28 +5257,39 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, root: &Path) {
                         // the slot is now taken: refresh the slot list's hints
                         let _ = dqxi_formats::editor_index::slot_info(root);
                         format!(
-                            "Cloned {current} into {} (mod/romfs), with {current}'s level type and region (syscmn level_map); aim an exit at that map",
-                            panel.clone_target
+                            "{} is now a copy of this level. To get there, choose it as the destination of an exit.",
+                            super::level_kind::readable_level(&panel.clone_target, false)
                         )
                     }
-                    _ => format!("Clone failed: {}", o.stderr.lines().last().unwrap_or("")),
+                    _ => format!("The level could not be replaced: {}", o.stderr.lines().last().unwrap_or("")),
                 };
             }
-            ui.separator();
-            ui.label(egui::RichText::new("Demo").strong());
-            ui.label(theme::faint_label("Builds the demo \"custom room\" into mod/romfs: the church door leads into a new room with an NPC who says a new line (docs/reference/CUSTOM_ROOM.md). Overwrites those files in mod/."));
-            if crate::ui::widgets::btn(ui, "Build demo room into mod/").clicked() {
-                // the Rust port of tools/custom_room.py with CR_DONOR=church CR_PLAIN=coll CR_SKIP=monster, in-process
-                let opts = dqxi_formats::custom_room::Opts { church: true, plain: "coll".into(), skip: vec!["monster".into()], dup_id: None };
-                let result = dqxi_formats::custom_room::build(root, &root.join("mod"), 2, "ようこそ\u{3000}ちかしつへ！", &opts);
-                app.panels.editor.status = match result {
-                    Ok(_) => "Demo room written to mod/romfs: export the mod and walk out of the Heliodor church".to_string(),
-                    Err(e) => format!("Demo build failed: {}", dqxi_formats::level_tools::exit_text(&e)),
-                };
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(theme::dim_label("Or add a finished example room")).id_salt("example_room").show(ui, |ui| {
+                ui.label(theme::faint_label("Puts a finished example into your mod: the church door in Heliodor leads into a new room with a person who says a new line. Your own changes to those places are overwritten."));
+                if crate::ui::widgets::btn(ui, "Add the example room").clicked() {
+                    said = true;
+                    // the Rust port of tools/custom_room.py with CR_DONOR=church CR_PLAIN=coll CR_SKIP=monster, in-process
+                    let opts = dqxi_formats::custom_room::Opts { church: true, plain: "coll".into(), skip: vec!["monster".into()], dup_id: None };
+                    let result = dqxi_formats::custom_room::build(root, &root.join("mod"), 2, "ようこそ\u{3000}ちかしつへ！", &opts);
+                    app.panels.editor.status = match result {
+                        Ok(_) => "The example room is in your mod. Press Play and walk out of the church in Heliodor.".to_string(),
+                        Err(e) => format!("The example room could not be made: {}", dqxi_formats::level_tools::exit_text(&e)),
+                    };
+                }
+            });
+            if said {
+                ui.data_mut(|d| d.insert_temp(said_id, ()));
             }
-            ui.label(theme::faint_label(app.panels.editor.status.clone()));
+            if ui.data(|d| d.get_temp::<()>(said_id)).is_some() {
+                ui.add_space(4.0);
+                ui.label(theme::dim_label(app.panels.editor.status.clone()));
+            }
         });
-        app.panels.editor.clone_open = open;
+        if !open || cancel {
+            ui.data_mut(|d| d.remove::<()>(said_id));
+        }
+        app.panels.editor.clone_open = open && !cancel;
     }
     let fresh = {
         let panel = &mut app.panels.editor;
@@ -4794,6 +5343,9 @@ fn scene_dock(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
             line.push(who);
         }
         ui.label(theme::faint_label(line.join("  \u{b7}  ")));
+        if !is_2d && label.geometry.is_none() && scene.background_bch.is_none() {
+            ui.label(theme::faint_label("This level has no 3D room: no walls, no floor and no collision."));
+        }
         if !is_2d && label.geometry.as_deref().is_some_and(|g| g != scene.id) {
             ui.label(theme::faint_label(format!(
                 "Shows the room of {}: this level has no background of its own and the game uses that one.",
@@ -5718,7 +6270,7 @@ fn inspector_body(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene, _root: 
             }
         });
         if let Some(name) = open_level {
-            app.panels.editor.request(&name);
+            app.panels.editor.request(&app.dirs.root, &name);
         }
         let dest = working.props.iter().find(|p| p.name == "destination map").map(|p| p.value).unwrap_or(0);
         super::script_links::exit_section(app, ui, &scene.id, dest);
@@ -6550,7 +7102,7 @@ fn editor_viewport(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
     if let Some(inst) = instances.as_mut() {
         inst.overlay = collision_edit::gpu_lines(&mut app.panels.editor);
     }
-    let response = paint_mesh_viewport_scene(ui, app.renderer.clone(), &camera, opts, mesh, None, instances, false);
+    let response = paint_mesh_viewport_scene(ui, app.renderer(), &camera, opts, mesh, None, instances, false);
     let rect = response.rect;
     let pointer = response.interact_pointer_pos();
     let hover = response.hover_pos();
@@ -7104,25 +7656,29 @@ fn editor_viewport(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
             if app.panels.editor.snap { format!("snap {}", app.panels.editor.snap_step) } else { "free".into() },
             app.panels.editor.status
         );
-        painter.text(
+        let left = painter.text(
             rect.left_bottom() + egui::vec2(10.0, -8.0),
             egui::Align2::LEFT_BOTTOM,
             hud,
             egui::FontId::proportional(11.0),
             theme::TEXT_FAINT,
         );
-        if rect.width() >= 680.0 {
-            painter.text(
-                rect.right_bottom() + egui::vec2(-10.0, -8.0),
-                egui::Align2::RIGHT_BOTTOM,
+        {
+            // left out where it would run into the text on the left
+            let keys = painter.layout_no_wrap(
                 if tool == Tool::Select {
                     "WASD/Space/Shift: fly \u{b7} right-drag: look \u{b7} mid-drag: pan \u{b7} drag: box select \u{b7} wheel: zoom \u{b7} F: focus"
                 } else {
                     "WASD/Space/Shift: fly \u{b7} right-drag: look \u{b7} mid-drag: pan \u{b7} drag: orbit \u{b7} wheel: zoom \u{b7} F: focus"
-                },
+                }
+                .into(),
                 egui::FontId::proportional(11.0),
                 theme::TEXT_FAINT,
             );
+            let at = rect.right_bottom() + egui::vec2(-10.0, -8.0) - keys.size();
+            if at.x > left.right() + 16.0 {
+                painter.galley(at, keys, theme::TEXT_FAINT);
+            }
         }
         draw_orient_gizmo(&painter, &camera, rect, hover, app.panels.editor.orient_drag);
         let hot_walk = live_scene
@@ -7838,3 +8394,38 @@ pub(crate) fn sign_text_section(
     }
     changed
 }
+
+#[cfg(test)]
+#[path = "editor_save_tests.rs"]
+mod save_tests;
+#[cfg(test)]
+#[path = "mod_save_tests.rs"]
+mod mod_save_tests;
+#[cfg(test)]
+#[path = "undo_tests.rs"]
+mod undo_tests;
+#[cfg(test)]
+#[path = "changes_tests.rs"]
+mod changes_tests;
+#[cfg(test)]
+#[path = "projects_tests.rs"]
+mod projects_tests;
+#[cfg(test)]
+#[path = "start_here_tests.rs"]
+mod start_here_tests;
+#[cfg(test)]
+#[path = "update_tests.rs"]
+mod update_tests;
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
+
+#[cfg(test)]
+#[path = "shopkeeper_tests.rs"]
+mod shopkeeper_tests;
+#[cfg(test)]
+#[path = "shops_tests.rs"]
+mod shops_tests;
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod skills_tests;

@@ -618,7 +618,7 @@ fn room_donors(lm: &[u8], map_names: &[String]) -> HashMap<String, Vec<String>> 
             continue;
         }
         let mut found: Vec<String> = Vec::new();
-        for d in [u16_at(lm, base + 0x0E), u16_at(lm, base + 0x10)] {
+        for d in [u16_at(lm, base + 0x10)] {
             let d = d as usize;
             if d != 0xFFFF && d < map_names.len() && !map_names[d].is_empty() && map_names[d] != *name && !found.contains(&map_names[d]) {
                 found.push(map_names[d].clone());
@@ -776,15 +776,6 @@ pub fn level_labels(root: &Path) -> Result<String, String> {
         let variant = if last.is_alphabetic() { last.to_string() } else { String::new() };
         let stem = &m[..m.len() - last.len_utf8()];
         let mut geometry = if geo(m) { Some(m.clone()) } else { None };
-        if geometry.is_none() {
-            for letter in ['a', 'b', 'c', 'd'] {
-                let sib = format!("{stem}{letter}");
-                if sib != *m && geo(&sib) {
-                    geometry = Some(sib);
-                    break;
-                }
-            }
-        }
         if geometry.is_none() {
             geometry = room_of(m);
         }

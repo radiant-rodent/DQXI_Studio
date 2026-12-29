@@ -26,6 +26,11 @@ pub mod monsters;
 pub mod quests;
 pub mod recipes;
 pub mod retail_events;
+pub mod shop_lines;
+pub mod shopkeeper;
+pub mod shops;
+pub mod skills;
+pub mod skills_view;
 pub mod titles;
 pub mod talk_edit;
 pub mod layout_canvas;
@@ -42,6 +47,8 @@ pub mod scripts;
 pub mod service_talk;
 pub mod search;
 pub mod tables;
+#[cfg(test)]
+mod shared_table_tests;
 pub mod textures;
 
 use crate::app::Section;
@@ -59,6 +66,8 @@ pub struct Panels {
     pub quests: quests::QuestsPanel,
     pub recipes: recipes::RecipesPanel,
     pub titles: titles::TitlesPanel,
+    pub shops: shops::ShopsPanel,
+    pub skills: skills::SkillsPanel,
     pub tables: tables::TablesPanel,
     pub audio: audio::AudioPanel,
     pub code: code::CodePanel,
@@ -91,6 +100,8 @@ impl Panels {
             Section::Quests => self.quests.reset(),
             Section::Recipes => self.recipes.reset(),
             Section::Titles => self.titles.reset(),
+            Section::Shops => self.shops.reset(),
+            Section::Skills => self.skills.reset(),
             Section::Tables => self.tables.reset(),
             Section::Audio => self.audio.reset(),
             Section::Code => self.code.reset(),

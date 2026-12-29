@@ -398,6 +398,18 @@ fn round_clamp(v: f64, lo: i64, hi: i64) -> PR<i64> {
 }
 
 /// `encode`: one attribute into a vertex record (floats, or scaled shorts / bytes).
+/// One vertex position in the mesh's own format, relative to the mesh's position offset.
+fn put_position(b: &mut [u8], off: u64, mesh: &Mesh, p: [f64; 3]) -> PR<()> {
+    let p: [f64; 3] = std::array::from_fn(|k| p[k] - mesh.position_offset[k]);
+    let Some(a) = mesh.layout.iter().find(|a| a.name == 0 && a.format != 3) else { return put_3f(b, off, p) };
+    let most = match a.format { 2 => 32767.0, 1 => 255.0, _ => 127.0 } * a.scale.abs();
+    if p.iter().any(|c| c.abs() > most * 1.0001) {
+        return Err(value_err(format!("a vertex is too far away: this part reaches {most:.1} units from its centre")));
+    }
+    let end = (off + mesh.stride).min(b.len() as u64) as usize;
+    encode(&mut b[(off as usize).min(end)..end], a, &p)
+}
+
 fn encode(rec: &mut [u8], a: &LayoutAttr, values: &[f64]) -> PR<()> {
     let scale = if a.scale == 0.0 { 1.0 } else { a.scale };
     let off = a.offset;
@@ -488,7 +500,7 @@ pub fn import_obj(bch: &[u8], draw: i64, obj: &ObjData, key: Option<String>, map
                 return Err(idx_err());
             }
             let mut rec = rec_at(best as u64).to_vec();
-            put_3f(&mut rec, 0, [x, y, z])?;
+            put_position(&mut rec, 0, mesh, [x, y, z])?;
             if corner.1 >= 0
                 && let Some(a) = layout.get(&4) {
                     encode(&mut rec, a, py_get(&obj.uvs, corner.1)?)?;
@@ -752,7 +764,7 @@ pub fn apply_positions(bch: &[u8], positions: &[[f64; 3]], key: Option<String>, 
         cursor += count;
         for &mi in group {
             let mesh = &meshes[mi];
-            if mesh.vbo_abs == 0 || mesh.stride < 12 {
+            if mesh.vbo_abs == 0 || (mesh.stride < 12 && !mesh.layout.iter().any(|a| a.name == 0 && a.format != 3)) {
                 return Err(value_err("model has no writable VBO metadata"));
             }
             for (i, &[x, y, z]) in block.iter().enumerate() {
@@ -767,10 +779,10 @@ pub fn apply_positions(bch: &[u8], positions: &[[f64; 3]], key: Option<String>, 
                     target = unplace(&pl[i], target)?;
                 }
                 let off = mesh.vbo_abs + i as u64 * mesh.stride;
-                if off + 12 > out.len() as u64 {
+                if off + mesh.stride.min(12) > out.len() as u64 {
                     return Err(value_err(format!("vertex {patched} lies outside the BCH")));
                 }
-                put_3f(&mut out, off, target)?;
+                put_position(&mut out, off, mesh, target)?;
             }
         }
     }

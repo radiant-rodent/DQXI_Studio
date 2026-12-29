@@ -9,7 +9,6 @@
 //! - Persistence to/from `editor_projects/<level>.json` (`collision`, `collision_meshes`)
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use eframe::egui;
 
@@ -1487,11 +1486,8 @@ pub fn draw_overlay(
     }
 }
 
-/// Restore saved collision edits (`collision`, `collision_boxes`, `collision_meshes`) from `editor_projects/<level>.json`.
-pub fn load_saved(root: &Path, level: &str, p: &mut EditorPanel) {
-    let path = root.join("editor_projects").join(format!("{level}.json"));
-    let Ok(text) = std::fs::read_to_string(&path) else { return };
-    let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+/// Restore collision edits (`collision`, `collision_boxes`, `collision_meshes`) from a level's project (`Drafts::project`).
+pub fn load_saved(doc: &serde_json::Value, p: &mut EditorPanel) {
 
     if let Some(arr) = doc.get("collision").and_then(|v| v.as_array()) {
         for item in arr {
@@ -2520,13 +2516,13 @@ mod perf_bench {
             let sib = t.elapsed();
             let mut p = EditorPanel::default();
             let t = Instant::now();
-            p.lights.ensure_loaded(&root, map);
+            p.lights.ensure_loaded(&root, map, &Default::default());
             let lights = t.elapsed();
             let t = Instant::now();
-            p.materials.ensure_loaded(&root, map);
+            p.materials.ensure_loaded(&root, map, &Default::default());
             let mats = t.elapsed();
             let t = Instant::now();
-            load_saved(&root, map, &mut p);
+            load_saved(&super::super::Drafts::default().project(&root, map), &mut p);
             let saved = t.elapsed();
             println!("{map}: lights.ensure_loaded {lights:?} materials.ensure_loaded {mats:?} load_saved {saved:?}");
             let tris: usize = shapes.iter().map(|s| s.triangles.len()).sum();

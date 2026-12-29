@@ -142,7 +142,17 @@ fn parse_overrides(doc: &serde_json::Value, rows: &[EncRow], by_id: &HashMap<u32
 }
 
 pub fn ensure_loaded(root: &Path) {
-    let _ = STORE.get_or_init(|| {
+    let _ = STORE.get_or_init(|| Mutex::new(load(root)));
+}
+
+/// Reads the groups again after their files changed.
+pub fn reload(root: &Path) {
+    if let Some(mut s) = store().filter(|s| s.root == root) {
+        *s = load(root);
+    }
+}
+
+fn load(root: &Path) -> Store {
         let doc = std::fs::read_to_string(root.join("game_assets/maps/encounters.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
@@ -177,8 +187,7 @@ pub fn ensure_loaded(root: &Path) {
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .map(|doc| parse_overrides(&doc, &rows, &by_id))
             .unwrap_or_default();
-        Mutex::new(Store { root: root.to_path_buf(), rows, by_id, overrides, status: String::new() })
-    });
+        Store { root: root.to_path_buf(), rows, by_id, overrides, status: String::new() }
 }
 
 fn store() -> Option<std::sync::MutexGuard<'static, Store>> {
@@ -204,6 +213,7 @@ impl Store {
         self.save();
     }
     fn save(&mut self) {
+        super::editor::shared_drafts_changed();
         let rows: serde_json::Map<String, serde_json::Value> = self
             .overrides
             .iter()

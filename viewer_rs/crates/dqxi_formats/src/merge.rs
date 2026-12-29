@@ -79,7 +79,7 @@ pub(crate) fn kind(d: &[u8]) -> String {
 }
 
 /// Texts nothing known points at. The editor only ever changes them in their own room, so they stay where they are.
-fn loose(d: &[u8], known: &BTreeMap<String, Place>) -> Result<BTreeMap<usize, (usize, Vec<u8>)>, String> {
+pub(crate) fn loose(d: &[u8], known: &BTreeMap<String, Place>) -> Result<BTreeMap<usize, (usize, Vec<u8>)>, String> {
     let known: BTreeSet<usize> = known.values().map(|p| p.offset).collect();
     Ok(Bxon::parse(d)?.strings.into_iter().filter(|s| !known.contains(&s.offset)).map(|s| (s.offset, (s.capacity, s.raw))).collect())
 }
@@ -115,9 +115,7 @@ fn put_texts(was: &[u8], edit: &[u8], now: &[u8], out: &mut Vec<u8>, which: &dyn
         match ln.get(at) {
             Some((_, n)) if n == e => {}
             Some((room, n)) if n == w && e.len() + 2 <= *room => {
-                out[*at..at + e.len()].copy_from_slice(e);
-                out[at + e.len()..at + e.len() + 2].fill(0);
-                out[at + e.len() + 2..at + room].fill(b'@');
+                put_loose(out, *at, *room, e);
             }
             _ => return Err("a text that cannot be merged changed".into()),
         }
@@ -125,8 +123,16 @@ fn put_texts(was: &[u8], edit: &[u8], now: &[u8], out: &mut Vec<u8>, which: &dyn
     Ok(want)
 }
 
+/// Writes a text into the room of the one that is there.
+pub(crate) fn put_loose(d: &mut [u8], at: usize, room: usize, raw: &[u8]) {
+    let end = at + raw.len();
+    d[at..end].copy_from_slice(raw);
+    d[end..end + 2].fill(0);
+    d[end + 2..at + room].fill(b'@');
+}
+
 /// Gives one place a text of its own at the end of the file; whoever shared the old one keeps it.
-fn put_text(d: &mut Vec<u8>, pointer: usize, raw: &[u8]) -> Result<(), String> {
+pub(crate) fn put_text(d: &mut Vec<u8>, pointer: usize, raw: &[u8]) -> Result<(), String> {
     while d.len() % 4 != 0 {
         d.push(b'@');
     }
@@ -151,6 +157,7 @@ pub fn member(name: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<C
         return match kind(was).as_str() {
             "CharacterIEData" => talks(was, edit, now, clash),
             "PlayerVisualParam" => crate::costume::merge(was, edit, now, clash),
+            "ShopMsg" if crate::shop_talk::is_bank(was) => crate::shop_talk::merge(was, edit, now, |w, e, n| table(w, e, n, clash)),
             _ => table(was, edit, now, clash),
         };
     }
@@ -175,7 +182,7 @@ pub fn member(name: &str, was: &[u8], edit: &[u8], now: &[u8], clash: &mut Vec<C
 // ------------------------------------------------------------------------------------------ texts and tables
 
 /// The row whose values and lists a row the user added has: what it was copied from.
-fn donor(edit: &[u8], row: usize, old: usize, ptrs: &[usize]) -> Result<usize, String> {
+pub(crate) fn donor(edit: &[u8], row: usize, old: usize, ptrs: &[usize]) -> Result<usize, String> {
     let (_, size, root, _) = rows::geometry(edit)?;
     let word = |r: usize, off: usize| edit.get(root + r * size + off..root + r * size + off + 4);
     let score = |r: usize| {
@@ -314,7 +321,7 @@ fn tree(was: &Py, edit: &Py, now: &Py, key: &str, clash: &mut Vec<Clash>) -> Py 
 }
 
 /// The texts of a tree by their path.
-fn texts(v: &Py) -> BTreeMap<String, String> {
+pub(crate) fn texts(v: &Py) -> BTreeMap<String, String> {
     fn walk(v: &Py, path: &str, out: &mut BTreeMap<String, String>) {
         match v {
             Py::Dict(d) => d.iter().for_each(|(k, v)| match v {

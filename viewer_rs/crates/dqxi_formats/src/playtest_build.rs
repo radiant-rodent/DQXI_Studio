@@ -20,7 +20,7 @@ fn u32le(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
-fn current(mod_dir: &Path, pack_rel: &str, member: &str, retail: &Path) -> Result<Vec<u8>, String> {
+pub(crate) fn member_now(mod_dir: &Path, pack_rel: &str, member: &str, retail: &Path) -> Result<Vec<u8>, String> {
     let p = mod_dir.join("romfs").join(pack_rel);
     if p.is_file() {
         let bytes = fs::read(&p).map_err(|e| e.to_string())?;
@@ -34,7 +34,7 @@ fn current(mod_dir: &Path, pack_rel: &str, member: &str, retail: &Path) -> Resul
     fs::read(retail).map_err(|e| format!("{}: {e}", retail.display()))
 }
 
-fn stage(root: &Path, mod_dir: &Path, pack_rel: &str, member: &str, data: &[u8]) -> Result<(), String> {
+pub(crate) fn stage(root: &Path, mod_dir: &Path, pack_rel: &str, member: &str, data: &[u8]) -> Result<(), String> {
     let orig_pack = root.join("game_data").join("romfs").join(pack_rel);
     let target = mod_dir.join("romfs").join(pack_rel);
     let base = if target.is_file() {
@@ -53,9 +53,9 @@ fn stage(root: &Path, mod_dir: &Path, pack_rel: &str, member: &str, data: &[u8])
     Ok(())
 }
 
-fn map_id(root: &Path, mod_dir: &Path, level: &str) -> Result<u32, String> {
+pub(crate) fn map_id(root: &Path, mod_dir: &Path, level: &str) -> Result<u32, String> {
     let retail = root.join("game_data/packs/syscmn/level_map.bxon");
-    let lm = current(mod_dir, "syscmn.pack", "level_map.bxon", &retail)?;
+    let lm = member_now(mod_dir, "syscmn.pack", "level_map.bxon", &retail)?;
     let count = if lm.len() >= 0x24 && &lm[..4] == b"BXON" {
         u32le(&lm, 0x20) as usize
     } else {
@@ -92,7 +92,7 @@ fn fmt_py_floats(v: &[f32; 3]) -> String {
 fn arrive(root: &Path, mod_dir: &Path, level: &str, at: [f32; 3], entry: &str) -> Result<String, String> {
     let packs = root.join("game_data").join("packs");
     let rel = format!("level3d/{level}.pack");
-    let mut raw = current(mod_dir, &rel, "level3d.bxon", &packs.join("level3d").join(level).join("level3d.bxon"))?;
+    let mut raw = member_now(mod_dir, &rel, "level3d.bxon", &packs.join("level3d").join(level).join("level3d.bxon"))?;
     let objs = objects(root, &raw)?;
     let mut trig: Vec<&Py> = Vec::new();
     for o in &objs {
@@ -140,7 +140,7 @@ fn arrive(root: &Path, mod_dir: &Path, level: &str, at: [f32; 3], entry: &str) -
     stage(root, mod_dir, &rel, "level3d.bxon", &raw)?;
 
     let erel = format!("level3d/{entry}.pack");
-    let mut eraw = current(mod_dir, &erel, "level3d.bxon", &packs.join("level3d").join(entry).join("level3d.bxon"))?;
+    let mut eraw = member_now(mod_dir, &erel, "level3d.bxon", &packs.join("level3d").join(entry).join("level3d.bxon"))?;
     let word = (locator << 16) | map_id(root, mod_dir, level)?;
     let lvl = Level::new(&eraw)?;
     let mut n = 0usize;
@@ -170,7 +170,7 @@ fn arrive(root: &Path, mod_dir: &Path, level: &str, at: [f32; 3], entry: &str) -
 
 fn only_monster(root: &Path, mod_dir: &Path, level: &str, row: u16) -> Result<String, String> {
     let packs = root.join("game_data").join("packs");
-    let raw = current(mod_dir, &format!("level3d/{level}.pack"), "level3d.bxon", &packs.join("level3d").join(level).join("level3d.bxon"))?;
+    let raw = member_now(mod_dir, &format!("level3d/{level}.pack"), "level3d.bxon", &packs.join("level3d").join(level).join("level3d.bxon"))?;
     let mut ids: HashSet<u32> = HashSet::new();
     for o in objects(root, &raw)? {
         if let Some(props) = o.get("props").and_then(Py::as_list) {
@@ -189,7 +189,7 @@ fn only_monster(root: &Path, mod_dir: &Path, level: &str, row: u16) -> Result<St
     if ids.is_empty() {
         return Err(format!("{level} has no encounter ids (monster zones / spawn points)"));
     }
-    let mut t = current(mod_dir, "gamecmn.pack", "encount_table.bxon", &packs.join("gamecmn/encount_table.bxon"))?;
+    let mut t = member_now(mod_dir, "gamecmn.pack", "encount_table.bxon", &packs.join("gamecmn/encount_table.bxon"))?;
     let rows_off = 0x24 + u32le(&t, 0x24) as usize;
     let count = u32le(&t, 0x20) as usize;
     let mut hit = 0usize;
@@ -226,7 +226,7 @@ fn only_monster(root: &Path, mod_dir: &Path, level: &str, row: u16) -> Result<St
 
 fn only_skill(root: &Path, mod_dir: &Path, row: usize, skill: u16) -> Result<String, String> {
     let packs = root.join("game_data").join("packs");
-    let mut raw = current(mod_dir, "battlecmn.pack", "enemy_action_array.bxon", &packs.join("battlecmn/enemy_action_array.bxon"))?;
+    let mut raw = member_now(mod_dir, "battlecmn.pack", "enemy_action_array.bxon", &packs.join("battlecmn/enemy_action_array.bxon"))?;
     let off = 0x24 + u32le(&raw, 0x24) as usize + row * 8;
     let cnt = u32le(&raw, off) as usize;
     let rel = u32le(&raw, off + 4) as usize;
@@ -241,7 +241,7 @@ fn only_skill(root: &Path, mod_dir: &Path, row: usize, skill: u16) -> Result<Str
 
 fn weapon(root: &Path, mod_dir: &Path, item_row: usize) -> Result<String, String> {
     let packs = root.join("game_data").join("packs");
-    let data = current(mod_dir, "syscmn.pack", "item.bxon", &packs.join("syscmn/item.bxon"))?;
+    let data = member_now(mod_dir, "syscmn.pack", "item.bxon", &packs.join("syscmn/item.bxon"))?;
     let schemas = Schemas::load(root)?;
     let mut t = Table::new(&schemas, "syscmn/item.json", data)?;
     let icon = t.value(item_row, "icon")?.text();

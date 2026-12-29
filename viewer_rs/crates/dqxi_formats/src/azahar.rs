@@ -249,6 +249,18 @@ pub fn launch_project_azahar(
     gpu: &str,
     log: &dyn Fn(String),
 ) -> Result<u32, String> {
+    start_project_azahar(root, rom, mod_dir, save_name, gpu, log).map(|c| c.id())
+}
+
+/// [`launch_project_azahar`] with the process.
+pub fn start_project_azahar(
+    root: &Path,
+    rom: &Path,
+    mod_dir: Option<&Path>,
+    save_name: Option<&str>,
+    gpu: &str,
+    log: &dyn Fn(String),
+) -> Result<std::process::Child, String> {
     let paths = crate::emu::Paths::new(root);
     if !paths.exe.is_file() {
         return Err(format!("Azahar is not installed at {} — run the Emulator setup first.", paths.exe.display()));
@@ -268,10 +280,14 @@ pub fn launch_project_azahar(
     if let Some(save) = save {
         log(format!("Installed save '{save}' -> {}", paths.save_dir.display()));
     }
-    if let Some(api) = crate::emu::gpu_value(gpu)
-        && paths.ini.is_file()
-    {
-        crate::emu::configure(&paths.ini, &[("graphics_api".to_string(), api.to_string())])?;
+    if paths.ini.is_file() {
+        let mut set = vec![("enable_rpc_server".to_string(), "true".to_string())];
+        set.extend(crate::emu::gpu_value(gpu).map(|api| ("graphics_api".to_string(), api.to_string())));
+        // the boot check runs the game as fast as it goes; nobody can play that
+        if std::fs::read_to_string(&paths.ini).is_ok_and(|t| t.lines().any(|l| l.trim() == "frame_limit=0")) {
+            set.push(("frame_limit".into(), "100".into()));
+        }
+        crate::emu::configure(&paths.ini, &set)?;
     }
 
     log(format!("Launching {} {}", paths.exe.display(), rom.display()));
@@ -286,6 +302,5 @@ pub fn launch_project_azahar(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     }
-    let child = cmd.spawn().map_err(|e| format!("failed to launch {}: {e}", paths.exe.display()))?;
-    Ok(child.id())
+    cmd.spawn().map_err(|e| format!("failed to launch {}: {e}", paths.exe.display()))
 }

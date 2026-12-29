@@ -70,6 +70,8 @@ pub struct Mesh {
     pub index_size: u64,
     /// the draw's vertex record layout (PICA semantic name, format, elements, scale, byte offset)
     pub layout: Vec<LayoutAttr>,
+    /// added to every stored position (vertex shader uniform 6): parts with short coordinates are stored around their centre
+    pub position_offset: V3,
     /// per-vertex bone matrix bone placement applied (12 floats, row vectors); None when not placed
     pub placement: Option<Vec<Vec<f64>>>,
 }
@@ -123,6 +125,7 @@ impl Mesh {
             vertex_count: 0,
             index_size: 2,
             layout: vec![],
+            position_offset: [0.0; 3],
             placement: None,
             ibo_abs: 0,
         }
@@ -682,6 +685,9 @@ fn need(v: Option<u32>, k: &str) -> Result<u64, String> {
     v.map(|x| x as u64).ok_or_else(|| key_err(k))
 }
 
+/// Vertex shader uniform that holds the position offset of a mesh.
+const POSITION_OFFSET: usize = 6;
+
 struct Attr {
     name: u64,
     format: u64,
@@ -1005,6 +1011,28 @@ impl<'a> BchParser<'a> {
         out
     }
 
+    /// Some part is stored around its own centre (versions before 0.3.0 left all of them at the origin).
+    pub(crate) fn has_position_offsets(&self) -> bool {
+        let Ok(words) = u32s(&self.rel, self.cmd_off, self.cmd_len / 4) else { return false };
+        let mut at = 0u32;
+        for (reg, params) in Self::pica_commands(&words) {
+            match reg {
+                0x02C0 => at = (params[0] & 0xFF) << 2 | (params[0] >> 31 << 16),
+                0x02C1..=0x02C8 => {
+                    for v in &params {
+                        // written w z y x, as 32-bit floats
+                        if at >> 16 != 0 && (at & 0xFFFF) >> 2 == POSITION_OFFSET as u32 && at & 3 != 0 && f32::from_bits(*v) != 0.0 {
+                            return true;
+                        }
+                        at += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn parse_meshes(&self, model_name: &str) -> Result<Vec<Mesh>, String> {
         if self.cmd_len == 0 {
             return Ok(vec![]);
@@ -1013,6 +1041,7 @@ impl<'a> BchParser<'a> {
         let mut cur: Option<Vbo> = None;
         let mut draws: Vec<Draw> = Vec::new();
         let mut uniforms = vec![[1.0f64; 4]; 96];
+        uniforms[POSITION_OFFSET] = [0.0; 4];
         let (mut uniform_index, mut uniform_32) = (0u32, false);
         let (mut perm_low, mut perm_high, mut num_attr) = (0u32, 0u32, 0u32);
         let (mut ibo_addr, mut num_indices) = (0u32, 0u32);
@@ -1117,6 +1146,11 @@ impl<'a> BchParser<'a> {
             g.vertex_count = max_vtx + 1;
             g.index_size = if call.ibo_u16 { 2 } else { 1 };
             let attributes = vertex_attributes(vbo)?;
+            if let Some(u) = &vbo.uniforms {
+                let [x, y, z, _] = u[POSITION_OFFSET];
+                g.position_offset = [x, y, z];
+            }
+            let move_by = g.position_offset;
             let mut lay_off = 0u64;
             for a in &attributes {
                 if a.format != 0 && a.format != 1 {
@@ -1186,7 +1220,7 @@ impl<'a> BchParser<'a> {
                 if p.len() < 2 {
                     return Err("tuple index out of range".into());
                 }
-                g.positions.push([p[0], p[1], if p.len() > 2 { p[2] } else { 0.0 }]);
+                g.positions.push([p[0] + move_by[0], p[1] + move_by[1], if p.len() > 2 { p[2] } else { 0.0 } + move_by[2]]);
                 let nv = get(1).unwrap_or(&[0.0, 1.0, 0.0]);
                 if nv.len() < 2 {
                     return Err("tuple index out of range".into());

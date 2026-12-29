@@ -131,3 +131,19 @@ Spawn point key: the low u16 of spawn record +0x84 must be unique per spawn poin
 that kept the same key left symbols bound to no record or path; they spawned and despawned in a loop (2026-11-23, fixed by
 giving copy k the key base + 0x10 * k).
 
+## Monsters with 1 or 2 HP freeze fights
+
+A monster starts a fight with `HP * random(80..100) / 100`, rounded down, at least 1 (0x001CA91C; the HP is u16 +230 of
+`gamecmn/enemy_battle`). When the hero strikes it on the map first, it takes a small hit as the fight opens. With 1 HP that hit
+kills it, but nothing plays its defeat: it stays standing, cannot be chosen, and after the others are defeated the fight
+never ends. Seen in the emulator with the unchanged game and only the HP edited: the unit's HP (+0x34) is 0 while it stands.
+
+| HP in the table | starts with | after the opening hit |
+|---|---|---|
+| 1 | 1 | dead: freeze |
+| 2 | 1 (20 of 21 times) | dead: freeze |
+| 3 | 2 or 3 | 1 or more, no freeze in 4 fights |
+| 12 | 9 to 12 | loses 1 or 2 |
+| 1000 | 800 to 1000 | loses 8 to 13 |
+
+The game's lowest is 4. The Monsters page warns below 3.

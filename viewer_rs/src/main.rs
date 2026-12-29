@@ -9,6 +9,7 @@ mod math;
 mod render;
 mod theme;
 mod ui;
+mod shots;
 mod updates;
 mod utils;
 mod workspace;
@@ -37,6 +38,10 @@ fn main() {
         fatal(&format!("The project folder {} could not be prepared.\n\n{e}", root.display()));
         return;
     }
+    if let Err(e) = dqxi_formats::projects::renew(&root) {
+        fatal(&format!("The game files of this project could not be linked again.\n\n{e}"));
+        return;
+    }
     run("DQXI Studio", [1560.0, 940.0], |cc| Box::new(app::ViewerApp::new(cc)));
 }
 
@@ -45,7 +50,8 @@ fn run(title: &str, size: [f32; 2], make: impl FnOnce(&eframe::CreationContext<'
     let options = eframe::NativeOptions {
         depth_buffer: 24,   // the 3D viewport needs a real depth buffer
         multisampling: 4,   // smooth mesh edges
-        viewport: egui::ViewportBuilder::default()
+        viewport: shots::folder()
+            .map_or_else(egui::ViewportBuilder::default, |_| egui::ViewportBuilder::default().with_position([-6000.0, 100.0]).with_active(false).with_taskbar(false))
             .with_title(title)
             .with_inner_size(size)
             .with_min_inner_size([size[0].min(1120.0), size[1].min(700.0)])

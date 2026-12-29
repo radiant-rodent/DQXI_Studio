@@ -7,6 +7,7 @@
 use eframe::egui;
 
 use super::level_map::MapDraft;
+use crate::ui::recovery::Details;
 use super::*;
 
 #[derive(Default)]
@@ -47,6 +48,8 @@ pub enum Flush {
     Settings(Vec<String>),
     Map(&'static str, &'static str, Vec<String>),
     Music(String, String, Vec<String>),
+    /// of a level that is not in front
+    EventsOf(String),
     Events,
     Replace(String),
 }
@@ -66,6 +69,51 @@ fn stage_changed(le: &level_events::LevelEvents) -> bool {
         b["stage"].as_i64().is_some_and(|s| s != le.battle_pick)
             || (le.bg2d_pick >= 0 && b["bg2d"].as_i64().is_some_and(|x| x != le.bg2d_pick))
     })
+}
+
+/// What `pending` lists, for the recovery file.
+pub(super) fn rescue(p: &EditorPanel) -> Option<Details> {
+    let mut d = Details { level: p.scene.as_ref()?.id.clone(), map: p.level_map.draft.clone(), ..Default::default() };
+    if let (Some(a), Some(b)) = (&p.level_tools.settings, &p.level_tools.settings_edit) {
+        d.name = (a.name != b.name).then(|| b.name.clone());
+        let kind = |s: &level_tools::Settings| [s.map_type, s.region, s.area];
+        d.kind = (kind(a) != kind(b)).then(|| kind(b));
+    }
+    let le = &p.level_events;
+    d.music = music_changed(le).then_some([le.mus_day, le.mus_night]);
+    d.battle = stage_changed(le).then_some([le.battle_pick, le.bg2d_pick]);
+    (d != Details { level: d.level.clone(), ..Default::default() }).then_some(d)
+}
+
+/// Puts those edits back as soon as the level has read what the mod has.
+fn put_back(p: &mut EditorPanel, root: &std::path::Path) {
+    let Some(mut d) = p.rescued.take() else { return };
+    if p.scene.as_ref().is_some_and(|s| s.id == d.level) {
+        if p.level_tools.settings_for == d.level && let Some(edit) = &mut p.level_tools.settings_edit {
+            if let Some(name) = d.name.take() {
+                edit.name = name;
+            }
+            if let Some(kind) = d.kind.take() {
+                [edit.map_type, edit.region, edit.area] = kind;
+            }
+        }
+        let le = &mut p.level_events;
+        if le.for_level == d.level {
+            if le.music.is_some() && let Some(m) = d.music.take() {
+                [le.mus_day, le.mus_night] = m;
+            }
+            if le.battle.is_some() && let Some(b) = d.battle.take() {
+                [le.battle_pick, le.bg2d_pick] = b;
+            }
+        }
+        let lm = &mut p.level_map;
+        if lm.for_level == d.level && lm.info.is_some() && !lm.job.running() && let Some(map) = d.map.take() {
+            level_map::set_draft(lm, root, map);
+        }
+    }
+    if d != (Details { level: d.level.clone(), ..Default::default() }) {
+        p.rescued = Some(d);
+    }
 }
 
 /// What Save to mod would write besides the level file, in words.
@@ -103,9 +151,51 @@ pub(super) fn saving(p: &EditorPanel) -> bool {
     !p.level_card.steps.is_empty()
 }
 
-/// Queue everything pending, then (with `replace`) the level file itself. Runs one tool at a time from [`poll`].
-pub(super) fn flush(p: &mut EditorPanel, root: &std::path::Path, replace: Option<String>) {
+// Chest contents or monster groups were edited since a level was last written to the mod (they go along with any level).
+// Only the window's thread asks.
+thread_local!(static SHARED_DRAFTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+thread_local!(static SHARED_WHAT: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) });
+
+pub(super) fn shared_drafts() -> bool {
+    SHARED_DRAFTS.get()
+}
+
+pub(super) fn set_shared_drafts(waiting: bool) {
+    SHARED_DRAFTS.set(waiting);
+    SHARED_WHAT.take();
+}
+
+pub(super) fn found_shared_drafts(what: &std::collections::BTreeSet<&'static str>) {
+    set_shared_drafts(true);
+    SHARED_WHAT.set(what.iter().copied().collect());
+}
+
+/// Which of the tables that all levels share, one line each.
+pub(super) fn shared_in_words() -> Vec<String> {
+    let what = SHARED_WHAT.with_borrow(Vec::clone);
+    if what.is_empty() { vec!["Chest contents or monster groups".into()] } else { what.into_iter().map(String::from).collect() }
+}
+
+/// Queue everything pending, then the files of these levels. Runs one tool at a time from [`poll`].
+pub(super) fn flush(p: &mut EditorPanel, root: &std::path::Path, levels: Vec<String>) {
+    let (held, mut levels): (Vec<_>, Vec<_>) = levels.into_iter().partition(|l| p.not_in_game.contains(l) || p.outside.contains(l) && !p.replace_ok.contains(l));
+    let mut errors = Vec::new();
+    for l in held.iter().filter(|l| !p.not_in_game.contains(*l) && dqxi_formats::drafts::has_edits(root, l)) {
+        p.not_in_mod.insert(l.clone());
+        errors.push(format!("{}: not saved, because this level was built outside the Level Editor. Open it to decide what happens", crate::ui::panels::level_kind::readable_level(l, false)));
+    }
+    // chests and monster groups go along with another level
+    if !held.is_empty() && levels.is_empty() && shared_drafts() {
+        levels.extend(any_level(p, root));
+    }
     if !p.level_card.steps.is_empty() {
+        // a level that still waits is read from its newest draft
+        for map in levels {
+            if !p.level_card.steps.iter().any(|s| matches!(s, Flush::Replace(m) if *m == map)) {
+                p.level_card.steps.push(Flush::Replace(map));
+            }
+        }
+        p.level_card.last_errors.extend(errors);
         return;
     }
     let md = level_events::mod_dir(root);
@@ -157,13 +247,14 @@ pub(super) fn flush(p: &mut EditorPanel, root: &std::path::Path, replace: Option
         }
         steps.push(Flush::Music("scen_set".into(), format!("Saving battle #{row}"), a));
     }
-    if level_events::events_pending(le) {
+    if level_events::events_pending(le) && !p.not_in_game.contains(&level) {
         steps.push(Flush::Events);
     }
-    if let Some(map) = replace {
-        steps.push(Flush::Replace(map));
+    for level in p.events_wait.iter().filter(|l| **l != le.for_level) {
+        steps.push(Flush::EventsOf(level.clone()));
     }
-    p.level_card.last_errors.clear();
+    steps.extend(levels.into_iter().map(Flush::Replace));
+    p.level_card.last_errors = errors;
     // older messages are not this save's failures
     for m in [&mut p.level_tools.job_msg, &mut p.level_map.msg, &mut p.level_events.msg] {
         m.clear();
@@ -171,14 +262,49 @@ pub(super) fn flush(p: &mut EditorPanel, root: &std::path::Path, replace: Option
     p.level_card.steps = steps;
 }
 
+/// A level that chests and monster groups can be written with: one with a draft, else an empty draft of any level.
+pub(super) fn any_level(p: &EditorPanel, root: &std::path::Path) -> Option<String> {
+    let names = |dir: std::path::PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).collect::<Vec<_>>();
+    let drafts = root.join("editor_projects");
+    let is_level = |l: &String| {
+        !p.outside.contains(l) && root.join("game_assets/maps").join(l).join("scene.json").is_file() && root.join("game_data/packs/level3d").join(l).join("level3d.bxon").is_file()
+    };
+    if let Some(l) = names(drafts.clone()).iter().filter_map(|n| n.strip_suffix(".json").map(str::to_string)).find(is_level) {
+        return Some(l);
+    }
+    let mut all = names(root.join("game_assets/maps"));
+    all.sort();
+    let level = all.into_iter().find(is_level)?;
+    std::fs::write(drafts.join(format!("{level}.json")), serde_json::json!({"format": "DQXI_LEVEL_EDIT", "map": level, "edits": []}).to_string()).ok()?;
+    Some(level)
+}
+
+/// Steps of a Save to mod are left.
+pub(super) fn flushing(p: &EditorPanel) -> bool {
+    !p.level_card.steps.is_empty() || p.staging.is_some()
+}
+
 /// Runs the next Save to mod step when no tool is busy.
 pub(super) fn poll(app: &mut ViewerApp, ctx: &egui::Context) {
+    put_back(&mut app.panels.editor, &app.dirs.root);
     let root = app.dirs.root.clone();
     let p = &mut app.panels.editor;
+    if flushing(p) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+    }
+    if !p.tools.job.running
+        && let Some((map, shared)) = p.staging.take()
+        && let Some(e) = &p.tools.job.error
+    {
+        p.level_card.last_errors.push(format!("{}: {e}", crate::ui::panels::level_kind::readable_level(&map, false)));
+        p.not_in_mod.insert(map);
+        if shared {
+            set_shared_drafts(true);
+        }
+    }
     if p.level_card.steps.is_empty() {
         return;
     }
-    ctx.request_repaint_after(std::time::Duration::from_millis(200));
     // collect failures of the step that just ran
     for m in [&p.level_tools.job_msg, &p.level_map.msg, &p.level_events.msg] {
         if m.starts_with("Failed") && !p.level_card.last_errors.contains(m) {
@@ -200,8 +326,26 @@ pub(super) fn poll(app: &mut ViewerApp, ctx: &egui::Context) {
             level_map::start(&mut p.level_map, &root, kind, label, args);
         }
         Flush::Music(kind, label, args) => level_events::queue(&mut p.level_events, &kind, &label, "tools.level_music", args),
+        Flush::EventsOf(level) => {
+            // saved again by hand when it fails
+            p.events_wait.remove(&level);
+            p.saved_now.insert(format!("{level} events"));
+            let args = vec!["build".into(), level.clone(), "--mod".into(), level_events::mod_dir(&root), "--stage".into()];
+            let lt = &mut p.level_tools;
+            lt.job_kind = format!("events_of {level}");
+            lt.job_msg = "Saving events\u{2026}".into();
+            lt.job.start(&root, "Saving events", "tools.level_events", args, None);
+        }
         Flush::Events => level_events::build(&mut p.level_events, &root, true),
-        Flush::Replace(map) => p.tools.start_replace(&root, "map", &map, Vec::new(), true),
+        Flush::Replace(map) => {
+            p.tools.import_path = root.join("editor_projects").join(format!("{map}.json")).to_string_lossy().into_owned();
+            p.tools.start_replace(&root, "map", &map, Vec::new(), true);
+            // edits made from here on are not part of this save
+            p.not_in_mod.remove(&map);
+            p.saved_now.insert(map.clone());
+            p.staging = Some((map, shared_drafts()));
+            set_shared_drafts(false);
+        }
     }
 }
 
@@ -307,6 +451,27 @@ fn body<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
+/// What a line of the card says while its value is not there: still being read, or why it will not come.
+pub(super) fn unread(p: &super::EditorPanel, level: &str) -> (&'static str, bool) {
+    let (le, lt) = (&p.level_events, &p.level_tools);
+    if p.not_in_game.contains(level) {
+        ("Not in the game", false)
+    } else if le.for_level != level || le.job.running() || !le.queue.is_empty() || lt.job.running() {
+        ("Reading\u{2026}", true)
+    } else {
+        ("Could not be read", false)
+    }
+}
+
+/// The same for the open level, as a sentence.
+fn unread_here(app: &ViewerApp) -> &'static str {
+    let p = &app.panels.editor;
+    match unread(p, p.scene.as_ref().map_or("", |s| s.id.as_str())).0 {
+        "Not in the game" => "The game does not have this level, so there is nothing to set here.",
+        other => other,
+    }
+}
+
 fn type_label(t: i64) -> String {
     super::super::level_kind::type_name(t as u8).0.to_string()
 }
@@ -375,6 +540,7 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
         c.open = if c.open == Some(k) { None } else { Some(k) };
     };
 
+    let (unread_text, reading) = unread(&app.panels.editor, &scene.id);
     // ---- map
     {
         let lm = &mut app.panels.editor.level_map;
@@ -406,7 +572,7 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
     {
         let le = &app.panels.editor.level_events;
         let summary = match &le.music {
-            None => "Reading".to_string(),
+            None => unread_text.to_string(),
             Some(m) if m["entries"].as_array().is_none_or(|a| a.is_empty()) => "No music list".into(),
             Some(_) => {
                 let day = level_events::bgm_name(&le.bgm, le.mus_day);
@@ -417,7 +583,7 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
                 }
             }
         };
-        if line(ui, open == Some(1), "Music", &summary, None, music_changed(le), le.music.is_none()).clicked() {
+        if line(ui, open == Some(1), "Music", &summary, None, music_changed(le), le.music.is_none() && reading).clicked() {
             toggle(app, 1);
         }
         if open == Some(1) {
@@ -428,14 +594,14 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
     {
         let le = &app.panels.editor.level_events;
         let summary = match &le.battle {
-            None => "Reading".to_string(),
+            None => unread_text.to_string(),
             Some(b) if b["no_3d_floor"].as_bool() == Some(true) => "Set by the 2D map (not editable yet)".into(),
             Some(_) if le.battle_pick == 65535 => "No random battles".into(),
             Some(_) if in_2d => format!("2D backdrop: {}", level_events::bg2d_name(le, le.bg2d_pick)),
             Some(_) => format!("Backdrop as in {}", level_events::stage_name(&le.stages, le.battle_pick)),
         };
         let dirty = stage_changed(le) || !level_events::scenario_changes(le).is_empty();
-        if line(ui, open == Some(2), "Battles", &summary, None, dirty, le.battle.is_none()).clicked() {
+        if line(ui, open == Some(2), "Battles", &summary, None, dirty, le.battle.is_none() && reading).clicked() {
             toggle(app, 2);
         }
         if open == Some(2) {
@@ -480,9 +646,9 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
     // ---- details
     {
         let lt = &app.panels.editor.level_tools;
-        let summary = lt.settings_edit.as_ref().map(|e| type_label(e.map_type)).unwrap_or_else(|| "Reading".into());
+        let summary = lt.settings_edit.as_ref().map(|e| type_label(e.map_type)).unwrap_or_else(|| unread_text.into());
         let dirty = matches!((&lt.settings, &lt.settings_edit), (Some(a), Some(b)) if a.map_type != b.map_type || a.region != b.region);
-        if line(ui, open == Some(4), "Details", &summary, None, dirty, lt.settings_edit.is_none()).clicked() {
+        if line(ui, open == Some(4), "Details", &summary, None, dirty, lt.settings_edit.is_none() && reading).clicked() {
             toggle(app, 4);
         }
         if open == Some(4) {
@@ -492,10 +658,52 @@ pub(super) fn card(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
 
     // ---- unsaved changes
     let saving = saving(&app.panels.editor);
+    let p = &app.panels.editor;
+    if p.not_in_game.contains(&scene.id) {
+        ui.add_space(10.0);
+        note(ui, |ui| {
+            ui.label(egui::RichText::new("The game does not have this level. It is a copy that only the editor knows, so nothing you change here can go into the mod.").color(theme::TEXT));
+        });
+        return;
+    }
+    if p.outside.contains(&scene.id) && !p.replace_ok.contains(&scene.id) && !saving {
+        let edited = p.dirty || p.not_in_mod.contains(&scene.id);
+        // drawn from a file of the tool that built it: its edits do not fit the game's file, which a save starts from
+        let own_source = !scene.source.replace('\\', "/").starts_with("game_data/packs/");
+        let mut replace = false;
+        ui.add_space(10.0);
+        note(ui, |ui| {
+            ui.label(egui::RichText::new("This level was built outside the Level Editor").color(theme::TEXT));
+            if own_source {
+                ui.label(theme::faint_label("You can look at it here, but changes to its objects cannot be saved to the mod. Change it with the tool that built it."));
+                return;
+            }
+            ui.label(theme::faint_label("What you see here is the game's original level. Saving it would replace the one in your mod."));
+            if edited {
+                replace = ui.add(theme::danger_button("Replace it with this one")).on_hover_text("A copy of the level in your mod is kept in build/mod_backup").clicked();
+            }
+        });
+        if replace {
+            let root = app.dirs.root.clone();
+            app.panels.editor.replace_built_level(&root);
+        }
+    }
     if !pend.is_empty() || saving || !app.panels.editor.level_card.last_errors.is_empty() {
         ui.add_space(10.0);
         save_bar(app, ui, &pend, saving);
     }
+}
+
+fn note(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgb(0x2b, 0x26, 0x1a))
+        .stroke(egui::Stroke::new(1.0, theme::ACCENT_DIM))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
 }
 
 fn save_bar(app: &mut ViewerApp, ui: &mut egui::Ui, pend: &[&str], saving: bool) {
@@ -880,9 +1088,10 @@ fn music_body(app: &mut ViewerApp, ui: &mut egui::Ui) {
 fn music_body_inner(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let root = app.dirs.root.clone();
     body(ui, |ui| {
+        let missing = unread_here(app);
         let le = &mut app.panels.editor.level_events;
         let Some(m) = le.music.clone() else {
-            ui.label(theme::faint_label("Reading\u{2026}"));
+            ui.label(theme::faint_label(missing));
             return;
         };
         if m["entries"].as_array().is_none_or(|a| a.is_empty()) {
@@ -951,9 +1160,10 @@ fn battle_body(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let mut browse = false;
     let mut enlarge: Option<(String, String, std::path::PathBuf)> = None;
     body(ui, |ui| {
+        let missing = unread_here(app);
         let le = &mut app.panels.editor.level_events;
         let Some(b) = le.battle.clone() else {
-            ui.label(theme::faint_label("Reading\u{2026}"));
+            ui.label(theme::faint_label(missing));
             return;
         };
         if b["no_3d_floor"].as_bool() == Some(true) {
@@ -1112,9 +1322,10 @@ fn details_body(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Scene) {
     let mut isolate_now = false;
     body(ui, |ui| {
         let busy = app.panels.editor.level_tools.job.running();
+        let missing = unread_here(app);
         let lt = &mut app.panels.editor.level_tools;
         let Some(edit) = lt.settings_edit.as_mut() else {
-            ui.label(theme::faint_label("Reading\u{2026}"));
+            ui.label(theme::faint_label(missing));
             return;
         };
         egui::Grid::new("details_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -1358,11 +1569,18 @@ pub(super) fn open_gallery(app: &mut ViewerApp, tab: u8) {
     g.open = true;
     g.tab = tab;
     g.filter.clear();
+    // a place whose model changed since (Blender, an update of the model files) gets a new picture
+    g.stages.asked.clear();
     if !g.job.running() {
         // the list follows the mod: read it each time the gallery opens
         g.job_kind = "list".into();
         g.job.start(&root, "Listing previews", "tools.preview_cache", vec!["list".into(), "--mod".into(), level_events::mod_dir(&root), "--out".into(), root.join("build").join("previews").to_string_lossy().into_owned()], None);
     }
+}
+
+pub(crate) fn shot_gallery(app: &mut ViewerApp, filter: &str) {
+    open_gallery(app, 0);
+    app.panels.editor.level_card.gallery.filter = filter.to_string();
 }
 
 /// Texture of a preview file (path relative to build/previews); at most `budget` new loads per frame.

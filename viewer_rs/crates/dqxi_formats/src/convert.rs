@@ -411,7 +411,7 @@ pub fn convert_models(root: &Path, log: &(dyn Fn(String) + Sync)) -> (Vec<Row>, 
 }
 
 /// Goes up when models come out differently than before, so that `refresh_models` repairs existing projects.
-const MODELS_REV: &str = "2";
+const MODELS_REV: &str = "3";
 
 fn models_rev_file(models: &Path) -> PathBuf {
     models.join("export_rev.txt")
@@ -422,27 +422,38 @@ fn models_rev_file(models: &Path) -> PathBuf {
 pub fn refresh_models(root: &Path) -> Result<usize, String> {
     let (data, assets) = (root.join("game_data"), root.join("game_assets"));
     let models = assets.join("models");
-    let current = fs::read_to_string(models_rev_file(&models)).is_ok_and(|t| t.trim() == MODELS_REV);
-    if current || !models.join("material_map.json.gz").is_file() || !models.join("packs").is_dir() {
+    let rev = fs::read_to_string(models_rev_file(&models)).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(1);
+    if rev.to_string() == MODELS_REV || !models.join("material_map.json.gz").is_file() || !models.join("packs").is_dir() {
         return Ok(0);
     }
     let fresh = models.join("maps_new");
-    crate::h3d::write_maps(root, &fresh, &|_| {}).map_err(|e| e.to_string())?;
-    let maps = crate::bch::Maps::load(&fresh)?;
-    let changed: Vec<PathBuf> = maps
-        .material
-        .iter()
-        .filter(|(key, entries)| entries.as_array().is_some_and(|e| e.iter().any(|e| crate::bch::changed_in_rev_2(key, e))))
-        .map(|(key, _)| root.join(key))
-        .collect();
+    let old_maps = rev < 2;
+    if old_maps {
+        crate::h3d::write_maps(root, &fresh, &|_| {}).map_err(|e| e.to_string())?;
+    }
+    let maps = crate::bch::Maps::load(if old_maps { &fresh } else { &models })?;
+    let mut changed: Vec<PathBuf> = vec![];
+    if old_maps {
+        let differs = |(key, entries): &(&String, &serde_json::Value)| entries.as_array().is_some_and(|e| e.iter().any(|e| crate::bch::changed_in_rev_2(key, e)));
+        changed.extend(maps.material.iter().filter(differs).map(|(key, _)| root.join(key)));
+    }
+    // rev 3: parts stored around their own centre
+    let mut files = rglob_with_size(&data.join("packs"), "bch");
+    files.extend(rglob_with_size(&data.join("romfs"), "bch"));
+    let moved = |src: &PathBuf| fs::read(src).is_ok_and(|b| crate::bch::BchParser::new(&b, None).is_ok_and(|p| p.has_position_offsets()));
+    changed.extend(files.into_par_iter().map(|(src, _)| src).filter(moved).collect::<Vec<_>>());
+    changed.sort();
+    changed.dedup();
     let failed: Vec<String> = changed.par_iter().filter_map(|src| convert_model(root, &data, &assets, src, &maps).err().map(|e| format!("{}: {e}", src.display()))).collect();
     if let Some(first) = failed.first() {
         return Err(format!("{} of {} models failed, first {first}", failed.len(), changed.len()));
     }
-    for name in ["material_map.json.gz", "skin_map.json.gz"] {
-        fs::rename(fresh.join(name), models.join(name)).map_err(|e| e.to_string())?;
+    if old_maps {
+        for name in ["material_map.json.gz", "skin_map.json.gz"] {
+            fs::rename(fresh.join(name), models.join(name)).map_err(|e| e.to_string())?;
+        }
+        let _ = fs::remove_dir(&fresh);
     }
-    let _ = fs::remove_dir(&fresh);
     fs::write(models_rev_file(&models), MODELS_REV).map_err(|e| e.to_string())?;
     Ok(changed.len())
 }
@@ -516,4 +527,48 @@ pub fn convert(root: &Path, selected: &[String], log: &(dyn Fn(String) + Sync)) 
     write_text(&assets.join("conversion_run.json"), &dumps_indent2(&info))?;
     log(format!("Conversion complete in {:.1}s", started.elapsed().as_secs_f64()));
     Ok(skipped)
+}
+
+#[cfg(test)]
+mod position_offset_tests {
+    use super::*;
+
+    fn stage() -> Option<(PathBuf, Vec<u8>)> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3)?.to_path_buf();
+        let bytes = fs::read(root.join("game_data/packs/3d/bg/t021_001a/t021_001a.bch")).ok()?;
+        Some((root, bytes))
+    }
+
+    /// The Other Side - Area 1: its 13 parts are stored around their own centres, and the ground was drawn in pieces.
+    #[test]
+    fn parts_sit_where_the_game_puts_them() {
+        let Some((_, bytes)) = stage() else { return };
+        let parser = crate::bch::BchParser::new(&bytes, None).unwrap();
+        assert!(parser.has_position_offsets());
+        let model = parser.parse_model("t021_001a", &crate::bch::Maps::default()).unwrap().unwrap();
+        let moved = model.meshes.iter().filter(|m| m.position_offset != [0.0; 3]).count();
+        assert!(moved >= 10, "{moved}");
+        // the same places as the second reader of the format
+        let (g, root) = crate::spica::open(&bytes).unwrap();
+        let theirs = crate::rig::meshes(&g, crate::rig::items(&g, root, "Models")[0], &[]);
+        for m in model.meshes.iter().filter(|m| m.position_offset != [0.0; 3]) {
+            let near = |t: &crate::rig::Mesh| t.verts.len() == m.positions.len() && t.verts.iter().zip(&m.positions).all(|(a, b)| (0..3).all(|k| (a.pos[k] as f64 - b[k]).abs() < 0.01));
+            assert!(theirs.iter().any(near), "{}", m.name);
+        }
+    }
+
+    /// Which models a refresh from rev 2 makes again (`cargo test which_models -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn which_models_have_offsets() {
+        let Some((root, _)) = stage() else { return };
+        let t = Instant::now();
+        let data = root.join("game_data");
+        let mut files = rglob_with_size(&data.join("packs"), "bch");
+        files.extend(rglob_with_size(&data.join("romfs"), "bch"));
+        let n = files.len();
+        let mut hit: Vec<String> = files.into_par_iter().filter(|(s, _)| fs::read(s).is_ok_and(|b| crate::bch::BchParser::new(&b, None).is_ok_and(|p| p.has_position_offsets()))).map(|(s, _)| rel_str(&s, &data)).collect();
+        hit.sort();
+        println!("{} of {n} in {:.1}s: {}", hit.len(), t.elapsed().as_secs_f64(), hit.join(" "));
+    }
 }

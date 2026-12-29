@@ -21,9 +21,9 @@ use crate::tools::ToolOut;
 pub const ORIGINAL: &str = "original";
 pub const EN_LABEL: &str = "AI-assisted English";
 pub const BASE: u32 = 0x0010_0000;
-const MOD_STASHED: [&str; 2] = ["romfs", "code"];
+const MOD_STASHED: [&str; 3] = ["romfs", "code", "edits"];
 /// Folders of `build/` that belong to those edits, so to a version too.
-const MOD_BUILD: [&str; 6] = ["text_edits", "npc_structure", "npc_conditions", "mod_tables", "table_edits", "script_edits"];
+const MOD_BUILD: [&str; 7] = ["text_edits", "npc_structure", "npc_conditions", "mod_tables", "table_edits", "script_edits", "edit_state"];
 const PAD_SEGMENTS: [(&str, u32, usize); 3] = [
     ("text", 0x0072_403C, 4036),
     ("rodata", 0x0079_AA18, 1512),
@@ -65,7 +65,7 @@ pub fn sha_file(path: &Path) -> Option<String> {
     Some(s)
 }
 
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
@@ -508,7 +508,7 @@ fn manifest_file<'a>(m: &'a Value, rel: &str) -> Option<Option<&'a str>> {
         .map(|v| v.as_str())
 }
 
-fn expected<'a>(rel: &str, name: &str, manifests: &'a HashMap<String, Value>) -> Option<&'a str> {
+pub(crate) fn expected<'a>(rel: &str, name: &str, manifests: &'a HashMap<String, Value>) -> Option<&'a str> {
     if let Some(opt) = manifest_file(&manifests[name], rel) {
         return opt;
     }
@@ -787,6 +787,7 @@ fn swap_mod(root: &Path, current: &str, target: &str) -> Result<(), String> {
     if current == target {
         return Ok(());
     }
+    let _edits = crate::edits::EDIT_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let mod_dir = root.join("mod");
     let out_dir = versions_dir(root).join(current).join("mod");
     let in_dir = versions_dir(root).join(target).join("mod");
@@ -935,7 +936,7 @@ fn read_dq11patch(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>
     Ok((files, code, info))
 }
 
-fn apply_ips(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn apply_ips(base: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
     if patch.len() < 8 || &patch[..5] != b"PATCH" {
         return Err("invalid IPS header".into());
     }
@@ -1037,7 +1038,7 @@ pub fn read_zip_entries(raw: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     Ok(out)
 }
 
-fn find_layeredfs_prefix(names: &[String]) -> Option<String> {
+pub(crate) fn find_layeredfs_prefix(names: &[String]) -> Option<String> {
     for n in names {
         let s = n.replace('\\', "/");
         if let Some(idx) = s.find("luma/titles/") {
@@ -1050,7 +1051,7 @@ fn find_layeredfs_prefix(names: &[String]) -> Option<String> {
     None
 }
 
-fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -2105,7 +2106,7 @@ fn rebase_mod(root: &Path, name: &str, old: &Value, old_code: Option<&[u8]>, fil
 }
 
 /// The editor's working copies of what is in the mod (`build/`) follow the merged packs.
-fn renew_working_copies(build: &Path, backup: &Path, packs: &[(String, Vec<u8>)]) {
+pub(crate) fn renew_working_copies(build: &Path, backup: &Path, packs: &[(String, Vec<u8>)]) {
     let Some(first) = MOD_BUILD.first() else { return };
     // kept only to look at: the editor reads the texts from the mod
     let texts = build.join(first);

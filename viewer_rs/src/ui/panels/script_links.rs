@@ -205,7 +205,7 @@ pub fn arrival_section(app: &mut ViewerApp, ui: &mut egui::Ui, level: &str, loca
                 ui.label(theme::faint_label("from"));
                 ui.label(theme::mono(format!("{lv}  exit {rec}")));
                 if crate::ui::widgets::btn_small(ui, "Open level").clicked() {
-                    app.panels.editor.request(lv);
+                    app.panels.editor.request(&app.dirs.root, lv);
                 }
             });
         }

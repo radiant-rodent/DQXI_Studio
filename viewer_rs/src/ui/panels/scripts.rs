@@ -307,7 +307,7 @@ fn start_job(app: &mut ViewerApp, kind: JobKind) {
     });
 }
 
-fn poll_job(app: &mut ViewerApp, ui: &egui::Ui) {
+pub(crate) fn poll_job(app: &mut ViewerApp, ctx: &egui::Context) {
     let Some(rx) = &app.panels.scripts.job else { return };
     match rx.try_recv() {
         Ok(Job::Built(result, kind)) => {
@@ -350,7 +350,7 @@ fn poll_job(app: &mut ViewerApp, ui: &egui::Ui) {
             app.panels.scripts.status = message;
         }
         Err(TryRecvError::Empty) => {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         Err(TryRecvError::Disconnected) => {
             app.panels.scripts.job = None;
@@ -490,20 +490,11 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     if app.panels.scripts.selected != app.panels.scripts.loaded_index {
         load_selection(app);
     }
-    poll_job(app, ui);
+    poll_job(app, ui.ctx());
 
-    // Ctrl+B compile, Ctrl+S save to mod
-    let (compile_key, save_key) = ui.input(|i| {
-        (
-            i.modifiers.command && i.key_pressed(egui::Key::B),
-            i.modifiers.command && i.key_pressed(egui::Key::S),
-        )
-    });
-    if compile_key {
+    // Ctrl+B compile (Ctrl+S is the shell's, as on every page)
+    if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::B)) {
         start_job(app, JobKind::Compile);
-    }
-    if save_key {
-        start_job(app, JobKind::Save);
     }
 
     list_panel(app, ui);
@@ -847,9 +838,41 @@ fn header(app: &mut ViewerApp, ui: &mut egui::Ui, script: &crate::data::scripts:
 
 impl ScriptsPanel {
     /// Unsaved edits in either view of the open script.
+    /// Why the last build did not work.
+    pub fn save_error(&self) -> Option<String> {
+        self.status_bad.then(|| self.errors.first().map_or_else(|| self.status.clone(), |e| format!("{}: {e}", self.status)))
+    }
+
+    pub fn saving(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.source.dirty() || self.asm.dirty()
     }
+}
+
+/// The open script when it has unsaved edits, for the recovery file.
+pub(crate) fn rescue(app: &ViewerApp) -> Option<crate::ui::recovery::Script> {
+    let panel = &app.panels.scripts;
+    let index = panel.loaded_index.filter(|_| panel.is_dirty())?;
+    let text = |b: &Buffer| b.dirty().then(|| b.text.clone());
+    Some(crate::ui::recovery::Script { area: app.data()?.scripts.items.get(index)?.area.clone(), source: text(&panel.source), asm: text(&panel.asm) })
+}
+
+/// Opens that script with its edits; false without such a script.
+pub(crate) fn put_back(app: &mut ViewerApp, script: crate::ui::recovery::Script) -> bool {
+    let Some(index) = app.data().and_then(|d| d.scripts.items.iter().position(|s| s.area == script.area)) else { return false };
+    app.panels.scripts.selected = Some(index);
+    load_selection(app);
+    let panel = &mut app.panels.scripts;
+    panel.mode = if script.source.is_some() { Mode::Source } else { Mode::Assembly };
+    for (buffer, text) in [(&mut panel.source, script.source), (&mut panel.asm, script.asm)] {
+        if let Some(text) = text {
+            buffer.text = text;
+        }
+    }
+    true
 }
 
 /// File > Save All: compile and stage the open script.

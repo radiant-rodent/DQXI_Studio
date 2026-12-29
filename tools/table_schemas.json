@@ -1078,11 +1078,37 @@
       "pack": "fieldcmn.pack",
       "label": null,
       "id": null,
-      "note": "One row per shop: 24 item slots followed by two housekeeping words. 65535 means an empty slot. Shops are referenced by row index from the field scripts, so do not reorder rows.",
+      "note": "One row per shop and act: kind, talk style, 24 goods, then the rows for acts 2 and 3. A character opens the shop in byte 1 of its row in param/region/r<N>/npc_list. Rows are addressed by number, so do not reorder them. The Shops page edits this table.",
       "fields": [
         {
-          "name": "item",
+          "name": "kind",
           "offset": 0,
+          "type": "u8",
+          "enum": {
+            "0": "Item shop",
+            "1": "Weapon shop",
+            "2": "Armour shop",
+            "3": "General store",
+            "4": "Travelling merchant",
+            "5": "Ore shop"
+          },
+          "confidence": "proven",
+          "why": "row of ui/common_*/shop_type, put into the shopkeeper's greeting (Ui_ShopWindow_Ctor 0x1C1274); 4 has the same text as 3 and is only used by travelling merchants"
+        },
+        {
+          "name": "talk_style",
+          "offset": 1,
+          "type": "u8",
+          "range": [
+            0,
+            6
+          ],
+          "confidence": "proven",
+          "why": "column of ui/common_*/shop_msg: which set of lines the shopkeeper uses (Ui_ShopWindow_Ctor)"
+        },
+        {
+          "name": "item",
+          "offset": 2,
           "type": "u16",
           "count": 24,
           "ref": {
@@ -1090,18 +1116,29 @@
             "field": "id"
           },
           "confidence": "proven",
-          "why": "2362 of the 4654 slot values are ids present in syscmn/item.json; the rest are the 65535 empty marker"
+          "why": "the goods in the order of the menu; 65535 = free place, no row has a gap"
         },
         {
-          "name": "name_text_id",
+          "name": "act_2_shop",
           "offset": 50,
-          "type": "u16",
+          "type": "u8",
           "range": [
             0,
-            65535
+            255
           ],
-          "confidence": "inferred",
-          "why": "65535 on 123 rows, otherwise a value that increases monotonically with the row index like a message id"
+          "confidence": "proven",
+          "why": "row of this table that takes over from the second act on; 255 = none (Ui_ShopWindow_Ctor)"
+        },
+        {
+          "name": "act_3_shop",
+          "offset": 51,
+          "type": "u8",
+          "range": [
+            0,
+            255
+          ],
+          "confidence": "proven",
+          "why": "row of this table that takes over in the third act; 255 = none (Ui_ShopWindow_Ctor)"
         }
       ]
     },
@@ -2429,6 +2466,93 @@
           "why": "1 on Sage's stone, War drum, Benevolessence, staves and spell weapons (never used up), 0 on every medicine"
         }
       ]
+    },
+    "fieldcmn/fixed_drop_param.json": {
+      "title": "Chest contents",
+      "category": "Field",
+      "type": "FixedDropParam",
+      "row_size": 8,
+      "pack": "fieldcmn.pack",
+      "label": null,
+      "id": null,
+      "note": "What a chest, pot, barrel or drawer gives. The level's object names the row. 65535 means no item. A row is also the \"opened\" mark in the save, so do not reorder rows.",
+      "fields": [
+        {
+          "name": "item",
+          "offset": 0,
+          "type": "u16",
+          "range": [
+            0,
+            65535
+          ],
+          "confidence": "proven",
+          "ref": {
+            "table": "syscmn/item.json",
+            "field": "id"
+          },
+          "why": "docs/reference/NEW_IDS.md, docs/reference/GIMMICK_DECOMP.md"
+        },
+        {
+          "name": "count",
+          "offset": 2,
+          "type": "u16",
+          "range": [
+            0,
+            65535
+          ],
+          "confidence": "proven",
+          "why": "docs/reference/NEW_IDS.md, docs/reference/GIMMICK_DECOMP.md"
+        },
+        {
+          "name": "gold",
+          "offset": 4,
+          "type": "u16",
+          "range": [
+            0,
+            65535
+          ],
+          "confidence": "proven",
+          "why": "docs/reference/NEW_IDS.md, docs/reference/GIMMICK_DECOMP.md"
+        },
+        {
+          "name": "coins",
+          "offset": 6,
+          "type": "u16",
+          "range": [
+            0,
+            65535
+          ],
+          "confidence": "proven",
+          "why": "docs/reference/NEW_IDS.md, docs/reference/GIMMICK_DECOMP.md"
+        }
+      ]
+    },
+    "fieldcmn/glitter_drop_param.json": {
+      "title": "Sparkly spot contents",
+      "category": "Field",
+      "type": "GlitterDropParam",
+      "row_size": 4,
+      "pack": "fieldcmn.pack",
+      "label": null,
+      "id": null,
+      "note": "What a sparkly spot gives. The level's object names the row.",
+      "fields": [
+        {
+          "name": "item",
+          "offset": 0,
+          "type": "u16",
+          "range": [
+            0,
+            65535
+          ],
+          "confidence": "proven",
+          "ref": {
+            "table": "syscmn/item.json",
+            "field": "id"
+          },
+          "why": "docs/reference/GIMMICK_DECOMP.md"
+        }
+      ]
     }
   },
   "patterns": {
@@ -2442,6 +2566,17 @@
       "id": null,
       "note": "One row per character of the region (param/region/r<N>; the level's region is byte +4 of its syscmn/level_map row). The row number is the character id: the entity id of an actor record, and the npc_ie talk-tree id (docs/reference/DIALOGUE_FORMAT.md). A row no level places and no script names can be given a new model (row 79 of region 1 was used for a test character).",
       "fields": [
+        {
+          "name": "shop",
+          "offset": 1,
+          "type": "u8",
+          "range": [
+            0,
+            255
+          ],
+          "confidence": "proven",
+          "why": "row of fieldcmn/shop this character opens; 255 = none. Set on 70 of the 71 characters with a shop step in their talk and on nobody else"
+        },
         {
           "name": "model",
           "offset": 14,

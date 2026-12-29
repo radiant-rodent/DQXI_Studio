@@ -116,6 +116,16 @@ struct Stream {
     what: Action,
 }
 
+/// Closing the window ends the step too: it must not go on unseen next to the one of the next start.
+impl Drop for Stream {
+    fn drop(&mut self) {
+        if let Some(c) = self.child.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && matches!(c.try_wait(), Ok(None)) {
+                dqxi_formats::procs::kill_tree(c.id());
+            }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Action {
     Check,
@@ -215,6 +225,19 @@ pub struct Setup {
     pub tour: bool,
 }
 
+/// A data build was started and has not come to its end.
+fn unfinished(root: &Path) -> bool {
+    std::fs::read_to_string(root.join("build").join("setup_state.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .is_some_and(|v| v.get("complete").and_then(Value::as_bool) == Some(false))
+}
+
+/// A finished project of version 0.2.0, whose setup had no step for the pictures.
+fn incomplete_old(root: &Path) -> bool {
+    !unfinished(root) && dqxi_formats::pictures::missing(root)
+}
+
 /// Whether this project still needs the first-run setup: no extracted game data, or a data
 /// build that was started and never finished.
 pub fn needed(root: &Path) -> bool {
@@ -222,11 +245,7 @@ pub fn needed(root: &Path) -> bool {
         return false;
     }
     let have = root.join("game_data").join("romfs").is_dir() && root.join("game_assets").join("maps").is_dir();
-    let unfinished = std::fs::read_to_string(root.join("build").join("setup_state.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .is_some_and(|v| v.get("complete").and_then(Value::as_bool) == Some(false));
-    !have || unfinished || dqxi_formats::pictures::missing(root)
+    !have || unfinished(root) || dqxi_formats::pictures::missing(root)
 }
 
 impl Setup {
@@ -253,7 +272,7 @@ impl Setup {
             repair: false,
             tour: false,
         };
-        if open && dqxi_formats::pictures::missing(root) {
+        if open && incomplete_old(root) {
             s.repair = true;
             s.page = Page::Build;
             s.run(vec!["run".into()], Action::Build);
@@ -268,6 +287,12 @@ impl Setup {
         self.open = true;
         self.page = Page::Welcome;
         self.check();
+    }
+
+    /// Opens the wizard on the page that gets the emulator.
+    pub fn start_at_emulator(&mut self) {
+        self.start();
+        self.page = Page::Emulator;
     }
 
     pub fn busy(&self) -> bool {
@@ -561,6 +586,15 @@ impl Setup {
         });
     }
 
+    /// Something optional that is not there: no error.
+    fn left_out(ui: &mut egui::Ui, text: &str) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+            mark(ui.painter(), rect.center(), 7.0, Mark::Dash);
+            ui.label(theme::dim_label(text));
+        });
+    }
+
     fn body(ui: &mut egui::Ui, text: &str) {
         ui.label(egui::RichText::new(text).color(theme::TEXT_DIM).size(13.0));
         ui.add_space(6.0);
@@ -833,7 +867,7 @@ impl Setup {
             Some(i) => format!("{} / {}   {}", finished + 1, BUILD_STEPS.len(), BUILD_STEPS[i].1),
             None => format!("{finished} / {} steps", BUILD_STEPS.len()),
         };
-        ui.add(egui::ProgressBar::new(frac).text(label));
+        ui.add(egui::ProgressBar::new(frac).corner_radius(4.0).text(label));
         if let Some(err) = &self.build_error {
             ui.add_space(6.0);
             Self::status_line(ui, false, err.clone());
@@ -898,11 +932,15 @@ impl Setup {
     fn emulator(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::heading("Emulator (optional)"));
         ui.add_space(8.0);
-        Self::body(ui, "Export & Play starts your mod in Azahar, a 3DS emulator, with the project's own settings \
-                        and saves. You can skip this now and come back from the command palette later; editing \
-                        works without it.");
+        Self::body(ui, "Play starts your mod in Azahar, a 3DS emulator, with the project's own settings \
+                        and saves. Editing works without it. You can skip this now: Play asks for it, and it is \
+                        under Help > Setup wizard.");
         let ok = self.ok("emulator");
-        Self::status_line(ui, ok, if ok { "Azahar is set up for this project." } else { "Not set up yet" });
+        if ok {
+            Self::status_line(ui, true, "Azahar is set up for this project.");
+        } else {
+            Self::left_out(ui, "Not set up yet");
+        }
         if !ok {
             ui.add_space(8.0);
             if self.azahar_field.is_empty() {
@@ -934,15 +972,19 @@ impl Setup {
         ui.label(theme::heading(if ready { "You're all set" } else { "Almost there" }));
         ui.add_space(8.0);
         if ready {
-            Self::body(ui, "The editor opens on the home page. Pick what you want to change; your edits stay drafts \
-                            in mod/ until you save them, and the original game files are never touched. \
+            Self::body(ui, "The editor opens on the home page. Pick what you want to change. Saving puts your edits \
+                            into your mod; the original game files are never touched. \
                             The two-minute tour shows where everything is.");
         } else {
             Self::status_line(ui, false, "The game data is not built yet, so most of the editor will be empty.");
         }
         let pages = self.pages();
         for (page, title) in &pages[1..pages.len() - 1] {
-            Self::status_line(ui, self.page_done(*page), *title);
+            if *page == Page::Emulator && !self.page_done(*page) {
+                Self::left_out(ui, "Emulator: not set up. Play asks for it when you need it.");
+            } else {
+                Self::status_line(ui, self.page_done(*page), *title);
+            }
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -961,5 +1003,23 @@ impl Setup {
             "Run this wizard again any time: Help \u{2192} Setup wizard. Paths are kept in local_paths.json; \
              the command-line version is DQXI-Studio.exe --cli setup.",
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_build_the_user_stopped_is_no_old_project() {
+        let root = std::env::temp_dir().join(format!("dqxi_setup_{}", std::process::id()));
+        for d in ["game_data/romfs/ui/item", "game_assets/maps", "build"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let state = |s: &str| std::fs::write(root.join("build/setup_state.json"), s).unwrap();
+        // stopped after the files were unpacked: the wizard goes on, with all its pages
+        state(r#"{"complete": false}"#);
+        assert!(super::unfinished(&root) && !super::incomplete_old(&root));
+        state(r#"{"complete": true}"#);
+        assert!(!super::unfinished(&root) && super::incomplete_old(&root));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -4,14 +4,14 @@ DQXI Studio is the editor in `viewer_rs/`. Start `DQXI-Studio.exe` (or `run_edit
 
 ## Layout
 
-The left sidebar groups the editor into workspaces. Each workspace has one or more sections.
+The bar at the top groups the editor into workspaces. Each workspace has one or more sections.
 
 | Workspace | Sections | What you do there |
 |---|---|---|
 | Home | Overview, Search | Recent work, and a search over maps, models, items, text and scripts |
 | World | Level Editor | Maps in 3D and 2D: actors, exits, chests, collision, events, lighting |
 | Assets | Models, Textures, Layouts, Audio | Look at and replace game assets |
-| Data | Items, Monsters, Quests, Recipes, Titles, Tables | Game tables with readable names |
+| Data | Items, Shops, Skills, Monsters, Quests, Recipes, Titles, Tables | Game tables with readable names |
 | Scripting | Dialogues, Scripts, Engine Code | Text, the game's Squirrel scripts, the decompiled executable |
 | Play | Export & Play | Check, export and playtest the mod |
 
@@ -19,8 +19,8 @@ The left sidebar groups the editor into workspaces. Each workspace has one or mo
 |---|---|
 | `Ctrl+P` | Open any level, model, texture, sound, table or script |
 | `Ctrl+Shift+P` | Command palette |
-| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save all |
-| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save this page / everything into `mod/` |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / Redo (levels and their events, Items, Shops, Skills, Monsters, Quests, Titles, Recipes, Tables, Layouts, Game Text) |
 
 *Help > Keyboard shortcuts* lists the rest, and *Help > Tour* walks through the window.
 
@@ -44,7 +44,8 @@ Pick a map on the left. The viewport shows it with its textures, actors and ligh
   and effects.
 - **Time of day.** Preview the map at any hour with the game's lighting.
 
-`Ctrl+S` saves the level into `mod/`.
+`Ctrl+S` saves the level into `mod/`. *Save draft* only keeps the edits in `editor_projects/`, so a level that
+is not finished stays out of the game. *Play* and *Export* ask first when there are edits the mod does not have.
 
 ## Data
 
@@ -52,10 +53,22 @@ Every table opens with readable names instead of raw ids. **Save to mod** writes
 `mod/`.
 
 - **Items.** Prices, stats, effects, models and descriptions. New items can be added.
+- **Shops.** What every shop sells in each act, in which order and for how much. Search finds a place or an item. A shop
+  can get its own goods for act 2 or 3. An item has one price in all shops ([format](reference/SHOPS.md)).
+  "What the shopkeeper says" picks one of the game's seven sets of lines or your own: write new sets, and give each shop
+  the one you want.
+- **Skills.** The skill panel of every party member, drawn with the game's own tiles, symbols and font. Click a tile for
+  its price, MP cost, the weapon it needs, amount, group, symbol and text, drag it onto another one to trade places, or replace
+  what it gives. "Opens" says from when the player can learn it: from the start, at a moment of the story, or when one of
+  your own events turns a flag on. "Spells by level" has what is learned by levelling up ([format](reference/SKILLS.md)).
+- **Own shopkeepers.** Select a character in the Level Editor, open its Shop card and choose "Let it open a shop". It gets
+  goods of its own or shares a shop of the game. Save the level afterwards. The 2D version of the level has a button for
+  the same shopkeeper.
 - **Monsters.** Stats, drops, skills and battle AI, with a 3D preview of the model and its
   animations.
-- **Quests, Recipes, Titles.** Quest rewards and conditions, crafting recipes, accolades.
-- **Tables.** Any other game table in a spreadsheet view.
+- **Quests, Recipes, Titles.** "+ New" asks for the main things first. Quest rewards and conditions, crafting recipes, accolades.
+- **Tables.** Any other game table in a spreadsheet view. Several tables can have unsaved edits at once; saving writes all
+  of them.
 
 ## Assets
 
@@ -78,9 +91,55 @@ Every table opens with readable names instead of raw ids. **Save to mod** writes
 The *Game* menu at the right of the menu bar switches between the retail Japanese game and the
 English translations, if you set one up. See [Game versions](GAME_VERSIONS.md).
 
+## Unsaved edits after a crash
+
+Unsaved edits are written to `build/recovery/` every minute and after each save. If Studio did not close normally, the next
+start offers to restore them. They come back as unsaved edits; the mod changes only when you save. One copy of what was
+restored or thrown away stays in `build/recovery/previous.json.gz`.
+
+## Coming from an older version
+
+The first start after 0.2.5 or older carries your work over:
+
+- The mod and the drafts are copied to `build/mod_backup/<time>/` first.
+- `mod/edits/` is written from the mod you have.
+- `Ctrl+S` used to save levels only as drafts. Drafts that are not in the mod are listed, with a button to put them in.
+- Older versions could drop moved objects from a draft while the mod still had them. Those come back into the draft.
+
+Later starts name drafts that are not in the mod in the status bar.
+
+A level in the mod that was built with another tool or came with another mod is not overwritten by a save. Its Inspector
+says so, and has a button to replace it if you want that (a copy is kept in `build/mod_backup/`). Levels that only the
+editor has are never counted as missing from the mod.
+
+## Projects
+
+**File > Projects** holds several mods next to each other. A new one starts with the unchanged game or as a copy of the open
+one. Opening another project closes Studio, asks about unsaved edits, and starts it again there; the next start opens the same
+one. All projects share the extracted game files (they are links, in `projects/<name>/`), so a project needs little space, and
+the game version is switched and updated in the main project. The drive has to use NTFS.
+
+## Changes, other mods, sharing
+
+- **File > See my changes** lists what the mod changes by what it is: levels, monsters, items, characters, chests. Open an entry
+  to see the old and the new values. Undo takes back a value or the whole entry, and needs everything saved first. New table rows and single code changes can only be removed on their own pages.
+- The same list is kept as text in `mod/edits/`, one change per line, for version control. The packs in `mod/romfs/` stay the
+  mod that is played and exported. When edit files change outside Studio (a Git pull, by hand) or a pack is gone, Studio
+  asks: make the packs from the edit files, or keep the mod and write the edit files again.
+- Changes that cannot be named are listed as bytes. Files that cannot be compared are kept whole next to their `.json`; those
+  hold game data, so do not publish them carelessly.
+- **File > Add someone else's mod** takes a .zip or folder: a package from Share, a `mod/` folder, or `luma/titles/<id>/`. It shows what is
+  new, asks "mine or theirs" for what both mods change, and writes after you agree.
+- **File > Share with other modders** writes `build/share/<name>.zip` with the edits instead of the game's packs.
+- Files that Undo or Add replace are kept in `build/mod_backup/<time>/`.
+- The Level Editor only shows object values from another mod. The window warns when a level has more; saving such a level
+  replaces the other mod's version of it.
+
 ## Export & Play
 
-See [Export](EXPORT.md).
+**Play** starts the game in the open level, next to the selected object or where the view points. When the level has no
+3D room or no spawn point, Play says so and how to add it; it never starts another version than the one in front. The arrow next to it
+chooses the title screen instead. See [Export](EXPORT.md#in-the-emulator).
 
 ## More detail
 

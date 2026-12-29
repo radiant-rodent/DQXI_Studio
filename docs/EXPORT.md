@@ -5,8 +5,8 @@ Everything you edit ends up in the `mod/` folder. Exporting turns that folder in
 
 ## From the editor
 
-Open **Play > Export & Play**. Under *Export for 3DS / Sharing*, pick a format and press
-**Export**. The editor checks the mod first and stops with a clear message if something would not work on a real console.
+Press **Export** at the top right. That opens *Export & Play* and builds the format chosen under
+*Export for 3DS / Sharing*. The editor checks the mod first and stops with a clear message if something would not work on a real console.
 
 | Format | What you get | Use it for |
 |---|---|---|
@@ -29,9 +29,23 @@ To remove the mod, delete `luma/titles/0004000000199200/` from the SD card.
 
 ## In the emulator
 
-**Play** exports the Luma target and starts Azahar with it. *Smoke test only* boots to the title
-screen, takes a screenshot and closes. Turn it off to keep playing. *Start from* can load one of
-the test saves in `third_party/emutest/saves/`.
+**Play** exports the Luma target and starts Azahar with it.
+
+- **With a level open in the Level Editor** the game starts there: next to the selected object, or where the
+  view points. In the 2D view it starts in 2D. Studio presses the buttons up to the level by itself.
+- **Without a level**, or with *Title screen* from the arrow next to Play, it starts at the title, with the
+  test save behind *Continue*. *Without a level* on the *Export & Play* page chooses another
+  save or none. *Only check that the game boots* closes the game again at the title screen and shows a picture; it is off unless you turn it on.
+
+Studio comes with a **test save**: *Hero*, level 6, at Heliodor early in the story. It is loaded unless you choose
+another one under *Party and story of*; saves of your own Azahar or Citra are listed there too and only read. To make your own
+the default, replace the files in `third_party/emutest/saves/test_save/`. Delete the folder to get the original back.
+
+- The story of the save still counts. A save from the very beginning is pulled into the opening scenes.
+- Some levels only exist in 2D or in 3D, and some are only stages for scenes. Studio says so.
+- With another emulator open, Studio does not press buttons: choose Continue and the first save.
+- The start point only exists in the test copy (`build/start_here`), never in your mod or your export.
+- A save you make while testing is kept as `last_session` until the next one.
 
 ## What the export checks
 

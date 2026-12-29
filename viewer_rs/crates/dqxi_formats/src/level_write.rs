@@ -66,39 +66,58 @@ fn bg_exists(root: &Path, bg: &str) -> bool {
         || root.join("mod").join("romfs").join("3d").join("bg").join(format!("{bg}.pack")).is_file()
 }
 
-/// `rcb_tool.bg_name`: the 3D background pack a level uses — resolving `syscmn/level_map.bxon`
-/// `+0x0E` BG redirects first (e.g. `b002_201a` -> `x002_002a` or `c001_010a`), then its own
-/// pack, then the `a` variant.
-pub fn bg_name(root: &Path, level: &str) -> String {
-    if let Some(lm) = read_level_map_bytes(root)
-        && lm.len() >= 0x28
-        && &lm[..4] == b"BXON"
-    {
-        let count = u32::from_le_bytes(lm[0x20..0x24].try_into().unwrap()) as usize;
-        for i in 0..count {
-            if level_map_row_name(&lm, i).as_deref() == Some(level) {
-                let b = 0x2C + i * 28;
-                if b + 0x10 <= lm.len() {
-                    let bg_row = u16::from_le_bytes([lm[b + 0x0E], lm[b + 0x0F]]) as usize;
-                    if bg_row != 0xFFFF
-                        && bg_row < count
-                        && let Some(target) = level_map_row_name(&lm, bg_row)
-                        && bg_exists(root, &target)
-                    {
-                        return target;
-                    }
-                }
-                break;
-            }
+/// What `syscmn/level_map` says about rooms, the mod's table first. A row names two other levels: +0x0E the one whose 2D
+/// map a level shows, +0x10 the one whose 3D room it shows (emulator, 2026-12-29: m045_002a has +0x0E only and is black in
+/// 3D; with +0x10 set the game loads that room and its collision).
+pub struct Rooms {
+    root: std::path::PathBuf,
+    lm: Vec<u8>,
+    names: Vec<Option<String>>,
+}
+
+impl Rooms {
+    pub fn read(root: &Path) -> Rooms {
+        let lm = read_level_map_bytes(root).filter(|d| d.len() >= 0x28 && &d[..4] == b"BXON").unwrap_or_default();
+        let count = if lm.is_empty() { 0 } else { u32::from_le_bytes(lm[0x20..0x24].try_into().unwrap()) as usize };
+        let names = (0..count.min(lm.len() / 28)).map(|i| level_map_row_name(&lm, i)).collect();
+        Rooms { root: root.to_path_buf(), lm, names }
+    }
+
+    fn row(&self, level: &str) -> Option<usize> {
+        self.names.iter().position(|n| n.as_deref() == Some(level))
+    }
+
+    fn other(&self, level: &str, field: usize) -> Option<String> {
+        let at = 0x2C + self.row(level)? * 28 + field;
+        let row = u16::from_le_bytes([*self.lm.get(at)?, *self.lm.get(at + 1)?]) as usize;
+        self.names.get(row)?.clone()
+    }
+
+    /// The level whose 3D room (model and collision) `level` shows, often itself. `None`: it has no 3D room.
+    pub fn of(&self, level: &str) -> Option<String> {
+        if let Some(r) = self.other(level, 0x10).filter(|r| bg_exists(&self.root, r)) {
+            return Some(r);
         }
+        if bg_exists(&self.root, level) {
+            return Some(level.to_string());
+        }
+        if self.row(level).is_some() {
+            return None;
+        }
+        // a level the table does not know (only in the editor): the `a` variant
+        let a = format!("{}a", level.get(..level.len().checked_sub(1)?)?);
+        bg_exists(&self.root, &a).then_some(a)
     }
-    if bg_exists(root, level) {
-        level.to_string()
-    } else {
-        let mut s: String = level.chars().take(level.chars().count().saturating_sub(1)).collect();
-        s.push('a');
-        s
+
+    /// The level whose 2D map `level` borrows, when that one has a 3D room.
+    pub fn of_2d_map(&self, level: &str) -> Option<String> {
+        self.other(level, 0x0E).and_then(|d| self.of(&d))
     }
+}
+
+/// The 3D background pack a level uses; its own name when it has none.
+pub fn bg_name(root: &Path, level: &str) -> String {
+    Rooms::read(root).of(level).unwrap_or_else(|| level.to_string())
 }
 
 /// `collision_gen.base_rcb`: the generated collision file when present, else retail.

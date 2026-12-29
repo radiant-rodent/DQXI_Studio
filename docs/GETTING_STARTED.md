@@ -60,6 +60,7 @@ The same window has a switch for prereleases, which are otherwise not offered.
 | Problem | Fix |
 |---|---|
 | Windows or a virus scanner blocks the exe | Check its SHA-256 against the release page, then allow it. |
+| Play asks where your game file is | The `.3ds` was moved or deleted. Choose it again. Keep it on your PC: Play starts the game from it. |
 | The wizard rejects the dump | It must be the decrypted Japanese cartridge `CTR-P-BTZJ`. Encrypted dumps, CIA files and other regions do not work. |
 | A build step fails | Open *Details (tool output)* on the build page. *Rebuild everything* starts over; a single step can be rerun from the command line with `DQXI-Studio.exe --cli setup run --only <step>`. |
 | The editor opens but lists no maps | The data build did not finish. Reopen the wizard and run the remaining steps. |

@@ -12,6 +12,7 @@ use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
+use crate::data::table_save::{Rescue, TableSave};
 use crate::app::ViewerApp;
 use crate::data::tables::{Field, TableDoc, Value};
 use crate::theme;
@@ -223,7 +224,7 @@ pub struct TextLimits {
 }
 
 pub struct ItemsPanel {
-    doc: Option<TableDoc>,
+    pub(super) doc: Option<TableDoc>,
     tried_load: bool,
     model_refs: Vec<(i64, String)>,
     /// Keyed by `item.bxon` row index (matching `item_catalog.json`'s `"id"` field).
@@ -291,7 +292,7 @@ pub struct ItemsPanel {
     /// the items using each model file, after this many edits
     owners: (Option<usize>, HashMap<String, Vec<(usize, String)>>),
     /// battlecmn/battle_item: how each item works in a fight (row N belongs to item row N)
-    bdoc: Option<TableDoc>,
+    pub(super) bdoc: Option<TableDoc>,
     /// battlecmn/battle_Message rows: (battle_Text row, alternative row)
     battle_msgs: Vec<(u16, u16)>,
     /// battle_Text row -> (string offset in the text bank, text)
@@ -303,8 +304,7 @@ pub struct ItemsPanel {
     look_who: Option<(usize, usize)>,
     pub(super) costume: super::items_costume::CostumePanel,
     /// which table each edit went to, oldest first, for undo and redo
-    undo_order: Vec<Table>,
-    redo_order: Vec<Table>,
+    order: crate::ui::history::Order<Table>,
     msg_search: String,
     /// (text bank, string offset) to open in the Game text editor
     jump_text: Option<(String, Option<u64>)>,
@@ -383,8 +383,7 @@ impl Default for ItemsPanel {
             spell_search: String::new(),
             look_who: None,
             costume: Default::default(),
-            undo_order: Vec::new(),
-            redo_order: Vec::new(),
+            order: Default::default(),
             msg_search: String::new(),
             jump_text: None,
             text_limits: None,
@@ -437,6 +436,30 @@ impl ItemsPanel {
         *self = Self::default();
     }
 
+    /// The Shops page saved new prices: show them here too, unless there are edits to lose.
+    pub(crate) fn reread(&mut self, dirs: &crate::utils::Dirs) {
+        if self.save_job.is_none() && self.doc.as_ref().is_some_and(|d| !d.unsaved()) {
+            self.doc = TableDoc::open(dirs, ITEM_REL);
+        }
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.costume.changed() > 0 || [&self.doc, &self.bdoc].into_iter().flatten().any(|d| d.unsaved())
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        [&self.doc, &self.bdoc].into_iter().flatten().filter_map(|d| d.rescue()).chain(self.costume.rescue()).collect()
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, data: &mut crate::app::Data, t: &Rescue) -> Result<(), String> {
+        self.ensure_loaded(dirs, data);
+        match [&mut self.doc, &mut self.bdoc].into_iter().flatten().find(|d| d.rel == t.rel) {
+            Some(d) => d.put_back(t),
+            None => self.costume.put_back(t),
+        }
+    }
+
+    /// Fields that differ from the original game.
     pub fn modified_cells(&self) -> usize {
         let mut n = self.costume.changed();
         for doc in [&self.doc, &self.bdoc].into_iter().flatten() {
@@ -468,43 +491,31 @@ impl ItemsPanel {
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo_order.is_empty()
+        self.order.can_redo()
     }
 
-    fn edits(&self) -> [(Table, usize); 3] {
-        let n = |d: &Option<TableDoc>| d.as_ref().map_or(0, |d| d.edit_count());
-        [(Table::Items, n(&self.doc)), (Table::Battle, n(&self.bdoc)), (Table::Costumes, self.costume.edit_count())]
+    fn edits(&self) -> [(Table, usize, bool); 3] {
+        let doc = |t: Table, d: &Option<TableDoc>| (t, d.as_ref().map_or(0, |d| d.edit_count()), d.as_ref().is_some_and(|d| d.can_redo()));
+        [doc(Table::Items, &self.doc), doc(Table::Battle, &self.bdoc), (Table::Costumes, self.costume.edit_count(), self.costume.can_redo())]
     }
 
     /// Notes the edits made since the last call.
     fn sync_order(&mut self) {
-        for (table, n) in self.edits() {
-            let known = self.undo_order.iter().filter(|t| **t == table).count();
-            for _ in known..n {
-                self.undo_order.push(table);
-                self.redo_order.clear();
-            }
-            for _ in n..known {
-                let at = self.undo_order.iter().rposition(|t| *t == table).expect("counted above");
-                self.undo_order.remove(at);
-            }
-        }
+        let edits = self.edits();
+        self.order.sync(&edits);
     }
 
-    /// Takes back the last edit of any table (`back`), or makes it again.
+    /// Undoes or redoes one edit, in the order the edits were made.
     fn step(&mut self, back: bool) {
         self.sync_order();
-        let Some(table) = (if back { self.undo_order.pop() } else { self.redo_order.pop() }) else { return };
+        let Some(table) = self.order.step(back) else { return };
         let doc = |d: &mut Option<TableDoc>| d.as_mut().is_some_and(|d| if back { d.undo() } else { d.redo() });
-        let done = match table {
+        match table {
             Table::Items => doc(&mut self.doc),
             Table::Battle => doc(&mut self.bdoc),
             Table::Costumes if back => self.costume.undo(),
             Table::Costumes => self.costume.redo(),
         };
-        if done {
-            if back { self.redo_order.push(table) } else { self.undo_order.push(table) }
-        }
         self.draft_for = None;
         self.filter_dirty = true;
     }
@@ -639,6 +650,10 @@ impl ItemsPanel {
         }
     }
 
+    pub(crate) fn shot_new(&mut self) {
+        self.open_new_dialog(self.selected);
+    }
+
     fn open_new_dialog(&mut self, template_row: usize) {
         if self.doc.is_none() {
             return;
@@ -679,10 +694,18 @@ impl ItemsPanel {
         d.error = None;
     }
 
-    fn poll_save(&mut self) {
-        let done = self.save_job.as_ref().and_then(|rx| rx.try_recv().ok());
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
+    pub(crate) fn poll_save(&mut self) {
+        let done = crate::ui::quit::finished(&mut self.save_job);
         if let Some(result) = done {
-            self.save_job = None;
             self.costume.saved(result.is_ok());
             match result {
                 Ok(msg) => {
@@ -698,12 +721,12 @@ impl ItemsPanel {
         }
     }
 
-    fn start_save(&mut self, root: &Path) {
+    pub(super) fn start_save(&mut self, root: &Path) {
         // the item table always (it feeds the item catalog), the battle table when it changed
-        let mut jobs: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        let mut jobs: Vec<TableSave> = Vec::new();
         for (rel, doc) in [(ITEM_REL, &self.doc), (BATTLE_REL, &self.bdoc)] {
             let Some(doc) = doc else { continue };
-            if rel == BATTLE_REL && !doc.has_changes() {
+            if rel == BATTLE_REL && !doc.unsaved() {
                 continue;
             }
             if let Some(error) = doc.validation_error() {
@@ -711,10 +734,10 @@ impl ItemsPanel {
                 self.status_bad = true;
                 return;
             }
-            jobs.push((rel, doc.bytes.clone()));
+            jobs.push(doc.save());
         }
         match self.costume.start_save() {
-            Ok(Some(bytes)) => jobs.push((super::items_costume::REL, bytes)),
+            Ok(Some(save)) => jobs.push(save),
             Ok(None) => {}
             Err(e) => {
                 self.status = format!("Cannot save: {e}");
@@ -722,22 +745,12 @@ impl ItemsPanel {
                 return;
             }
         }
-        let mut outs = Vec::new();
-        for (rel, bytes) in &jobs {
-            let out = root.join("build").join("table_edits").join(rel).with_extension("bxon");
-            if let Some(parent) = out.parent()
-                && std::fs::create_dir_all(parent).is_err()
-            {
-                self.status = format!("Cannot create {}", parent.display());
+        for save in &jobs {
+            if let Err(e) = save.write_copy(root) {
+                self.status = e;
                 self.status_bad = true;
                 return;
             }
-            if let Err(err) = std::fs::write(&out, bytes) {
-                self.status = format!("Cannot write {}: {err}", out.display());
-                self.status_bad = true;
-                return;
-            }
-            outs.push((*rel, out));
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
@@ -746,29 +759,26 @@ impl ItemsPanel {
         let root = root.to_path_buf();
         std::thread::spawn(move || {
             // the pack rebuild runs in-process (dqxi_formats::modfs, the Rust port of `table_edit.py save-mod`)
-            let mut lines = Vec::new();
             let mut failed = None;
-            for (rel, out) in &outs {
-                let result = std::fs::read(out)
-                    .map_err(|e| format!("cannot read {}: {e}", out.display()))
-                    .and_then(|data| dqxi_formats::modfs::save_mod(&root, rel, &data, None));
+            for save in jobs {
+                let (rel, out) = (save.rel.clone(), save.copy_path(&root));
+                let result = save.run(&root);
                 match result {
-                    Ok(line) => {
-                        if *rel == ITEM_REL {
+                    Ok(_) => {
+                        if rel == ITEM_REL {
                             // names for the loot picker / chest summaries (docs/agents/EDITOR_GAPS_PLAN.md 5.4)
-                            let _ = dqxi_formats::editor_index::item_catalog(&root, Some(out));
+                            let _ = dqxi_formats::editor_index::item_catalog(&root, Some(&out));
                         }
-                        lines.push(line);
                     }
                     Err(e) => {
-                        failed = Some(format!("Pack rebuild failed ({rel}): {e}"));
+                        failed = Some(format!("Saving did not work ({rel}): {e}"));
                         break;
                     }
                 }
             }
             let message = match failed {
                 Some(e) => Err(e),
-                None => Ok(format!("Saved: {}", lines.join("; "))),
+                None => Ok("Saved to the mod".into()),
             };
             let _ = tx.send(message);
         });
@@ -784,7 +794,7 @@ pub fn redo_active(app: &mut ViewerApp) {
 }
 
 pub fn save_active(app: &mut ViewerApp) {
-    if app.panels.items.save_job.is_none() && app.panels.items.modified_cells() > 0 {
+    if app.panels.items.save_job.is_none() && app.panels.items.has_unsaved() {
         let root = app.dirs.root.clone();
         app.panels.items.start_save(&root);
     }
@@ -830,7 +840,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let mut open_raw_table = false;
     let mut jump_model: Option<String> = None;
-    let renderer = app.renderer.clone();
+    let mut to_shops = false;
+    let renderer = app.renderer();
 
     // -- Top action bar ------------------------------------------------------
     let bar = egui::Frame::new()
@@ -850,9 +861,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     let dirty_cells = panel.modified_cells();
                     let dirty = dirty_cells > 0;
                     let saving = panel.save_job.is_some();
-                    let save_btn = theme::save_button(dirty_cells, saving);
+                    let unsaved = panel.has_unsaved();
+                    let save_btn = theme::save_button(if unsaved { dirty_cells.max(1) } else { 0 }, saving);
                     if ui
-                        .add_enabled(dirty && !saving, save_btn)
+                        .add_enabled(unsaved && !saving, save_btn)
                         .on_hover_text("Write patched syscmn/item.bxon and rebuild mod/romfs/syscmn.pack  (Ctrl+S)")
                         .clicked()
                     {
@@ -1493,6 +1505,19 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 ui.end_row();
                             }
                         });
+                        let shops = &mut app.panels.shops;
+                        shops.ensure_loaded(&app.dirs);
+                        let sold = shops.sold_in(row as u16);
+                        ui.add_space(6.0);
+                        ui.label(theme::dim_label(if sold.is_empty() { "Not sold in any shop" } else { "Sold in" }));
+                        ui.horizontal_wrapped(|ui| {
+                            for e in &sold {
+                                if crate::ui::widgets::btn_small(ui, &e.title()).on_hover_text("Open on the Shops page").clicked() {
+                                    shops.open_selling(e.row, row as u16);
+                                    to_shops = true;
+                                }
+                            }
+                        });
                     });
                 }
 
@@ -1774,14 +1799,14 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         let mut open = true;
         let mut create_now = false;
         let root = dirs.root.clone();
-        crate::ui::window::AppWindow::modal("items_new", "New item")
+        crate::ui::window::AppWindow::modal("items_new", "Create new item")
             .subtitle("starts as a copy of the item you pick")
             .width(760.0)
             .show(ui.ctx(), &mut open, |ui| {
                 let panel = &mut app.panels.items;
                 let free = panel.doc.as_ref().map(|d| d.free_rows().len()).unwrap_or(0);
                 let new_left = panel.doc.as_ref().map(new_rows_left).unwrap_or(0);
-                let unsaved = panel.modified_cells() > 0;
+                let unsaved = panel.has_unsaved();
 
                 ui.horizontal_top(|ui| {
                     // ---- left: what to start from
@@ -1962,37 +1987,29 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
                 ui.add_space(8.0);
                 ui.separator();
-                // where the row goes: the default needs no thought, the other option is one click away
-                ui.horizontal(|ui| {
-                    let line = if panel.new_dialog.as_new_row {
-                        format!("Added as a brand-new item ({new_left} more possible). Nothing existing changes.")
-                    } else {
-                        format!("Fills one of the game's {free} empty placeholder slots.")
-                    };
-                    ui.label(theme::faint_label(line));
-                    let other_ok = if panel.new_dialog.as_new_row { free > 0 } else { new_left > 0 };
-                    if other_ok
-                        && ui
-                            .link(egui::RichText::new(if panel.new_dialog.as_new_row { "use a placeholder slot instead" } else { "add a brand-new item instead" }).size(11.5))
-                            .on_hover_text("New item: a new row after the game's items, with its own id (the game's item count in code.bin is raised for it). Placeholder slot: one of the empty rows the game ships with; no code change.")
-                            .clicked()
-                    {
-                        panel.new_dialog.as_new_row = !panel.new_dialog.as_new_row;
-                    }
-                });
-                if panel.new_dialog.as_new_row && unsaved {
-                    ui.label(egui::RichText::new("Save to mod first: adding a new item reloads the item table, and unsaved edits would be lost.").color(theme::WARN).size(12.0));
+                let as_new = panel.new_dialog.as_new_row;
+                if !as_new && free == 0 {
+                    ui.label(egui::RichText::new("There is no room for more items.").color(theme::WARN).size(12.0));
+                } else if as_new && unsaved {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Save your other item changes first.").color(theme::WARN).size(12.0));
+                        if panel.saving() {
+                            ui.label(theme::faint_label("Saving\u{2026}"));
+                        } else if crate::ui::widgets::btn_small(ui, "Save now").clicked() {
+                            panel.start_save(&root);
+                        }
+                    });
                 }
                 if let Some(err) = &panel.new_dialog.error {
                     ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
                 }
                 ui.add_space(4.0);
-                ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                crate::ui::widgets::button_row(ui, |ui| {
                     let room = if panel.new_dialog.as_new_row { new_left > 0 && !unsaved } else { free > 0 };
                     let ok = !panel.new_dialog.name.trim().is_empty() && room;
                     if ui
                         .add_enabled(ok, theme::filled_button("Create item", theme::ACCENT))
-                        .on_disabled_hover_text(if panel.new_dialog.name.trim().is_empty() { "Give it a name first" } else { "Save to mod first (see above)" })
+                        .on_disabled_hover_text(if panel.new_dialog.name.trim().is_empty() { "Give it a name first" } else { "Save first (see above)" })
                         .clicked()
                     {
                         create_now = true;
@@ -2066,16 +2083,15 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             && let Some(f) = field_by(doc, "defence") {
                                 let _ = doc.set(new_row, &f, &Value::Int(def));
                             }
-                        let new_id = field_by(doc, "id").map(|f| int_val(doc, new_row, &f)).unwrap_or(0);
                         panel.catalog_by_row.insert(new_row, CatalogEntry { cat, sub });
                         panel.selected = new_row;
                         panel.draft_for = None;
                         panel.filter_dirty = true;
                         panel.new_dialog.open = false;
                         panel.status = if as_new_row {
-                            format!("Added \"{name}\" as new row {new_row} (#{new_id}) to the mod \u{2014} click Save to mod to keep its description and price")
+                            format!("Added {name}. Save to keep its description and price.")
                         } else {
-                            format!("Created \"{name}\" (#{new_id}, row {new_row}) \u{2014} click Save to mod when ready")
+                            format!("Added {name}. Save to put it into the mod.")
                         };
                         panel.status_bad = false;
                     }
@@ -2092,6 +2108,9 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
     model_picker_window(app, &ctx);
     super::items_costume::picker(app, &ctx);
+    if to_shops {
+        app.go(crate::app::Section::Shops);
+    }
     if let Some(code) = jump_model {
         app.open_model(&code);
     }

@@ -6,12 +6,14 @@
 //! inspect/edit the giver's 4-stage quest dialogue (`npc_ie`).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
+use crate::data::table_save::{Rescue, TableSave};
 use crate::app::ViewerApp;
+use crate::ui::history::Order;
 use crate::data::tables::{TableDoc, Value};
 use crate::theme;
 use crate::ui::panels::asset_chrome;
@@ -20,6 +22,9 @@ const LIST_DOCK: crate::ui::dock::Dock = crate::ui::dock::Dock::left("quests_sid
 
 const QUEST_PARAM_REL: &str = "gamecmn/quest_param.json";
 const QUEST_UI_REL: &str = "gamecmn/quest_ui_param.json";
+
+/// The entry with a name but nothing behind it.
+const LEFTOVER: usize = 59;
 
 const ACT_LABELS: &[(u16, &str)] = &[
     (1, "Act 1"),
@@ -36,7 +41,7 @@ const COND_TYPES: &[(u8, &str, &str)] = &[
     (4, "Equip Outfit / Item", "Player equips a specific outfit or weapon and talks to the quest giver."),
     (6, "Reach Charm Stat", "Hero's Charm stat must reach the threshold value (e.g. 230)."),
     (8, "Minigame / Roulette Flag", "Completed when the minigame global flag is triggered (e.g. roulette jackpot)."),
-    (255, "Script-only / Unused", "No automatic condition check; controlled purely by area scripts via SetQuestFlag(id, 8)."),
+    (255, "By a script", "The game does not check anything itself. A script in the level ends the quest."),
 ];
 
 fn cond_short(t: u8) -> &'static str {
@@ -44,7 +49,7 @@ fn cond_short(t: u8) -> &'static str {
         0 => "Item",
         1 => "Key Item",
         2 => "Enemy",
-        3 => "Flag / Pep",
+        3 => "Event",
         4 => "Equip",
         6 => "Stat",
         8 => "Minigame",
@@ -207,9 +212,19 @@ struct TextDrafts {
     reward_name: String,
 }
 
+/// The tables the page edits.
+#[derive(Clone, Copy, PartialEq)]
+enum Table {
+    Param,
+    Ui,
+    /// who gives which quest, per region
+    Npcs(usize),
+}
+
 pub struct QuestsPanel {
-    param_doc: Option<TableDoc>,
-    ui_doc: Option<TableDoc>,
+    order: Order<Table>,
+    pub(super) param_doc: Option<TableDoc>,
+    pub(super) ui_doc: Option<TableDoc>,
     loaded: bool,
     selected: usize,
     search: String,
@@ -246,7 +261,6 @@ pub struct QuestsPanel {
     // New quest dialog
     new_open: bool,
     new_name: String,
-    new_slot: usize,
 
     // Save status
     save_job: Option<Receiver<Result<String, String>>>,
@@ -257,6 +271,7 @@ pub struct QuestsPanel {
 impl Default for QuestsPanel {
     fn default() -> Self {
         Self {
+            order: Order::default(),
             param_doc: None,
             ui_doc: None,
             loaded: false,
@@ -284,7 +299,6 @@ impl Default for QuestsPanel {
             enemy_filter: String::new(),
             new_open: false,
             new_name: String::new(),
-            new_slot: 59,
             save_job: None,
             status: String::new(),
             status_bad: false,
@@ -298,9 +312,64 @@ impl QuestsPanel {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.param_doc.as_ref().is_some_and(|d| d.has_changes())
-            || self.ui_doc.as_ref().is_some_and(|d| d.has_changes())
-            || self.npc_docs.values().any(|d| d.has_changes())
+        self.param_doc.as_ref().is_some_and(|d| d.unsaved())
+            || self.ui_doc.as_ref().is_some_and(|d| d.unsaved())
+            || self.npc_docs.values().any(|d| d.unsaved())
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        self.docs().filter_map(|d| d.rescue()).collect()
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, t: &Rescue) -> Result<(), String> {
+        self.ensure_loaded(dirs);
+        if let Some(d) = self.param_doc.iter_mut().chain(&mut self.ui_doc).find(|d| d.rel == t.rel) {
+            return d.put_back(t);
+        }
+        let region = t.rel.strip_prefix("param/region/r").and_then(|r| r.get(..3)?.parse().ok()).ok_or("an unknown table")?;
+        let mut doc = TableDoc::open(dirs, &t.rel).ok_or("the table does not open")?;
+        doc.put_back(t)?;
+        self.npc_docs.insert(region, doc);
+        self.scan_givers(dirs);
+        Ok(())
+    }
+
+    fn docs(&self) -> impl Iterator<Item = &TableDoc> {
+        self.param_doc.iter().chain(&self.ui_doc).chain(self.npc_docs.values())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.docs().any(|d| d.can_undo())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.docs().any(|d| d.can_redo())
+    }
+
+    /// Notes in which table the edits since the last call were made.
+    fn sync_order(&mut self) {
+        let steps = |table: Table, d: &TableDoc| (table, d.edit_count(), d.can_redo());
+        let mut now: Vec<_> = self.param_doc.iter().map(|d| steps(Table::Param, d)).chain(self.ui_doc.iter().map(|d| steps(Table::Ui, d))).collect();
+        now.extend(self.npc_docs.iter().map(|(region, d)| steps(Table::Npcs(*region), d)));
+        self.order.sync(&now);
+    }
+
+    /// Takes back the last edit, whichever table it was in (`back`), or makes it again.
+    fn step(&mut self, dirs: &crate::utils::Dirs, back: bool) {
+        self.sync_order();
+        let Some(table) = self.order.step(back) else { return };
+        let doc = match table {
+            Table::Param => self.param_doc.as_mut(),
+            Table::Ui => self.ui_doc.as_mut(),
+            Table::Npcs(region) => self.npc_docs.get_mut(&region),
+        };
+        if let Some(d) = doc {
+            if back { d.undo() } else { d.redo() };
+        }
+        self.drafts.row = None;
+        if matches!(table, Table::Npcs(_)) {
+            self.scan_givers(dirs);
+        }
     }
 
     pub fn modified_cells(&self) -> usize {
@@ -633,15 +702,21 @@ impl QuestsPanel {
                 }
     }
 
+    /// The game has room for 90 quests and leaves two entries over: one without a name, one with a name but no goal and no
+    /// reward. "A Right Riddle" (21) also has no goal in the table, but it is a real quest.
+    fn is_free(&self, r: usize) -> bool {
+        self.param_str(r, "name").trim().is_empty()
+            || (r == LEFTOVER && self.param_int(r, "condition_type") == 255 && self.param_int(r, "reward_item") == 0xFFFF)
+    }
+
     fn unused_slots(&self) -> Vec<usize> {
-        let Some(doc) = self.param_doc.as_ref() else { return Vec::new() };
-        (0..doc.row_count())
-            .filter(|&r| {
-                let name = self.param_str(r, "name");
-                let ct = self.param_int(r, "condition_type");
-                name.trim().is_empty() || ct == 255 || r == 59 || r == 89
-            })
-            .collect()
+        let n = self.param_doc.as_ref().map_or(0, |d| d.row_count());
+        (0..n).filter(|&r| self.is_free(r)).collect()
+    }
+
+    pub(crate) fn shot_new(&mut self) {
+        self.new_name.clear();
+        self.new_open = true;
     }
 
     fn create_quest_in_slot(&mut self, slot: usize, name: &str) {
@@ -674,67 +749,61 @@ impl QuestsPanel {
         self.set_ui_str(slot, "banner", &format!("Objective met for '{name}'!"));
         self.selected = slot;
         self.drafts.row = None;
-        self.status = format!("Created quest #{slot} \"{name}\". Remember to assign a Quest Giver and Save to Mod.");
+        self.status = format!("Added {name}. Choose its goal, its reward and who gives it, then save.");
         self.status_bad = false;
     }
 
     pub(crate) fn start_save(&mut self, root: &Path) {
-        let mut to_save: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
-        if let Some(doc) = self.param_doc.as_ref().filter(|d| d.has_changes()) {
-            let out = root.join("build/table_edits").join(QUEST_PARAM_REL).with_extension("bxon");
-            to_save.push((QUEST_PARAM_REL.into(), out, doc.bytes.to_vec()));
+        let mut to_save: Vec<TableSave> = Vec::new();
+        if let Some(doc) = self.param_doc.as_ref().filter(|d| d.unsaved()) {
+            to_save.push(doc.save());
         }
-        if let Some(doc) = self.ui_doc.as_ref().filter(|d| d.has_changes()) {
-            let out = root.join("build/table_edits").join(QUEST_UI_REL).with_extension("bxon");
-            to_save.push((QUEST_UI_REL.into(), out, doc.bytes.to_vec()));
+        if let Some(doc) = self.ui_doc.as_ref().filter(|d| d.unsaved()) {
+            to_save.push(doc.save());
         }
-        for (&reg, doc) in &self.npc_docs {
-            if doc.has_changes() {
-                let rel = format!("param/region/r{reg:03}/npc_list.json");
-                let out = root.join("build/table_edits").join(&rel).with_extension("bxon");
-                to_save.push((rel, out, doc.bytes.to_vec()));
+        for doc in self.npc_docs.values() {
+            if doc.unsaved() {
+                to_save.push(doc.save());
             }
         }
         if to_save.is_empty() {
             return;
         }
-        for (_, out, bytes) in &to_save {
-            if let Some(parent) = out.parent()
-                && let Err(e) = std::fs::create_dir_all(parent) {
-                    self.status = format!("Cannot create {}: {e}", parent.display());
-                    self.status_bad = true;
-                    return;
-                }
-            if let Err(e) = std::fs::write(out, bytes) {
-                self.status = format!("Cannot write {}: {e}", out.display());
+        for save in &to_save {
+            if let Err(e) = save.write_copy(root) {
+                self.status = e;
                 self.status_bad = true;
                 return;
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = format!("Saving {} quest table(s) into mod/romfs\u{2026}", to_save.len());
+        self.status = "Saving to the mod\u{2026}".into();
         self.status_bad = false;
         let root = root.to_path_buf();
         std::thread::spawn(move || {
-            let mut saved = Vec::new();
-            for (rel, _, bytes) in to_save {
-                match dqxi_formats::modfs::save_mod(&root, &rel, &bytes, None) {
-                    Ok(line) => saved.push(line),
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("{rel}: {e}")));
-                        return;
-                    }
+            for save in to_save {
+                let rel = save.rel.clone();
+                if let Err(e) = save.run(&root) {
+                    let _ = tx.send(Err(format!("Saving did not work ({rel}): {e}")));
+                    return;
                 }
             }
-            let _ = tx.send(Ok(format!("Saved {} file(s): {}", saved.len(), saved.join(" | "))));
+            let _ = tx.send(Ok("Saved to the mod".into()));
         });
     }
 
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
     pub(crate) fn poll_save(&mut self) {
-        if let Some(rx) = &self.save_job
-            && let Ok(res) = rx.try_recv() {
-                self.save_job = None;
+        if let Some(res) = crate::ui::quit::finished(&mut self.save_job) {
                 match res {
                     Ok(msg) => {
                         self.status = msg;
@@ -757,31 +826,11 @@ pub fn save_active(app: &mut ViewerApp) {
 }
 
 pub fn undo_active(app: &mut ViewerApp) {
-    if let Some(d) = app.panels.quests.param_doc.as_mut()
-        && d.can_undo() {
-            d.undo();
-            app.panels.quests.drafts.row = None;
-            return;
-        }
-    if let Some(d) = app.panels.quests.ui_doc.as_mut()
-        && d.can_undo() {
-            d.undo();
-            app.panels.quests.drafts.row = None;
-        }
+    app.panels.quests.step(&app.dirs, true);
 }
 
 pub fn redo_active(app: &mut ViewerApp) {
-    if let Some(d) = app.panels.quests.param_doc.as_mut()
-        && d.can_redo() {
-            d.redo();
-            app.panels.quests.drafts.row = None;
-            return;
-        }
-    if let Some(d) = app.panels.quests.ui_doc.as_mut()
-        && d.can_redo() {
-            d.redo();
-            app.panels.quests.drafts.row = None;
-        }
+    app.panels.quests.step(&app.dirs, false);
 }
 
 fn item_picker(ui: &mut egui::Ui, id_salt: &str, current: &mut u16, items: &[(u16, String)], filter: &mut String, allow_none: bool) -> bool {
@@ -904,11 +953,44 @@ fn npc_portrait(app: &ViewerApp, ui: &mut egui::Ui, model: &str, size: f32) {
         });
 }
 
+fn new_window(p: &mut QuestsPanel, ctx: &egui::Context) {
+    let free = p.unused_slots();
+    let (mut open, mut create, mut cancel) = (true, false, false);
+    crate::ui::window::AppWindow::modal("quests_new", "Create new quest").width(460.0).show(ctx, &mut open, |ui| {
+        ui.label(theme::dim_label("Name"));
+        ui.add_space(3.0);
+        ui.add(egui::TextEdit::singleline(&mut p.new_name).hint_text("e.g. The Lost Lute").desired_width(f32::INFINITY));
+        ui.add_space(8.0);
+        ui.label(theme::faint_label("Next you choose what the player has to do, the reward, and who gives the quest."));
+        ui.add_space(4.0);
+        ui.label(match free.len() {
+            0 => egui::RichText::new("The game has room for 90 quests, and all of them are taken. Change one of the quests in the list instead.").color(theme::WARN).size(12.0),
+            1 => theme::faint_label("The game has room for one more quest."),
+            n => theme::faint_label(format!("The game has room for {n} more quests.")),
+        });
+        ui.add_space(12.0);
+        let named = !p.new_name.trim().is_empty();
+        crate::ui::widgets::button_row(ui, |ui| {
+            create = ui.add_enabled(named && !free.is_empty(), theme::filled_button("Create quest", theme::ACCENT)).clicked();
+            cancel = crate::ui::widgets::btn(ui, "Cancel").clicked();
+            if !named && !free.is_empty() {
+                ui.label(theme::faint_label("Give it a name first"));
+            }
+        });
+    });
+    if let Some(&slot) = free.first().filter(|_| create) {
+        let name = p.new_name.trim().to_string();
+        p.create_quest_in_slot(slot, &name);
+    }
+    p.new_open = open && !cancel && !create;
+}
+
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     crate::ui::panels::editor::poll_model_thumbs(app, ui);
     let dirs = app.dirs.clone();
     app.panels.quests.ensure_loaded(&dirs);
     app.panels.quests.poll_save();
+    app.panels.quests.sync_order();
     if app.panels.quests.save_job.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
     }
@@ -925,54 +1007,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
     app.panels.quests.sync_drafts();
 
-    // New Quest modal
     if app.panels.quests.new_open {
-        let unused = app.panels.quests.unused_slots();
-        let mut open = true;
-        let mut do_create = false;
-        crate::ui::window::AppWindow::modal("quests_new", "Create new quest")
-            .width(460.0)
-            .show(ui.ctx(), &mut open, |ui| {
-                ui.label(theme::faint_label(
-                    "Claims an unused quest slot (0..89) so it fits the game's savegame quest flag table with zero crash risk.",
-                ));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Quest Name:");
-                    ui.add(egui::TextEdit::singleline(&mut app.panels.quests.new_name).desired_width(240.0));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Quest Slot ID:");
-                    egui::ComboBox::from_id_salt("new_quest_slot")
-                        .selected_text(format!("Slot #{}", app.panels.quests.new_slot))
-                        .show_ui(ui, |ui| {
-                            for s in &unused {
-                                ui.selectable_value(&mut app.panels.quests.new_slot, *s, format!("Slot #{s} (unused / empty)"));
-                            }
-                        });
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(!app.panels.quests.new_name.trim().is_empty(), egui::Button::new("Create Quest"))
-                        .clicked()
-                    {
-                        do_create = true;
-                    }
-                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
-                        app.panels.quests.new_open = false;
-                    }
-                });
-            });
-        if !open {
-            app.panels.quests.new_open = false;
-        }
-        if do_create {
-            let slot = app.panels.quests.new_slot;
-            let name = app.panels.quests.new_name.trim().to_string();
-            app.panels.quests.create_quest_in_slot(slot, &name);
-            app.panels.quests.new_open = false;
-        }
+        new_window(&mut app.panels.quests, ui.ctx());
     }
 
     let mut open_level: Option<String> = None;
@@ -986,13 +1022,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             LIST_DOCK.header(ui, |ui| {
                 if ui
                     .add(theme::new_button("Quest"))
-                    .on_hover_text("Claim an unused quest slot and configure a new quest")
+                    .on_hover_text("Add a quest of your own")
                     .clicked()
                 {
-                    let unused = app.panels.quests.unused_slots();
-                    app.panels.quests.new_slot = unused.first().copied().unwrap_or(89);
-                    app.panels.quests.new_name = "My New Quest".into();
-                    app.panels.quests.new_open = true;
+                    app.panels.quests.shot_new();
                 }
             });
             ui.add_space(6.0);
@@ -1011,7 +1044,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         app.panels.quests.show_unused_only = false;
                     }
                 }
-                if filter_chip(ui, app.panels.quests.show_unused_only, "Unused") {
+                if filter_chip(ui, app.panels.quests.show_unused_only, "Free") {
                     app.panels.quests.show_unused_only = true;
                     app.panels.quests.act_filter = None;
                 }
@@ -1028,8 +1061,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let act = app.panels.quests.param_int(r, "act") as u16;
                 let ct = app.panels.quests.param_int(r, "condition_type") as u8;
                 let rew = app.panels.quests.ui_str(r, "reward_name");
-                let is_unused = name.trim().is_empty() || ct == 255 || r == 59 || r == 89;
-                if unused_only && !is_unused {
+                let is_unused = app.panels.quests.is_free(r);
+                if unused_only != is_unused {
                     continue;
                 }
                 if let Some(af) = act_f
@@ -1044,7 +1077,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 }
                 rows.push((r, name, rew, ct, is_unused));
             }
-            ui.label(theme::faint_label(format!("{} of {total} quests", rows.len())));
+            ui.label(theme::faint_label(if unused_only { format!("{} free", rows.len()) } else { format!("{} quests", rows.len()) }));
             ui.add_space(2.0);
             egui::ScrollArea::vertical()
                 .id_salt("quests_list_scroll")
@@ -1075,8 +1108,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("#{r:02}")).monospace().size(11.0).color(theme::TEXT_FAINT));
-                                    let title = if name.trim().is_empty() { "(unused slot)" } else { name.as_str() };
+                                    let title = if name.trim().is_empty() { "Free for a new quest" } else { name.as_str() };
                                     let mut rt = egui::RichText::new(title).size(12.5);
                                     if is_unused {
                                         rt = rt.color(theme::TEXT_FAINT).italics();
@@ -1092,6 +1124,9 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 });
                                 ui.add_space(2.0);
                                 ui.horizontal(|ui| {
+                                    if is_unused {
+                                        return;
+                                    }
                                     pill(ui, cond_short(ct), cond_color(ct));
                                     if !rew.is_empty() {
                                         ui.add(egui::Label::new(theme::faint_label(format!("\u{b7} {rew}"))).truncate());
@@ -1099,7 +1134,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 });
                             })
                             .response
-                            .interact(egui::Sense::click());
+                            .interact(egui::Sense::click())
+                            .on_hover_text(format!("Quest {r} in the game's list"));
                         if resp.clicked() {
                             app.panels.quests.selected = r;
                             app.panels.quests.drafts.row = None;
@@ -1127,14 +1163,13 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         let heading = if name.trim().is_empty() {
-                            format!("Unused Quest Slot #{row:02}")
+                            "Free for a new quest".to_string()
                         } else {
                             name.clone()
                         };
                         ui.label(egui::RichText::new(heading).strong().size(18.0).color(theme::TEXT));
                         ui.add_space(3.0);
                         ui.horizontal(|ui| {
-                            pill(ui, &format!("ID #{row:02} (0x{row:02X})"), theme::TEXT_DIM);
                             pill(ui, act_lbl, QUEST_PURPLE);
                             pill(ui, cond_name(ct), cond_color(ct));
                         });
@@ -1142,9 +1177,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let busy = app.panels.quests.save_job.is_some();
                         let mods = app.panels.quests.modified_cells();
+                    let unsaved = app.panels.quests.has_unsaved();
                         if ui
-                            .add_enabled(!busy && mods > 0, theme::save_button(mods, busy))
-                            .on_hover_text("Rebuild gamecmn.pack (and any modified region npc_list.pack) into mod/romfs (Ctrl+S)")
+                            .add_enabled(!busy && unsaved, theme::save_button(if unsaved { mods.max(1) } else { 0 }, busy))
+                            .on_hover_text("Write the quests into the mod (Ctrl+S)")
                             .clicked()
                         {
                             let root = app.dirs.root.clone();
@@ -1442,21 +1478,24 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                         npc_portrait(app, ui, &model_key, 52.0);
                                         ui.add_space(6.0);
                                         ui.vertical(|ui| {
+                                            // the buttons on the right keep their place
+                                            ui.set_max_width((ui.available_width() - 190.0).max(120.0));
                                             ui.horizontal_wrapped(|ui| {
                                                 pill(ui, "Quest Giver", QUEST_PURPLE);
-                                                ui.label(egui::RichText::new(&display_name).strong().size(13.5).color(theme::TEXT));
                                                 pill(ui, &area_label, theme::INFO);
                                             });
+                                            ui.label(egui::RichText::new(&display_name).strong().size(13.5).color(theme::TEXT));
                                             ui.add_space(2.0);
                                             let maps_str = if g.levels.is_empty() {
                                                 "not placed on a map".to_string()
                                             } else {
-                                                g.levels.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                                                match g.levels.len() {
+                                                    1 => super::level_kind::readable_level(&g.levels[0], false),
+                                                    n => format!("{} and {} more", super::level_kind::readable_level(&g.levels[0], false), n - 1),
+                                                }
                                             };
-                                            ui.label(theme::faint_label(format!(
-                                                "Maps: {maps_str}  \u{b7}  r{:03} #{}",
-                                                g.region, g.rc_id
-                                            )));
+                                            ui.add(egui::Label::new(theme::faint_label(maps_str)).truncate())
+                                                .on_hover_text(format!("{}\nr{:03} #{}", g.levels.join(", "), g.region, g.rc_id));
                                         });
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             if crate::ui::widgets::btn_small(ui, "Unassign").on_hover_text("Remove quest giver assignment from this NPC").clicked() {
@@ -1464,7 +1503,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                             }
                                             if let Some(first_lvl) = g.levels.first()
                                                 && ui
-                                                    .add(egui::Button::new("Open in 3D Editor"))
+                                                    .add(egui::Button::new("Open level"))
                                                     .on_hover_text(format!("Jump to {first_lvl} in the 3D Level Editor"))
                                                     .clicked()
                                                 {
@@ -1483,7 +1522,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
                                     if talks_arr.is_empty() {
                                         ui.label(theme::faint_label(
-                                            "This NPC has no quest conversations in npc_ie yet. Open their level in the Level Editor and use Dialogue \u{2192} Add dialogue / Restructure to create Offer / In Progress / Turn-in / Completed blocks.",
+                                            "This NPC has no quest conversations in npc_ie yet. Open their level in the Level Editor and use \"Add or remove lines\" under Dialogue to create Offer / In Progress / Turn-in / Completed blocks.",
                                         ));
                                     } else {
                                         crate::ui::panels::dialogues::DialoguesPanel::prepare(app, ui.ctx());
@@ -1921,7 +1960,37 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
 
     if let Some(lvl) = open_level {
-        app.panels.editor.request(&lvl);
+        app.panels.editor.request(&app.dirs.root, &lvl);
         app.section = crate::app::Section::Editor;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "+ New Quest" once wrote over quest 21, "A Right Riddle", and a second new quest could replace the first.
+    #[test]
+    fn a_new_quest_replaces_no_other() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        if !root.join("game_data/packs/gamecmn/quest_param.bxon").is_file() {
+            return;
+        }
+        let mut p = QuestsPanel::default();
+        p.ensure_loaded(&crate::utils::Dirs::at(root));
+        // the user's own mod may hold new quests already
+        let free = p.unused_slots();
+        assert!(!free.contains(&21) && free.len() <= 2, "{free:?}");
+        let names = |p: &QuestsPanel| (0..90).map(|r| p.param_str(r, "name")).collect::<Vec<_>>();
+        let before = names(&p);
+        for (i, slot) in free.iter().enumerate() {
+            assert_eq!(p.unused_slots().first(), Some(slot));
+            p.create_quest_in_slot(*slot, &format!("Mine {i}"));
+        }
+        assert!(p.unused_slots().is_empty());
+        let after = names(&p);
+        for r in (0..90).filter(|r| !free.contains(r)) {
+            assert_eq!(before[r], after[r]);
+        }
     }
 }

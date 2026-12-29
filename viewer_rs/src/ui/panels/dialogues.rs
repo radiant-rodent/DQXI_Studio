@@ -113,6 +113,9 @@ pub struct DialoguesPanel {
     save_job: Option<Receiver<Result<String, String>>>,
     /// Edited entries of the bank being saved (applied to the index on success).
     save_entries: Option<(usize, Vec<TextEntry>)>,
+    /// banks to save after that one, and the project they belong to
+    save_queue: Vec<usize>,
+    save_root: std::path::PathBuf,
     /// readable bank titles ("People: Gemma, Amber, Dunstan")
     names: super::dialogue_names::BankNames,
 }
@@ -163,6 +166,8 @@ impl Default for DialoguesPanel {
             status_text_bad: false,
             save_job: None,
             save_entries: None,
+            save_queue: Vec::new(),
+            save_root: Default::default(),
             names: Default::default(),
         }
     }
@@ -727,7 +732,7 @@ impl DialoguesPanel {
         }
     }
 
-    fn ensure_loaded(&mut self, app: &mut ViewerApp) {
+    pub(super) fn ensure_loaded(&mut self, app: &mut ViewerApp) {
         match &self.text {
             TextLoad::Idle => {
                 let root = app.dirs.root.clone();
@@ -1316,6 +1321,62 @@ impl DialoguesPanel {
             .zip(original.entries.iter())
             .filter(|(a, b)| a.text != b.text)
             .count()
+    }
+
+    #[cfg(test)]
+    pub fn pick_bank(&mut self, key: &str) {
+        let bank = self.index().and_then(|ix| ix.banks.iter().position(|b| b.key == key)).unwrap();
+        self.select_bank(bank);
+    }
+
+    /// Banks with edited lines, the open one last.
+    fn unsaved_banks(&self) -> Vec<usize> {
+        let Some(index) = self.index() else { return Vec::new() };
+        let mut out: Vec<usize> = (0..index.banks.len()).filter(|b| self.drafts.contains_key(&index.banks[*b].key) && !self.changed_lines(*b).is_empty()).collect();
+        out.sort_by_key(|b| Some(*b) == self.bank);
+        out
+    }
+
+    fn changed_lines(&self, bank: usize) -> Vec<(usize, String)> {
+        let Some(index) = self.index() else { return Vec::new() };
+        let (Some(draft), Some(saved)) = (self.drafts.get(&index.banks[bank].key), index.entries_for(bank)) else { return Vec::new() };
+        draft.iter().zip(&saved.entries).enumerate().filter(|(_, (a, b))| a.text != b.text).map(|(i, (a, _))| (i, a.text.clone())).collect()
+    }
+
+    /// Edited lines in all banks.
+    pub fn unsaved_lines(&self) -> usize {
+        self.unsaved_banks().into_iter().map(|b| self.changed_lines(b).len()).sum()
+    }
+
+    /// Every edited line, for the recovery file.
+    pub(crate) fn rescue(&self) -> Vec<crate::ui::recovery::Line> {
+        let Some(index) = self.index() else { return Vec::new() };
+        self.unsaved_banks().into_iter().flat_map(|b| self.changed_lines(b).into_iter().map(move |(i, t)| (index.banks[b].key.clone(), i, t))).collect()
+    }
+
+    /// Edits those lines again; how many are no longer there.
+    pub(crate) fn put_back(&mut self, lines: Vec<crate::ui::recovery::Line>) -> usize {
+        let mut lost = 0;
+        for (key, id, text) in lines {
+            let bank = self.index().and_then(|ix| ix.banks.iter().position(|b| b.key == key));
+            if let Some(bank) = bank {
+                self.select_bank(bank);
+            }
+            if bank.is_none() || self.line_text(id).is_none() {
+                lost += 1;
+                continue;
+            }
+            self.set_line_text(id, text);
+        }
+        lost
+    }
+
+    /// Why the game text cannot be read.
+    pub(crate) fn load_error(&self) -> Option<&str> {
+        match &self.text {
+            TextLoad::Failed(e) => Some(e),
+            _ => None,
+        }
     }
 
     fn bank_picker(&mut self, ui: &mut egui::Ui, meta: &BankMeta) {
@@ -1917,8 +1978,33 @@ impl DialoguesPanel {
     }
 
     fn save(&mut self, app: &mut ViewerApp) {
-        let Some(bank) = self.bank else { return };
-        let Some(meta) = self.current_bank() else { return };
+        if let Some(bank) = self.bank {
+            self.save_queue.push(bank);
+            self.save_next(&app.dirs.root);
+        }
+    }
+
+    /// Save All: also the banks that are not open.
+    pub fn save_all_banks(&mut self, root: &std::path::Path) {
+        self.save_queue = self.unsaved_banks();
+        self.save_next(root);
+    }
+
+    /// Saves run one after another; each rebuilds a pack.
+    fn save_next(&mut self, root: &std::path::Path) {
+        while self.save_job.is_none() && !self.save_queue.is_empty() {
+            let bank = self.save_queue.remove(0);
+            if !self.changed_lines(bank).is_empty() {
+                self.save_bank(root, bank);
+                if self.save_job.is_none() {
+                    self.save_queue.clear(); // the status line says why
+                }
+            }
+        }
+    }
+
+    fn save_bank(&mut self, root: &std::path::Path, bank: usize) {
+        let Some(meta) = self.index().and_then(|ix| ix.banks.get(bank)).cloned() else { return };
         let Some(entries) = self.drafts.get(&meta.key).cloned() else { return };
         for entry in &entries {
             if let Err(err) = dialogues::encode_tagged(&entry.text) {
@@ -1935,9 +2021,7 @@ impl DialoguesPanel {
             self.status_text_bad = true;
             return;
         };
-        let path = app
-            .dirs
-            .root
+        let path = root
             .join("build")
             .join("text_edits")
             .join(format!("{}.json", meta.key));
@@ -1955,7 +2039,8 @@ impl DialoguesPanel {
                 return;
             }
         }
-        let root = app.dirs.root.clone();
+        let root = root.to_path_buf();
+        self.save_root = root.clone();
         let key = meta.key.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
@@ -1976,7 +2061,16 @@ impl DialoguesPanel {
         });
     }
 
-    fn poll_save(&mut self, ctx: &egui::Context) {
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_text_bad.then_some(self.status_text.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
+    pub(crate) fn poll_save(&mut self, ctx: &egui::Context) {
         // Take the receiver out: the arms below mutate `self`.
         let Some(rx) = self.save_job.take() else { return };
         match rx.try_recv() {
@@ -1991,11 +2085,14 @@ impl DialoguesPanel {
                     // "unsaved changes" count drops to zero.
                     self.load_edit();
                 }
+                let root = std::mem::take(&mut self.save_root);
+                self.save_next(&root);
             }
             Ok(Err(text)) => {
                 self.status_text = text;
                 self.status_text_bad = true;
                 self.save_entries = None;
+                self.save_queue.clear();
             }
             Err(TryRecvError::Empty) => {
                 // still rebuilding the PACK
@@ -2006,6 +2103,7 @@ impl DialoguesPanel {
                 self.status_text = "the save job stopped without a result".into();
                 self.status_text_bad = true;
                 self.save_entries = None;
+                self.save_queue.clear();
             }
         }
     }

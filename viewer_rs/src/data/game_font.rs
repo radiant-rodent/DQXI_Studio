@@ -492,7 +492,6 @@ pub struct FittedText {
     pub block_h: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     pub narrow_level: u8,
-    #[cfg_attr(not(test), allow(dead_code))]
     pub scale_x: f32,
     #[cfg_attr(not(test), allow(dead_code))]
     pub scale_y: f32,

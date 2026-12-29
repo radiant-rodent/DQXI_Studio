@@ -15,7 +15,7 @@
 //! Save to mod (`tools/asset_replace.py`).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use eframe::egui;
@@ -112,6 +112,7 @@ impl Default for ItemModalState {
 }
 
 struct LootStore {
+    root: PathBuf,
     retail_fixed: Vec<FixedDropRow>,
     fixed: Vec<FixedDropRow>,
     fixed_overrides: BTreeMap<usize, FixedDropRow>,
@@ -362,6 +363,7 @@ fn load_overrides(
 }
 
 fn save_overrides(root: &Path, store: &LootStore) -> Result<(), String> {
+    super::editor::shared_drafts_changed();
     let dir = root.join("editor_projects");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("loot_tables.json");
@@ -397,7 +399,17 @@ fn save_overrides(root: &Path, store: &LootStore) -> Result<(), String> {
 }
 
 pub fn ensure_loaded(root: &Path) {
-    let _ = STORE.get_or_init(|| {
+    let _ = STORE.get_or_init(|| Mutex::new(load(root)));
+}
+
+/// Reads the tables again after their files changed.
+pub fn reload(root: &Path) {
+    if let Some(mut s) = STORE.get().and_then(|s| s.lock().ok()).filter(|s| s.root == root) {
+        *s = load(root);
+    }
+}
+
+fn load(root: &Path) -> LootStore {
         let retail_fixed = load_retail_fixed(root);
         let mut fixed = retail_fixed.clone();
         let retail_glitter = load_retail_glitter(root);
@@ -409,7 +421,8 @@ pub fn ensure_loaded(root: &Path) {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        Mutex::new(LootStore {
+        LootStore {
+            root: root.to_path_buf(),
             retail_fixed,
             fixed,
             fixed_overrides,
@@ -423,8 +436,7 @@ pub fn ensure_loaded(root: &Path) {
             catalog_by_id,
             icons: HashMap::new(),
             modal: ItemModalState::default(),
-        })
-    });
+        }
 }
 
 /// Re-read the item catalog after the Items panel saved (renamed / new items show up in the pickers).
@@ -498,6 +510,22 @@ pub(crate) fn paint_item_icon(ui: &mut egui::Ui, root: &Path, item_id: u16, size
     draw_icon_or_placeholder(ui, tex.as_ref(), size);
 }
 
+/// The item and its +1, +2 and +3. One without them, like a herb, stays the same item.
+pub(crate) fn with_upgrades(root: &Path, item: u16) -> [u16; 4] {
+    ensure_loaded(root);
+    match STORE.get().and_then(|s| s.lock().ok()) {
+        Some(g) => upgrades_of(&g.catalog, &g.catalog_by_id, item),
+        None => upgrades_of(&[], &HashMap::new(), item),
+    }
+}
+
+fn upgrades_of(catalog: &[ItemMeta], by_id: &HashMap<u16, usize>, item: u16) -> [u16; 4] {
+    // a list without upgrades is the short one, which does not know them: every recipe of the game counts on by one
+    let known = catalog.iter().any(|m| m.upg > 0);
+    let upgrade = |id: u16| by_id.get(&id).and_then(|&i| catalog.get(i)).map_or(0, |m| usize::from(m.upg));
+    std::array::from_fn(|k| item.checked_add(k as u16).filter(|id| !known || upgrade(*id) == k).unwrap_or(item))
+}
+
 /// Reusable categorized Item Picker Modal button (with live in-game icon preview,
 /// search, subcategories, and item descriptions).
 pub(crate) fn pick_item_button(
@@ -511,6 +539,16 @@ pub(crate) fn pick_item_button(
     let store = STORE.get()?;
     let mut g = store.lock().ok()?;
     item_picker_modal_button(ui, root, &mut g, id_salt, current_item, default_category)
+}
+
+/// The same picker behind a button of the caller's own: `open` is its click.
+pub(crate) fn pick_item(ui: &mut egui::Ui, root: &Path, id_salt: &str, open: bool, current: u16) -> Option<u16> {
+    ensure_loaded(root);
+    let mut g = STORE.get()?.lock().ok()?;
+    if open {
+        open_item_picker(&mut g, id_salt, current, "All");
+    }
+    item_picker_window(&ui.ctx().clone(), root, &mut g, id_salt)
 }
 
 pub fn format_fixed_row(map: &HashMap<u32, String>, row: FixedDropRow) -> String {
@@ -615,27 +653,35 @@ fn item_picker_modal_button(
         });
 
     if open_clicked {
-        let initial_cat = if default_category != "All" {
-            default_category.to_string()
-        } else if let Some(ref m) = cur_meta {
-            if CATEGORIES.contains(&m.cat.as_str()) {
-                m.cat.clone()
-            } else {
-                "All".to_string()
-            }
+        open_item_picker(store, id_salt, current_item, default_category);
+    }
+    item_picker_window(&ctx, root, store, id_salt)
+}
+
+fn open_item_picker(store: &mut LootStore, id_salt: &str, current_item: u16, default_category: &str) {
+    let cur_meta = store.catalog_by_id.get(&current_item).and_then(|&idx| store.catalog.get(idx)).cloned();
+    let initial_cat = if default_category != "All" {
+        default_category.to_string()
+    } else if let Some(ref m) = cur_meta {
+        if CATEGORIES.contains(&m.cat.as_str()) {
+            m.cat.clone()
         } else {
             "All".to_string()
-        };
-        store.modal.open_for = Some(id_salt.to_string());
-        store.modal.selected = if current_item != 0xFFFF { Some(current_item) } else { None };
-        store.modal.category = initial_cat;
-        store.modal.subcategory = "All".into();
-        store.modal.search.clear();
-        // If current item is a +1/+2/+3 variant, uncheck base_only so it's immediately visible
-        store.modal.base_only = cur_meta.as_ref().map(|m| m.upg == 0).unwrap_or(true);
-        store.modal.focus_search = true;
-    }
+        }
+    } else {
+        "All".to_string()
+    };
+    store.modal.open_for = Some(id_salt.to_string());
+    store.modal.selected = if current_item != 0xFFFF { Some(current_item) } else { None };
+    store.modal.category = initial_cat;
+    store.modal.subcategory = "All".into();
+    store.modal.search.clear();
+    // If current item is a +1/+2/+3 variant, uncheck base_only so it's immediately visible
+    store.modal.base_only = cur_meta.as_ref().map(|m| m.upg == 0).unwrap_or(true);
+    store.modal.focus_search = true;
+}
 
+fn item_picker_window(ctx: &egui::Context, root: &Path, store: &mut LootStore, id_salt: &str) -> Option<u16> {
     if store.modal.open_for.as_deref() != Some(id_salt) {
         return None;
     }
@@ -657,7 +703,7 @@ fn item_picker_modal_button(
         .size(win_size.x, win_size.y)
         .fixed_height(win_size.y)
         .dismiss_outside(true)
-        .show(&ctx, &mut keep_open, |ui| {
+        .show(ctx, &mut keep_open, |ui| {
             // 1. Search bar + base-only toggle
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Search").color(theme::TEXT_DIM));
@@ -1540,6 +1586,7 @@ mod tests {
         }
         let retail_fixed = load_retail_fixed(root);
         let mut store = LootStore {
+            root: PathBuf::new(),
             fixed: retail_fixed.clone(),
             retail_fixed,
             fixed_overrides: BTreeMap::new(),
@@ -1568,5 +1615,27 @@ mod tests {
         // the room's own variants share the row; any other room does not
         assert!(users_elsewhere(&store, 162, "b005_101b").is_empty());
         assert_eq!(users_elsewhere(&store, 162, "b002_101a").len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn a_recipe_makes_the_upgrades_of_its_item() {
+        let Some(real) = Path::new(env!("CARGO_MANIFEST_DIR")).parent() else { return };
+        let (_, catalog, by_id) = load_catalog(real);
+        let Ok(recipes) = std::fs::read(real.join("game_data/packs/gamecmn/recipe.bxon")) else { return };
+        if catalog.is_empty() {
+            return;
+        }
+        for row in 0..read_u32_le(&recipes, 0x20) as usize {
+            let made = std::array::from_fn(|k| read_u16_le(&recipes, 0x2C + row * 40 + k * 4));
+            assert_eq!(upgrades_of(&catalog, &by_id, made[0]), made, "recipe {row}");
+        }
+        let herb = catalog.iter().find(|m| m.name == "Medicinal herb").expect("a herb").id;
+        assert_eq!(upgrades_of(&catalog, &by_id, herb), [herb; 4]);
+        assert_eq!(upgrades_of(&[], &HashMap::new(), 7), [7, 8, 9, 10]);
     }
 }

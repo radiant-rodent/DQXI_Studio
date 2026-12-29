@@ -5,13 +5,18 @@
 //! and recipe books, configuring outputs (+0..+3), ingredients, forging bars,
 //! and assigning recipes to books.
 
+#[path = "recipes_new.rs"]
+mod new;
+
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use eframe::egui;
 
+use crate::data::table_save::{merge_rows, newer, Rescue, TableSave};
 use crate::app::ViewerApp;
+use crate::ui::history::History;
 use crate::data::tables::TableDoc;
 use crate::theme;
 use crate::ui::panels::{asset_chrome, loot_ui};
@@ -36,7 +41,7 @@ enum RecipeFilter {
     InBook,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct ForgeBar {
     slot: u8,
     max_val: u16,
@@ -44,16 +49,16 @@ struct ForgeBar {
     sweet_max: u16,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct RecipeRow {
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct RecipeRow {
     outputs: [(u16, u16); 4], // (item_id, forge_flag) for +0, +1, +2, +3
     bars: Vec<ForgeBar>,
-    ingredients: Vec<(u16, u16)>, // (item_id, quantity)
-    difficulty: u8,
+    pub(super) ingredients: Vec<(u16, u16)>, // (item_id, quantity)
+    pub(super) difficulty: u8,
     pattern: u8,
     special_flag: u8,
-    rework_pearls: u16,
-    sort_order: u16,
+    pub(super) rework_pearls: u16,
+    pub(super) sort_order: u16,
 }
 
 impl RecipeRow {
@@ -62,10 +67,34 @@ impl RecipeRow {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct RecipeBookRow {
-    book_item_id: u16,
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct RecipeBookRow {
+    pub(super) book_item_id: u16,
     recipes: Vec<u16>,
+}
+
+/// The first row of `new` that differs from `old`.
+fn first_change<T: PartialEq>(old: &[T], new: &[T]) -> Option<usize> {
+    let at = old.iter().zip(new).position(|(a, b)| a != b).or_else(|| (old.len() != new.len()).then(|| old.len().min(new.len())))?;
+    Some(at.min(new.len().saturating_sub(1)))
+}
+
+/// What the page changed of a recipe, the rest as the mod has it.
+fn merge_recipe(base: &RecipeRow, mine: &RecipeRow, cur: &RecipeRow) -> RecipeRow {
+    RecipeRow {
+        outputs: std::array::from_fn(|k| newer(&base.outputs[k], &mine.outputs[k], &cur.outputs[k])),
+        bars: newer(&base.bars, &mine.bars, &cur.bars),
+        ingredients: newer(&base.ingredients, &mine.ingredients, &cur.ingredients),
+        difficulty: newer(&base.difficulty, &mine.difficulty, &cur.difficulty),
+        pattern: newer(&base.pattern, &mine.pattern, &cur.pattern),
+        special_flag: newer(&base.special_flag, &mine.special_flag, &cur.special_flag),
+        rework_pearls: newer(&base.rework_pearls, &mine.rework_pearls, &cur.rework_pearls),
+        sort_order: newer(&base.sort_order, &mine.sort_order, &cur.sort_order),
+    }
+}
+
+fn merge_book(base: &RecipeBookRow, mine: &RecipeBookRow, cur: &RecipeBookRow) -> RecipeBookRow {
+    RecipeBookRow { book_item_id: newer(&base.book_item_id, &mine.book_item_id, &cur.book_item_id), recipes: newer(&base.recipes, &mine.recipes, &cur.recipes) }
 }
 
 fn parse_recipes(bytes: &[u8]) -> Option<([u8; 0x2C], Vec<RecipeRow>)> {
@@ -480,13 +509,14 @@ fn difficulty_color(d: u8) -> egui::Color32 {
 }
 
 pub struct RecipesPanel {
+    history: History<(Vec<RecipeRow>, Vec<RecipeBookRow>)>,
     tab: SubTab,
     loaded: bool,
     recipe_header: [u8; 0x2C],
-    recipes: Vec<RecipeRow>,
+    pub(super) recipes: Vec<RecipeRow>,
     orig_recipes: Vec<RecipeRow>,
     book_header: [u8; 0x2C],
-    books: Vec<RecipeBookRow>,
+    pub(super) books: Vec<RecipeBookRow>,
     orig_books: Vec<RecipeBookRow>,
 
     // Item name lookups (single-line cleaned)
@@ -498,6 +528,9 @@ pub struct RecipesPanel {
     recipe_filter: RecipeFilter,
     add_book_idx: usize,
     shape_picker_open: bool,
+    /// the windows of "+ New Recipe" and "+ New Book"
+    new_recipe: Option<new::NewRecipe>,
+    new_book: Option<new::NewBook>,
 
     // Books sub-tab state
     selected_book: usize,
@@ -507,6 +540,8 @@ pub struct RecipesPanel {
 
     // Save state
     save_job: Option<Receiver<Result<String, String>>>,
+    /// recipes and books as the running save writes them
+    sent: Option<(Vec<RecipeRow>, Vec<RecipeBookRow>)>,
     status: String,
     status_bad: bool,
 }
@@ -514,6 +549,7 @@ pub struct RecipesPanel {
 impl Default for RecipesPanel {
     fn default() -> Self {
         Self {
+            history: History::default(),
             tab: SubTab::Recipes,
             loaded: false,
             recipe_header: [0u8; 0x2C],
@@ -528,11 +564,14 @@ impl Default for RecipesPanel {
             recipe_filter: RecipeFilter::All,
             add_book_idx: 0,
             shape_picker_open: false,
+            new_recipe: None,
+            new_book: None,
             selected_book: 0,
             book_search: String::new(),
             add_recipe_modal_open: false,
             add_recipe_filter: String::new(),
             save_job: None,
+            sent: None,
             status: String::new(),
             status_bad: false,
         }
@@ -546,6 +585,34 @@ impl RecipesPanel {
 
     pub fn has_unsaved(&self) -> bool {
         self.recipes != self.orig_recipes || self.books != self.orig_books
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        let mut out = Vec::new();
+        if self.recipes != self.orig_recipes {
+            let last = serialize_recipes(&self.recipe_header, &self.orig_recipes);
+            out.push(Rescue { rel: RECIPE_REL.into(), opened: last.clone(), last, now: serialize_recipes(&self.recipe_header, &self.recipes) });
+        }
+        if self.books != self.orig_books {
+            let last = serialize_books(&self.book_header, &self.orig_books);
+            out.push(Rescue { rel: RECIPEBOOK_REL.into(), opened: last.clone(), last, now: serialize_books(&self.book_header, &self.books) });
+        }
+        out
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, t: &Rescue) -> Result<(), String> {
+        self.ensure_loaded(dirs);
+        let bad = || String::from("the recipes cannot be read");
+        // the page finds the edit by comparing with this
+        self.history.note(|_| true, || (self.recipes.clone(), self.books.clone()), None, 0);
+        if t.rel == RECIPE_REL {
+            let (last, now) = (parse_recipes(&t.last).ok_or_else(bad)?.1, parse_recipes(&t.now).ok_or_else(bad)?.1);
+            self.recipes = merge_rows(&last, &now, &self.recipes, merge_recipe);
+        } else {
+            let (last, now) = (parse_books(&t.last).ok_or_else(bad)?.1, parse_books(&t.now).ok_or_else(bad)?.1);
+            self.books = merge_rows(&last, &now, &self.books, merge_book);
+        }
+        Ok(())
     }
 
     pub fn modified_count(&self) -> usize {
@@ -576,7 +643,7 @@ impl RecipesPanel {
         std::fs::read(&base).ok()
     }
 
-    fn ensure_loaded(&mut self, dirs: &crate::utils::Dirs) {
+    pub(super) fn ensure_loaded(&mut self, dirs: &crate::utils::Dirs) {
         if self.loaded {
             return;
         }
@@ -624,101 +691,101 @@ impl RecipesPanel {
             .collect()
     }
 
-    fn add_new_recipe(&mut self) {
-        let next_sort = self.recipes.iter().map(|r| r.sort_order).max().unwrap_or(2200) + 1;
-        let new_row = RecipeRow {
-            outputs: [(164, 2), (165, 2), (166, 2), (167, 2)],
-            bars: vec![
-                ForgeBar { slot: 0, max_val: 44, sweet_min: 20, sweet_max: 36 },
-                ForgeBar { slot: 2, max_val: 46, sweet_min: 22, sweet_max: 38 },
-                ForgeBar { slot: 4, max_val: 44, sweet_min: 20, sweet_max: 36 },
-            ],
-            ingredients: vec![(50, 1)], // 1x Copper ore
-            difficulty: 1,
-            pattern: 0,
-            special_flag: 255,
-            rework_pearls: 2,
-            sort_order: next_sort,
-        };
-        let idx = self.recipes.len();
-        self.recipes.push(new_row);
-        self.selected_recipe = idx;
-        self.status = format!("Added new Recipe #{idx}. Choose output item, ingredients, and attach to a Recipe Book, then Save to Mod.");
-        self.status_bad = false;
+    /// Looks for an edit since the last call.
+    fn note(&mut self, control: Option<egui::Id>) {
+        let Self { history, recipes, books, .. } = self;
+        history.note(|(r, b)| r == recipes && b == books, || (recipes.clone(), books.clone()), control, 0);
     }
 
-    fn add_new_book(&mut self) {
-        let default_item = self
-            .books
-            .last()
-            .map(|b| b.book_item_id.saturating_add(1))
-            .unwrap_or(2585);
-        let idx = self.books.len();
-        self.books.push(RecipeBookRow {
-            book_item_id: default_item,
-            recipes: Vec::new(),
-        });
-        self.selected_book = idx;
-        self.status = format!("Added new Recipe Book #{idx}. Pick its book item and add recipes, then Save to Mod.");
-        self.status_bad = false;
+    pub fn can_undo(&self) -> bool {
+        self.history.undo_at().is_some()
     }
 
-    fn start_save(&mut self, root: &Path) {
-        let mut to_save: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+    pub fn can_redo(&self) -> bool {
+        self.history.redo_at().is_some()
+    }
+
+    /// Takes back the last edit (`back`) or makes it again, and selects what it changed.
+    pub fn step(&mut self, back: bool) {
+        self.note(None);
+        let Some((recipes, books)) = self.history.step(back) else { return };
+        if let Some(i) = first_change(&self.recipes, &recipes) {
+            self.selected_recipe = i;
+        }
+        if let Some(i) = first_change(&self.books, &books) {
+            self.selected_book = i;
+        }
+        (self.recipes, self.books) = (recipes, books);
+        self.status.clear();
+    }
+
+    pub(super) fn start_save(&mut self, root: &Path) {
+        let mut to_save: Vec<TableSave> = Vec::new();
         if self.recipes != self.orig_recipes {
             let bytes = serialize_recipes(&self.recipe_header, &self.recipes);
-            let out = root.join("build/table_edits/gamecmn/recipe.bxon");
-            to_save.push((RECIPE_REL.into(), out, bytes));
+            let (base, mine, own) = (self.orig_recipes.clone(), self.recipes.clone(), bytes.clone());
+            to_save.push(TableSave::with(RECIPE_REL, bytes, move |cur| {
+                Ok(match cur.and_then(parse_recipes) {
+                    Some((header, there)) => serialize_recipes(&header, &merge_rows(&base, &mine, &there, merge_recipe)),
+                    None => own,
+                })
+            }));
         }
         if self.books != self.orig_books {
             let bytes = serialize_books(&self.book_header, &self.books);
-            let out = root.join("build/table_edits/gamecmn/recipebook.bxon");
-            to_save.push((RECIPEBOOK_REL.into(), out, bytes));
+            let (base, mine, own) = (self.orig_books.clone(), self.books.clone(), bytes.clone());
+            to_save.push(TableSave::with(RECIPEBOOK_REL, bytes, move |cur| {
+                Ok(match cur.and_then(parse_books) {
+                    Some((header, there)) => serialize_books(&header, &merge_rows(&base, &mine, &there, merge_book)),
+                    None => own,
+                })
+            }));
         }
         if to_save.is_empty() {
             return;
         }
-        for (_, out, bytes) in &to_save {
-            if let Some(parent) = out.parent()
-                && let Err(e) = std::fs::create_dir_all(parent) {
-                    self.status = format!("Cannot create {}: {e}", parent.display());
-                    self.status_bad = true;
-                    return;
-                }
-            if let Err(e) = std::fs::write(out, bytes) {
-                self.status = format!("Cannot write {}: {e}", out.display());
+        for save in &to_save {
+            if let Err(e) = save.write_copy(root) {
+                self.status = e;
                 self.status_bad = true;
                 return;
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = format!("Saving {} crafting table(s) into mod/romfs\u{2026}", to_save.len());
+        self.sent = Some((self.recipes.clone(), self.books.clone()));
+        self.status = "Saving to the mod\u{2026}".into();
         self.status_bad = false;
         let root = root.to_path_buf();
         std::thread::spawn(move || {
-            let mut saved = Vec::new();
-            for (rel, _, bytes) in to_save {
-                match dqxi_formats::modfs::save_mod(&root, &rel, &bytes, None) {
-                    Ok(line) => saved.push(line),
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("{rel}: {e}")));
-                        return;
-                    }
+            for save in to_save {
+                let rel = save.rel.clone();
+                if let Err(e) = save.run(&root) {
+                    let _ = tx.send(Err(format!("Saving did not work ({rel}): {e}")));
+                    return;
                 }
             }
-            let _ = tx.send(Ok(format!("Saved {} file(s): {}", saved.len(), saved.join(" | "))));
+            let _ = tx.send(Ok("Saved to the mod".into()));
         });
     }
 
-    fn poll_save(&mut self) {
-        if let Some(rx) = &self.save_job
-            && let Ok(res) = rx.try_recv() {
-                self.save_job = None;
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
+    pub(crate) fn poll_save(&mut self) {
+        if let Some(res) = crate::ui::quit::finished(&mut self.save_job) {
                 match res {
                     Ok(msg) => {
-                        self.orig_recipes = self.recipes.clone();
-                        self.orig_books = self.books.clone();
+                        // what was sent, not what was changed while it was being saved
+                        if let Some(sent) = self.sent.take() {
+                            (self.orig_recipes, self.orig_books) = sent;
+                        }
                         self.status = msg;
                         self.status_bad = false;
                     }
@@ -796,6 +863,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         SubTab::Recipes => show_recipes_tab(app, ui),
         SubTab::Books => show_books_tab(app, ui),
     }
+    let root = app.dirs.root.clone();
+    new::recipe_window(&mut app.panels.recipes, ui.ctx(), &root);
+    new::book_window(&mut app.panels.recipes, ui.ctx(), &root);
+    app.panels.recipes.note(crate::ui::history::control(ui.ctx()));
 }
 
 fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
@@ -822,10 +893,10 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
             LIST_DOCK.header(ui, |ui| {
                 if ui
                     .add(theme::new_button("Recipe"))
-                    .on_hover_text("Append a brand-new crafting recipe to recipe.bxon")
+                    .on_hover_text("Choose what is made from what, and which book teaches it")
                     .clicked()
                 {
-                    p.add_new_recipe();
+                    p.new_recipe = Some(new::NewRecipe::default());
                 }
             });
             ui.add_space(6.0);
@@ -904,7 +975,6 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(format!("#{idx:03}")).monospace().size(11.0).color(theme::TEXT_FAINT));
                                             ui.add(egui::Label::new(egui::RichText::new(&name).strong().size(12.5).color(theme::TEXT)).truncate());
                                             if dirty {
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -918,14 +988,14 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                                 if craftable { "Craftable" } else { "Rework" },
                                                 if craftable { theme::OK } else { theme::TEXT_DIM },
                                             );
-                                            ui.label(theme::faint_label(format!("Diff {diff} \u{b7} {ing_n} mat")));
+                                            ui.label(theme::faint_label(format!("Difficulty {diff} \u{b7} {ing_n} ingredient{}", if ing_n == 1 { "" } else { "s" })));
                                         });
                                     });
                                 });
                             })
                             .response
                             .interact(egui::Sense::click());
-                        if resp.clicked() {
+                        if resp.on_hover_text(format!("Recipe {idx} in the game's list")).clicked() {
                             p.selected_recipe = idx;
                         }
                     }
@@ -959,7 +1029,6 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(&out_name).strong().size(18.0).color(theme::TEXT));
                             ui.add_space(6.0);
-                            pill(ui, &format!("Recipe #{row:03}"), theme::TEXT_DIM);
                             pill(
                                 ui,
                                 if cur.is_craftable() { "Craftable" } else { "Rework-Only" },
@@ -1012,10 +1081,9 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 card(cols.next_left(), "Crafted Output", |ui| {
                     let main_salt = format!("rec_out_main_{row}");
                     if let Some(new_id) = loot_ui::pick_item_button(ui, &root, &main_salt, edited.outputs[0].0, "All") {
-                        edited.outputs[0].0 = new_id;
-                        edited.outputs[1].0 = new_id.saturating_add(1);
-                        edited.outputs[2].0 = new_id.saturating_add(2);
-                        edited.outputs[3].0 = new_id.saturating_add(3);
+                        for (out, id) in edited.outputs.iter_mut().zip(loot_ui::with_upgrades(&root, new_id)) {
+                            out.0 = id;
+                        }
                         changed = true;
                     }
                     ui.add_space(6.0);
@@ -1260,18 +1328,14 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 card(cols.next_left(), "Attach to a Recipe Book", |ui| {
                     if !p.books.is_empty() {
                         p.add_book_idx = p.add_book_idx.min(p.books.len() - 1);
-                        let cur_bname = format!(
-                            "#{:03}  {}",
-                            p.add_book_idx,
-                            p.item_name(p.books[p.add_book_idx].book_item_id)
-                        );
+                        let cur_bname = p.item_name(p.books[p.add_book_idx].book_item_id);
                         ui.horizontal_wrapped(|ui| {
                             egui::ComboBox::from_id_salt("rec_attach_book")
                                 .selected_text(cur_bname)
                                 .width(280.0)
                                 .show_ui(ui, |ui| {
                                     for (bi, b) in p.books.iter().enumerate() {
-                                        let lbl = format!("#{bi:03}  {}", p.item_name(b.book_item_id));
+                                        let lbl = p.item_name(b.book_item_id);
                                         ui.selectable_value(&mut p.add_book_idx, bi, lbl);
                                     }
                                 });
@@ -1282,7 +1346,7 @@ fn show_recipes_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             {
                                 p.books[p.add_book_idx].recipes.push(row as u16);
                                 p.status = format!(
-                                    "Added Recipe #{row} to {}. Click Save to Mod to apply.",
+                                    "Added the recipe to {}. Save to put it into the mod.",
                                     p.item_name(p.books[p.add_book_idx].book_item_id)
                                 );
                                 p.status_bad = false;
@@ -1399,10 +1463,10 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
             BOOKS_DOCK.header(ui, |ui| {
                 if ui
                     .add(theme::new_button("Book"))
-                    .on_hover_text("Append a new Recipe Book entry to recipebook.bxon")
+                    .on_hover_text("Make another item a recipe book")
                     .clicked()
                 {
-                    p.add_new_book();
+                    p.new_book = Some(new::NewBook::default());
                 }
             });
             ui.add_space(6.0);
@@ -1462,7 +1526,6 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(format!("#{bi:03}")).monospace().size(11.0).color(theme::TEXT_FAINT));
                                             ui.add(egui::Label::new(egui::RichText::new(&bname).strong().size(12.5).color(theme::TEXT)).truncate());
                                             if dirty {
                                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1472,14 +1535,13 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                         });
                                         ui.horizontal(|ui| {
                                             pill(ui, &format!("{count} recipe{}", if count == 1 { "" } else { "s" }), theme::INFO);
-                                            ui.label(theme::faint_label(format!("Item #{}", b.book_item_id)));
                                         });
                                     });
                                 });
                             })
                             .response
                             .interact(egui::Sense::click());
-                        if resp.clicked() {
+                        if resp.on_hover_text(format!("Book {bi} in the game's list")).clicked() {
                             p.selected_book = bi;
                         }
                     }
@@ -1512,9 +1574,7 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(&bname).strong().size(18.0).color(theme::TEXT));
                             ui.add_space(6.0);
-                            pill(ui, &format!("Book #{bi:03}"), theme::TEXT_DIM);
-                            pill(ui, &format!("Item #{}", cur.book_item_id), theme::INFO);
-                            pill(ui, &format!("{} recipe(s)", cur.recipes.len()), theme::OK);
+                            pill(ui, &format!("{} recipe{}", cur.recipes.len(), if cur.recipes.len() == 1 { "" } else { "s" }), theme::OK);
                         });
                     });
                 });
@@ -1576,7 +1636,6 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                         ui.add_space(6.0);
                                         ui.vertical(|ui| {
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(format!("#{rid:03}")).monospace().size(11.0).color(theme::TEXT_FAINT));
                                                 ui.label(egui::RichText::new(&rname).strong().size(12.5).color(theme::TEXT));
                                                 pill(ui, &format!("Diff {diff}"), difficulty_color(diff));
                                             });
@@ -1675,8 +1734,7 @@ fn show_books_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                             ui.add_space(6.0);
                                             ui.vertical(|ui| {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(format!("#{idx:03}")).monospace().size(11.0).color(theme::TEXT_FAINT));
-                                                    ui.label(egui::RichText::new(&nm).strong().size(12.5).color(theme::TEXT));
+                                                            ui.label(egui::RichText::new(&nm).strong().size(12.5).color(theme::TEXT));
                                                     pill(ui, &format!("Diff {}", r.difficulty), difficulty_color(r.difficulty));
                                                 });
                                                 if !ings.is_empty() {

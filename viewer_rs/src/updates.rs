@@ -96,7 +96,7 @@ impl Updates {
     pub fn new(root: &Path) -> Self {
         let settings: Settings = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let mut u = Self { settings, open: false, patch: None, releases: vec![], looking: None, error: None, asked: false, download: None };
-        let off = std::env::var("DQXI_NO_UPDATE_CHECK").is_ok_and(|v| v == "1");
+        let off = cfg!(test) || std::env::var("DQXI_NO_UPDATE_CHECK").is_ok_and(|v| v == "1");
         if u.settings.auto && !off {
             u.look(root);
         }

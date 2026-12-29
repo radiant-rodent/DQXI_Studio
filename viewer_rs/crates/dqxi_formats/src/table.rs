@@ -6,7 +6,7 @@ use std::path::Path;
 
 const MARK: &[u8] = b"&&&&";
 
-fn width(kind: &str) -> Option<usize> {
+pub(crate) fn width(kind: &str) -> Option<usize> {
     match kind {
         "u8" => Some(1),
         "u16" => Some(2),
@@ -122,7 +122,9 @@ pub fn decode_string(payload: &[u8]) -> String {
         end -= 1;
     }
     let mut body = &payload[..end];
-    if body.ends_with(b"\0\0") {
+    // an id in ASCII ends with one zero byte, UTF-16 with two; hiragana can be printable ASCII byte by byte
+    let utf16 = body.ends_with(b"\0\0");
+    if utf16 {
         body = &body[..body.len() - 2];
     } else if body.ends_with(b"\0") {
         body = &body[..body.len() - 1];
@@ -130,7 +132,7 @@ pub fn decode_string(payload: &[u8]) -> String {
     if body.is_empty() {
         return String::new();
     }
-    if body.iter().all(|&b| (0x20..0x7F).contains(&b)) {
+    if !utf16 && body.iter().all(|&b| (0x20..0x7F).contains(&b)) {
         return String::from_utf8_lossy(body).into_owned();
     }
     let units: Vec<u16> = body.chunks(2).map(|c| if c.len() == 2 { u16::from_le_bytes([c[0], c[1]]) } else { 0xFFFD }).collect();

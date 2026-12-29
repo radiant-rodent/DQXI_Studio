@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use eframe::egui;
 
 use crate::app::{Data, ViewerApp};
+use crate::data::table_save::Rescue;
 use crate::data::tables::{Field, FieldType, TableDoc, Value};
 use crate::theme;
 use crate::ui::{Lang, TextState};
@@ -74,7 +75,12 @@ pub struct TablesPanel {
     raw: TextState,
     tab: Tab,
     /// The table opened for editing.
-    doc: Option<TableDoc>,
+    pub(super) doc: Option<TableDoc>,
+    /// Tables with unsaved edits that are not in front.
+    pub(super) parked: Vec<TableDoc>,
+    /// tables of a save that still wait for the one before
+    queue: Vec<String>,
+    save_root: Option<std::path::PathBuf>,
     /// Which list entry `doc` belongs to, so selecting another table reloads.
     doc_for: Option<usize>,
     edit: Option<EditState>,
@@ -106,6 +112,9 @@ impl Default for TablesPanel {
             raw: TextState::default(),
             tab: Tab::default(),
             doc: None,
+            parked: Vec::new(),
+            queue: Vec::new(),
+            save_root: None,
             doc_for: None,
             edit: None,
             visible: Vec::new(),
@@ -131,7 +140,15 @@ impl TablesPanel {
         self.query.clear();
         self.category = None;
         self.dirty = true;
-        self.doc = None;
+        self.close();
+    }
+
+    /// Closes the table in front; one with unsaved edits waits until it is opened again.
+    fn close(&mut self) {
+        if let Some(doc) = self.doc.take().filter(|d| d.unsaved()) {
+            self.parked.retain(|d| d.rel != doc.rel);
+            self.parked.push(doc);
+        }
         self.doc_for = None;
         self.edit = None;
     }
@@ -161,10 +178,13 @@ impl TablesPanel {
             .unwrap_or(!self.show_all && count <= 12)
     }
 
-    fn open_doc(&mut self, dirs: &crate::utils::Dirs, index: usize, rel: &str) {
-        self.doc = TableDoc::open(dirs, rel);
+    pub(super) fn open_doc(&mut self, dirs: &crate::utils::Dirs, index: usize, rel: &str) {
+        self.close();
+        self.doc = match self.parked.iter().position(|d| d.rel == rel) {
+            Some(i) => Some(self.parked.remove(i)),
+            None => TableDoc::open(dirs, rel),
+        };
         self.doc_for = Some(index);
-        self.edit = None;
         self.row_filter_dirty = true;
         self.status = match &self.doc {
             Some(doc) if doc.has_schema() => String::new(),
@@ -193,6 +213,46 @@ impl TablesPanel {
         self.row_filter_dirty = false;
     }
 
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub(crate) fn poll_save(&mut self) {
+        if let Some(result) = crate::ui::quit::finished(&mut self.save_job) {
+            self.status_bad = result.is_err();
+            self.status = result.unwrap_or_else(|e| e);
+            self.parked.retain(|d| d.unsaved());
+            if self.status_bad {
+                self.queue.clear();
+            } else if let Some(root) = self.save_root.clone() {
+                self.save_next(&root);
+            }
+        }
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some()
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.doc.iter().chain(&self.parked).any(|d| d.unsaved())
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        self.doc.iter().chain(&self.parked).filter_map(|d| d.rescue()).collect()
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, t: &Rescue) -> Result<(), String> {
+        let mut doc = TableDoc::open(dirs, &t.rel).ok_or("the table does not open")?;
+        doc.put_back(t)?;
+        self.close();
+        self.doc = Some(doc);
+        self.request(t.rel.rsplit('/').next().unwrap_or(&t.rel).trim_end_matches(".json"));
+        Ok(())
+    }
+
+    /// Cells that differ from the original game.
     pub fn modified_cells(&self) -> usize {
         let Some(doc) = &self.doc else { return 0 };
         let mut n = 0;
@@ -424,9 +484,7 @@ fn list_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     app.panels.tables.selected = Some(index);
                     app.panels.tables.json = None;
                     app.panels.tables.raw = TextState::default();
-                    app.panels.tables.doc = None;
-                    app.panels.tables.doc_for = None;
-                    app.panels.tables.edit = None;
+                    app.panels.tables.close();
                 }
         });
 }
@@ -657,6 +715,10 @@ fn detail_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
 }
 
 fn grid_tab(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize, rel: &str) {
+    // a table brought back after a crash is open before the list knows it
+    if app.panels.tables.doc_for.is_none() && app.panels.tables.doc.as_ref().is_some_and(|d| d.rel == rel) {
+        app.panels.tables.doc_for = Some(index);
+    }
     if app.panels.tables.doc_for != Some(index) {
         let dirs = app.dirs.clone();
         let mut panel = std::mem::take(&mut app.panels.tables);
@@ -668,7 +730,10 @@ fn grid_tab(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize, rel: &str) {
         panel.refresh_visible();
         app.panels.tables = panel;
     }
-    poll_save_job(app, ui);
+    app.panels.tables.poll_save();
+    if app.panels.tables.saving() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+    }
 
     if app.panels.tables.doc.is_none() {
         ui.label(
@@ -768,13 +833,17 @@ fn grid_tab(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize, rel: &str) {
         {
             apply(app, Action::Revert);
         }
-        let label = if changes {
+        let unsaved = app.panels.tables.has_unsaved();
+        let others = app.panels.tables.parked.len();
+        let label = if others > 0 {
+            format!("Save to mod (also {others} other table{})", if others == 1 { "" } else { "s" })
+        } else if unsaved && modified > 0 {
             format!("Save to mod ({modified} cells)")
         } else {
             "Save to mod".to_string()
         };
         if ui
-            .add_enabled(changes && !busy, egui::Button::new(label))
+            .add_enabled(unsaved && !busy, egui::Button::new(label))
             .on_hover_text(
                 "writes build/table_edits/<table>.bxon, then rebuilds mod/romfs/<pack>.pack \
                  so a LayeredFS mod picks it up. original/ and game_data/ are never touched",
@@ -918,30 +987,6 @@ fn grid_tab(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize, rel: &str) {
     }
 }
 
-fn poll_save_job(app: &mut ViewerApp, ui: &egui::Ui) {
-    let Some(rx) = &app.panels.tables.save_job else { return };
-    match rx.try_recv() {
-        Ok(Ok(text)) => {
-            app.panels.tables.status = text;
-            app.panels.tables.status_bad = false;
-            app.panels.tables.save_job = None;
-        }
-        Ok(Err(text)) => {
-            app.panels.tables.status = text;
-            app.panels.tables.status_bad = true;
-            app.panels.tables.save_job = None;
-        }
-        Err(std::sync::mpsc::TryRecvError::Empty) => {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-        }
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-            app.panels.tables.status = "the save job stopped without a result".into();
-            app.panels.tables.status_bad = true;
-            app.panels.tables.save_job = None;
-        }
-    }
-}
-
 /// Hooks for the shell's Edit / File menus.
 pub fn undo_active(app: &mut ViewerApp) {
     apply(app, Action::Undo);
@@ -952,7 +997,7 @@ pub fn redo_active(app: &mut ViewerApp) {
 }
 
 pub fn save_active(app: &mut ViewerApp) {
-    if app.panels.tables.save_job.is_none() && app.panels.tables.modified_cells() > 0 {
+    if app.panels.tables.save_job.is_none() && app.panels.tables.has_unsaved() {
         apply(app, Action::Save);
     }
 }
@@ -1048,7 +1093,10 @@ fn apply(app: &mut ViewerApp, action: Action) {
             app.panels.tables.status_bad = false;
             app.panels.tables.row_filter_dirty = true;
         }
-        Action::Save => start_save(app),
+        Action::Save => {
+            let root = app.dirs.root.clone();
+            app.panels.tables.start_save(&root);
+        },
     }
 }
 
@@ -1074,57 +1122,60 @@ fn commit_result(app: &mut ViewerApp, result: Result<usize, String>, fallback: O
     }
 }
 
-/// Write the patched table, then rebuild its RomFS pack into `mod/romfs`.
-///
-/// The pack rebuild lives in Python (`tools/patch_asset.rebuild_pack`) because
-/// that is where the PACK/PACA layout code already is. It runs on a thread so a
-/// 10 MB `gamecmn.pack` does not freeze the window.
-fn start_save(app: &mut ViewerApp) {
-    // Final validation gate: no modified cell leaves the editor unless it still
-    // fits its field, even if the value got there through undo/redo or a schema
-    // change after the cell was typed.
-    if let Some(doc) = app.panels.tables.doc.as_ref()
-        && let Some(error) = doc.validation_error() {
-            app.panels.tables.status = format!("cannot save: {error}");
-            app.panels.tables.status_bad = true;
-            return;
-        }
-    let Some(doc) = app.panels.tables.doc.as_ref() else { return };
-    let rel = doc.rel.clone();
-    let bytes = doc.bytes.clone();
-    let root = app.dirs.root.clone();
-    let out = root
-        .join("build")
-        .join("table_edits")
-        .join(&rel)
-        .with_extension("bxon");
-    if let Some(parent) = out.parent()
-        && std::fs::create_dir_all(parent).is_err() {
-            app.panels.tables.status = format!("cannot create {}", parent.display());
-            app.panels.tables.status_bad = true;
-            return;
-        }
-    if let Err(err) = std::fs::write(&out, &bytes) {
-        app.panels.tables.status = format!("cannot write {}: {err}", out.display());
-        app.panels.tables.status_bad = true;
-        return;
+impl TablesPanel {
+    /// Write the patched table, then rebuild its RomFS pack into `mod/romfs`.
+    ///
+    /// The pack rebuild lives in Python (`tools/patch_asset.rebuild_pack`) because
+    /// that is where the PACK/PACA layout code already is. It runs on a thread so a
+    /// 10 MB `gamecmn.pack` does not freeze the window.
+    pub(super) fn start_save(&mut self, root: &std::path::Path) {
+        self.queue = self.doc.iter().chain(&self.parked).filter(|d| d.unsaved()).map(|d| d.rel.clone()).collect();
+        self.save_root = Some(root.to_path_buf());
+        self.save_next(root);
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    app.panels.tables.save_job = Some(rx);
-    app.panels.tables.status = format!("wrote {} - rebuilding the pack\u{2026}", out.display());
-    app.panels.tables.status_bad = false;
-    std::thread::spawn(move || {
-        // the pack rebuild runs in-process (dqxi_formats::modfs, the Rust port of `table_edit.py save-mod`)
-        let message = match dqxi_formats::modfs::save_mod(&root, &rel, &bytes, None) {
-            Ok(line) => Ok(format!("saved: {line}")),
-            Err(e) => Err(format!(
-                "pack rebuild failed: {e}. The patched BXON is at {}; rebuild it with: \
-                 dqxi table save-mod {rel} --patched <file>",
-                out.display()
-            )),
-        };
-        let _ = tx.send(message);
-    });
+
+    fn save_next(&mut self, root: &std::path::Path) {
+        if self.queue.is_empty() {
+            return;
+        }
+        let rel = self.queue.remove(0);
+        let doc = self.doc.iter().chain(&self.parked).find(|d| d.rel == rel);
+        // Final validation gate: no modified cell leaves the editor unless it still
+        // fits its field, even if the value got there through undo/redo or a schema
+        // change after the cell was typed.
+        if let Some(doc) = doc
+            && let Some(error) = doc.validation_error() {
+                self.status = format!("cannot save {rel}: {error}");
+                self.queue.clear();
+                self.status_bad = true;
+                return;
+            }
+        let Some(doc) = doc else { return };
+        let save = doc.save();
+        let root = root.to_path_buf();
+        let out = save.copy_path(&root);
+        if let Err(e) = save.write_copy(&root) {
+            self.status = e;
+            self.status_bad = true;
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.save_job = Some(rx);
+        self.status = format!("wrote {} - rebuilding the pack\u{2026}", out.display());
+        self.status_bad = false;
+        std::thread::spawn(move || {
+            // the pack rebuild runs in-process (dqxi_formats::modfs, the Rust port of `table_edit.py save-mod`)
+            let message = match save.run(&root) {
+                Ok(line) => Ok(format!("saved: {line}")),
+                Err(e) => Err(format!(
+                    "pack rebuild failed: {e}. The patched BXON is at {}; rebuild it with: \
+                     dqxi table save-mod {rel} --patched <file>",
+                    out.display()
+                )),
+            };
+            let _ = tx.send(message);
+        });
+    }
 }
 
 // ---------------------------------------------------------------------------

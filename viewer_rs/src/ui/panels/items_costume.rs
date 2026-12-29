@@ -13,6 +13,7 @@ use super::items_hero::{HeroPreview, Mount, Stance};
 use super::items_look::LookPreview;
 use super::items_outfit::{small, Done, Outfits, Wish};
 use super::items_pick::{Picker, Tile, Window};
+use crate::data::table_save::{merge_rows, newer, Rescue, TableSave};
 use crate::app::ViewerApp;
 use crate::data::tables::TableDoc;
 use crate::theme;
@@ -116,6 +117,18 @@ fn file_of(names: &[String], id: u16, l: u8) -> Option<String> {
     Some(if code.ends_with(|c: char| c.is_ascii_alphabetic()) { code.clone() } else { format!("{code}{}", letter(l)) })
 }
 
+/// What the page changed of a look, the rest as the mod has it.
+fn merge_look(base: &Look, mine: &Look, cur: &Look) -> Look {
+    Look {
+        outfits: newer(&base.outfits, &mine.outfits, &cur.outfits),
+        model: newer(&base.model, &mine.model, &cur.model),
+        letter: newer(&base.letter, &mine.letter, &cur.letter),
+        sprite: newer(&base.sprite, &mine.sprite, &cur.sprite),
+        sprite_letter: newer(&base.sprite_letter, &mine.sprite_letter, &cur.sprite_letter),
+        hide_weapon: newer(&base.hide_weapon, &mine.hide_weapon, &cur.hide_weapon),
+    }
+}
+
 /// The look table with undo.
 struct Doc {
     bytes: Vec<u8>,
@@ -217,8 +230,26 @@ impl CostumePanel {
         d.now.0.iter().flatten().zip(d.saved.0.iter().flatten()).filter(|(a, b)| a != b).count()
     }
 
+    pub(super) fn rescue(&self) -> Option<Rescue> {
+        let d = self.doc.as_ref().filter(|d| d.now != d.saved)?;
+        let (last, now) = (d.saved.write(&d.bytes).ok()?, d.now.write(&d.bytes).ok()?);
+        Some(Rescue { rel: REL.into(), opened: d.bytes.clone(), last, now })
+    }
+
+    pub(super) fn put_back(&mut self, t: &Rescue) -> Result<(), String> {
+        let d = self.doc.as_ref().filter(|_| t.rel == REL).ok_or("the table does not open")?;
+        let (last, now) = (Costumes::parse(&t.last)?, Costumes::parse(&t.now)?);
+        let looks = |b: &Vec<Look>, m: &Vec<Look>, c: &Vec<Look>| merge_rows(b, m, c, merge_look);
+        self.set(Costumes(merge_rows(&last.0, &now.0, &d.now.0, looks)));
+        Ok(())
+    }
+
     pub fn edit_count(&self) -> usize {
         self.doc.as_ref().map_or(0, |d| d.undo.len())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| !d.redo.is_empty())
     }
 
     pub fn undo(&mut self) -> bool {
@@ -246,7 +277,7 @@ impl CostumePanel {
         }
     }
 
-    fn set_look(&mut self, (c, k): (usize, usize), look: Look) {
+    pub(super) fn set_look(&mut self, (c, k): (usize, usize), look: Look) {
         if let Some(d) = &self.doc {
             let mut t = d.now.clone();
             t.0[c][k] = look;
@@ -261,12 +292,23 @@ impl CostumePanel {
     }
 
     /// The table to save, None when nothing changed.
-    pub fn start_save(&mut self) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(test)]
+    pub(super) fn look(&self, (c, k): (usize, usize)) -> Look {
+        self.doc.as_ref().expect("look table").now.0[c][k].clone()
+    }
+
+    pub fn start_save(&mut self) -> Result<Option<TableSave>, String> {
         self.saving = None;
         let Some(d) = self.doc.as_ref().filter(|d| d.now != d.saved) else { return Ok(None) };
         let bytes = d.now.write(&d.bytes)?;
         self.saving = Some((bytes.clone(), d.now.clone()));
-        Ok(Some(bytes))
+        let (saved, now, own) = (d.saved.clone(), d.now.clone(), bytes.clone());
+        Ok(Some(TableSave::with(REL, bytes, move |cur| {
+            let Some(cur) = cur else { return Ok(own) };
+            let there = Costumes::parse(cur)?;
+            let looks = |b: &Vec<Look>, m: &Vec<Look>, c: &Vec<Look>| merge_rows(b, m, c, merge_look);
+            Costumes(merge_rows(&saved.0, &now.0, &there.0, looks)).write(cur)
+        })))
     }
 
     pub fn saved(&mut self, ok: bool) {
@@ -831,7 +873,7 @@ mod tests {
         c.start_save().unwrap();
         c.saved(true);
         assert_eq!(c.changed(), 0);
-        assert_eq!(Costumes::parse(&bytes).unwrap().0[6][9], look);
+        assert_eq!(Costumes::parse(&bytes.bytes).unwrap().0[6][9], look);
         assert!(c.undo() && c.changed() == 1);
     }
 

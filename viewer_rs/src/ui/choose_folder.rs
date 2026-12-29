@@ -12,26 +12,36 @@ use crate::workspace;
 pub struct ChooseFolder {
     folder: String,
     error: Option<String>,
+    shots: Option<crate::shots::Shots>,
 }
 
 impl ChooseFolder {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
-        let now = workspace::find().unwrap_or_else(workspace::suggested);
-        Self { folder: now.to_string_lossy().into_owned(), error: None }
+        let now = workspace::find_main().unwrap_or_else(workspace::suggested);
+        Self { folder: now.to_string_lossy().into_owned(), error: None, shots: crate::shots::Shots::new() }
     }
 }
 
 /// Starts the app again (without `--choose-folder`) and ends this one.
 pub fn restart(ctx: &egui::Context) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(exe).spawn().map_err(|e| format!("DQXI Studio could not be started again: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    crate::shots::hand_on(&mut cmd);
+    cmd.spawn().map_err(|e| format!("DQXI Studio could not be started again: {e}"))?;
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     Ok(())
 }
 
 impl eframe::App for ChooseFolder {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(s) = self.shots.as_mut() {
+            raw.events.extend(s.next_input());
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        crate::shots::tick_folder(&mut self.shots, ui.ctx());
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::same(32))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (logo, _) = ui.allocate_exact_size(egui::Vec2::splat(28.0), egui::Sense::hover());

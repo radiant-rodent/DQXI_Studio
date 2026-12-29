@@ -515,6 +515,10 @@ pub fn menu_button(
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
     let btn_id = ui.make_persistent_id(("menubar_btn", id));
+    #[cfg(debug_assertions)]
+    if ui.ctx().data(|d| d.get_temp::<String>(egui::Id::unique("shot_menu"))).as_deref() == Some(id) {
+        egui::Popup::open_id(ui.ctx(), btn_id);
+    }
     let is_open = egui::Popup::is_id_open(ui.ctx(), btn_id);
     let galley = ui.painter().layout_no_wrap(
         label.to_string(),
@@ -571,6 +575,25 @@ pub fn menu_row(
     enabled: bool,
 ) -> bool {
     menu_row_aligned(ui, label, shortcut, checked, checked.is_some(), destructive, enabled)
+}
+
+/// A menu entry with a line below it that says what it does.
+pub fn menu_row_about(ui: &mut egui::Ui, label: &str, about: &str, shortcut: &str, enabled: bool) -> bool {
+    let shape = ui.painter().add(egui::Shape::Noop);
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+    let clicked = menu_row(ui, label, shortcut, None, false, enabled);
+    ui.spacing_mut().item_spacing.y = spacing;
+    let top = ui.min_rect().bottom() - 25.0;
+    let w = ui.available_width();
+    let (line, resp) = ui.allocate_exact_size(Vec2::new(w, 17.0), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    let row = Rect::from_min_max(Pos2::new(line.left(), top), line.max);
+    if enabled && ui.rect_contains_pointer(row) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.painter().set(shape, egui::Shape::rect_filled(row, 5.0, theme::BG_HOVER));
+    }
+    let color = if enabled { theme::TEXT_DIM } else { theme::TEXT_FAINT };
+    ui.painter().text(Pos2::new(line.left() + 8.0, line.top() + 5.0), egui::Align2::LEFT_CENTER, about, egui::FontId::proportional(11.0), color);
+    clicked || (enabled && resp.clicked())
 }
 
 pub fn menu_row_aligned(
@@ -946,6 +969,12 @@ impl FormColumns {
         let used = Rect::from_min_max(self.origin, Pos2::new(right.max(self.origin.x + 1.0), bottom.max(self.origin.y)));
         ui.advance_cursor_after_rect(used);
     }
+}
+
+/// The buttons at the end of a dialog, right-aligned, the main one first. A bare right-to-left layout would take all the
+/// height that is left and stretch the window to the whole screen.
+pub fn button_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 28.0), egui::Layout::right_to_left(egui::Align::Center), add);
 }
 
 /// A titled card for the data pages (Items, Monsters, Quests, Recipes, Titles): one look

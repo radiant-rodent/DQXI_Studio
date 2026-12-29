@@ -25,6 +25,8 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 
 ### Game data
 - Items, monsters (stats, drops, skills, AI) and loot
+- Shops: goods for each act of the story, prices, and what the shopkeeper says
+- Skill boards, skills and spells, edited on the game's own skill screen
 - Quests, crafting recipes and accolades
 - Level music, battle stages and encounters
 - Add new items, monsters, chests and maps
@@ -37,7 +39,12 @@ Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, 
 
 ### Testing
 - One-click playtest in the emulator, Japanese or English
-- Test builds that start you right next to your edit
+- Play starts the game in the level you have open
+
+### Your mods
+- Several projects side by side
+- Add other people's mods, and share yours as a small `.zip`
+- A list of everything your mod changes, with undo
 
 ---
 

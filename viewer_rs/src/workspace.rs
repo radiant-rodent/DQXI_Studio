@@ -20,8 +20,17 @@ pub fn settings_dir() -> PathBuf {
     base.unwrap_or_else(|| std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("DQXI Studio"))
 }
 
-/// The project folder; `None` when the downloaded exe has not been given one yet.
+/// The project to open: the one that was open last, if there are several.
 pub fn find() -> Option<PathBuf> {
+    let main = find_main()?;
+    if cfg!(test) || std::env::var_os("DQXI_PROJECT_ROOT").is_some() {
+        return Some(main);
+    }
+    Some(dqxi_formats::projects::last(&main).unwrap_or(main))
+}
+
+/// The main project folder; `None` when the downloaded exe has not been given one yet.
+pub fn find_main() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("DQXI_PROJECT_ROOT").map(PathBuf::from).filter(|p| p.exists()) {
         return Some(p);
     }

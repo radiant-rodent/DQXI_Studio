@@ -556,6 +556,85 @@ fn resize_handles(corners: &[Pos2; 4]) -> [(i8, i8, Pos2); 8] {
     ]
 }
 
+/// The picture or colour of one piece of a layout, at these corners of the screen.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_picture(ctx: &egui::Context, painter: &egui::Painter, bank: &mut LayoutTexBank, quad: &Quad, pts: &[Pos2; 4], fade: f32, tex: Option<&Path>, tex2: Option<&Path>) {
+    let tex_id = tex.and_then(|p| bank.get(ctx, p, quad.black, quad.white, quad.wrap, quad.linear, tex2));
+    let mut mesh = match tex_id {
+        Some(id) => egui::Mesh::with_texture(id),
+        None => egui::Mesh::default(),
+    };
+    for i in 0..4 {
+        let uv = if tex_id.is_some() { quad.uv[i] } else { Pos2::ZERO };
+        let mut color = quad.colors[i].gamma_multiply(fade);
+        if tex_id.is_none() && quad.texture.is_some() {
+            color = theme::COL_STRING.gamma_multiply(0.25 * fade);
+        } else if quad.blend == BlendMode::Additive {
+            color = additive_color(color);
+        } else if quad.blend == BlendMode::Subtract {
+            color = color.gamma_multiply(0.45);
+        }
+        mesh.vertices.push(egui::epaint::Vertex { pos: pts[i], uv, color });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 2, 1, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+pub type Fonts = HashMap<String, Option<std::sync::Arc<GameFont>>>;
+
+/// The text of one piece of a layout, in the game's own font.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_text(app: &mut ViewerApp, ctx: &egui::Context, painter: &egui::Painter, bank: &mut LayoutTexBank, fonts: &mut Fonts, engine: crate::data::game_font::TextEngine, quad: &Quad, pts: &[Pos2; 4], scale: f32, fade: f32) {
+    let Some(text) = &quad.text else { return };
+    let root = app.dirs.root.clone();
+    let font = text.font.as_ref().and_then(|name| game_font(&root, fonts, name));
+    let sheets: Vec<Option<egui::TextureId>> = match &font {
+        Some(f) => f
+            .sheets
+            .iter()
+            .filter_map(|p| {
+                let id = if text.black != Color32::from_rgba_premultiplied(0, 0, 0, 0) {
+                    bank.get(ctx, p, text.black, text.white, (0, 0), true, None)?
+                } else {
+                    app.font_tex.get(ctx, &app.pool, p)?.id()
+                };
+                Some(Some(id))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    match &font {
+        Some(f) if sheets.len() == f.sheets.len() => {
+            let sheets: Vec<egui::TextureId> = sheets.into_iter().flatten().collect();
+            draw_game_text(painter, pts, text, f, &sheets, scale, fade, engine);
+        }
+        _ => draw_text(painter, pts, text, scale, fade),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fit {
+    Good,
+    /// the game version shrinks the letters a lot
+    Tiny,
+    TooLong,
+}
+
+/// How the text of a pane, drawn like the game does, gets along with the size of the pane.
+pub fn text_fit(root: &std::path::Path, fonts: &mut Fonts, engine: crate::data::game_font::TextEngine, quad: &Quad) -> Fit {
+    let Some(t) = &quad.text else { return Fit::Good };
+    let Some(font) = t.font.as_ref().and_then(|name| game_font(root, fonts, name)) else { return Fit::Good };
+    let f = font.fit_layout_text(&t.text, t.autofit, t.pane_w, t.pane_h, t.size_x, t.size, t.char_space, t.line_space, engine);
+    // the space under the last line may stick out
+    if f.block_h > t.pane_h + f.line_h * 0.3 || f.block_w > t.pane_w * 1.02 {
+        Fit::TooLong
+    } else if f.scale_x < 0.72 {
+        Fit::Tiny
+    } else {
+        Fit::Good
+    }
+}
+
 /// Draws the layout scene, processes canvas pan/zoom/selection/gizmo drags,
 /// and returns `(doc_edited, pending_snapshot_needed)` flags via closures.
 #[allow(clippy::too_many_arguments)]
@@ -625,7 +704,6 @@ pub fn show_canvas(
     } else {
         painter.clone()
     };
-    let root = app.dirs.root.clone();
     let ctx = ui.ctx().clone();
     let pointer = response.hover_pos();
     let mut hovered_quad: Option<&Quad> = None;
@@ -659,63 +737,9 @@ pub fn show_canvas(
             } else {
                 None
             };
-            let tex_id = tex1_path.as_deref().and_then(|p| {
-                cfg.tex_bank.get(
-                    &ctx,
-                    p,
-                    quad.black,
-                    quad.white,
-                    quad.wrap,
-                    quad.linear,
-                    tex2_path.as_deref(),
-                )
-            });
-
-            let mut mesh = match tex_id {
-                Some(id) => egui::Mesh::with_texture(id),
-                None => egui::Mesh::default(),
-            };
-            for i in 0..4 {
-                let uv = if tex_id.is_some() { quad.uv[i] } else { Pos2::ZERO };
-                let mut color = quad.colors[i].gamma_multiply(fade);
-                if tex_id.is_none() && quad.texture.is_some() {
-                    color = theme::COL_STRING.gamma_multiply(0.25 * fade);
-                } else if quad.blend == BlendMode::Additive {
-                    color = additive_color(color);
-                } else if quad.blend == BlendMode::Subtract {
-                    color = color.gamma_multiply(0.45);
-                }
-                mesh.vertices.push(egui::epaint::Vertex { pos: pts[i], uv, color });
-            }
-            mesh.indices.extend_from_slice(&[0, 1, 2, 2, 1, 3]);
-            scene_painter.add(egui::Shape::mesh(mesh));
+            paint_picture(&ctx, &scene_painter, cfg.tex_bank, quad, &pts, fade, tex1_path.as_deref(), tex2_path.as_deref());
         }
-
-        if let Some(text) = &quad.text {
-            let font = text.font.as_ref().and_then(|name| game_font(&root, cfg.fonts, name));
-            let sheets: Vec<Option<egui::TextureId>> = match &font {
-                Some(f) => f
-                    .sheets
-                    .iter()
-                    .filter_map(|p| {
-                        let id = if text.black != Color32::from_rgba_premultiplied(0, 0, 0, 0) {
-                            cfg.tex_bank.get(&ctx, p, text.black, text.white, (0, 0), true, None)?
-                        } else {
-                            app.font_tex.get(&ctx, &app.pool, p)?.id()
-                        };
-                        Some(Some(id))
-                    })
-                    .collect(),
-                None => Vec::new(),
-            };
-            match &font {
-                Some(f) if sheets.len() == f.sheets.len() => {
-                    let sheets: Vec<egui::TextureId> = sheets.into_iter().flatten().collect();
-                    draw_game_text(&scene_painter, &pts, text, f, &sheets, scale, fade, cfg.engine);
-                }
-                _ => draw_text(&scene_painter, &pts, text, scale, fade),
-            }
-        }
+        paint_text(app, &ctx, &scene_painter, cfg.tex_bank, cfg.fonts, cfg.engine, quad, &pts, scale, fade);
 
         if cfg.show_labels && quad.frame_only && quad.depth == 0 {
             let outline = vec![pts[0], pts[1], pts[3], pts[2], pts[0]];

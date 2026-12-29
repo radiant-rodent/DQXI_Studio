@@ -35,6 +35,17 @@ fn normalize(p: &Path) -> PathBuf {
 
 struct Ctx {
     root: PathBuf,
+    /// what a level save would write is collected here instead of being written
+    probe: Option<std::cell::RefCell<Vec<crate::drafts::Written>>>,
+}
+
+/// What saving this level draft to the mod would write, without writing it.
+pub fn would_write(root: &Path, map: &str, project: &Path) -> Result<Vec<crate::drafts::Written>, String> {
+    let ctx = Ctx { root: std::path::absolute(root).map_err(|e| e.to_string())?, probe: Some(Default::default()) };
+    match ctx.replace_map(map, project, true, false, &ctx.root.join("mod")) {
+        Ok(_) => Ok(ctx.probe.map(|p| p.into_inner()).unwrap_or_default()),
+        Err(Fail::Family(e) | Fail::Other(e) | Fail::Exit(e) | Fail::Crash(e)) => Err(e),
+    }
 }
 
 enum Fail {
@@ -119,6 +130,53 @@ impl Ctx {
             .set("sha256", s.sha256.as_str());
         Ok(d)
     }
+}
+
+fn staged_dict(s: crate::modfs::Staged, file: &Path) -> Py {
+    let mut d = Py::dict();
+    d.set("pack", s.pack.as_str())
+        .set("member", s.member.as_str())
+        .set("replacement", pstr(file))
+        .set("mod_file", pstr(&s.mod_file))
+        .set("size", s.size)
+        .set("original_size", s.original_size)
+        .set("sha256", s.sha256.as_str());
+    d
+}
+
+/// The table to write: values the levels changed, the original ones where the levels took back what they wrote (`last`),
+/// else what the mod has (`cur`). `cell`: the bytes of the value at a position.
+fn merge_level_table(original: &[u8], edited: &[u8], last: Option<&[u8]>, cur: Option<&[u8]>, cell: fn(usize) -> std::ops::Range<usize>) -> Vec<u8> {
+    // rows added or removed: the positions do not match
+    let Some(cur) = cur.filter(|c| c.len() >= edited.len() && c.get(0x20..0x28) == edited.get(0x20..0x28)) else { return edited.to_vec() };
+    let mut out = cur.to_vec();
+    let mut i = 0x2C;
+    while i < edited.len() {
+        let c = cell(i);
+        let c = c.start..c.end.min(edited.len());
+        i = c.end;
+        let (was, now) = (original.get(c.clone()), &edited[c.clone()]);
+        let wrote = last.and_then(|l| l.get(c.clone()));
+        if was != Some(now) || (wrote.is_some() && wrote != was && wrote == Some(&cur[c.clone()])) {
+            out[c].copy_from_slice(now);
+        }
+    }
+    out
+}
+
+fn half_word(at: usize) -> std::ops::Range<usize> {
+    at..at + 2
+}
+
+fn float(at: usize) -> std::ops::Range<usize> {
+    at..at + 4
+}
+
+/// encount_table: 6 monsters of 10 bytes and 5 companions of 6, each starting with a 16-bit monster id; the rest are bytes.
+fn group_value(at: usize) -> std::ops::Range<usize> {
+    let o = (at - 0x2C) % 96;
+    let id = if o < 60 { o % 10 == 0 } else { o < 90 && (o - 60) % 6 == 0 };
+    at..at + 1 + id as usize
 }
 
 fn report(ok: bool, family: &str, action: &str) -> Py {
@@ -477,7 +535,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<Outcome, String> {
     let out = abs(out.unwrap_or_else(|| PathBuf::from("build").join("exports")));
     let mod_dir = abs(mod_dir.unwrap_or_else(|| PathBuf::from("mod")));
     let file = file.map(|f| if f.is_absolute() { f } else { normalize(&root.join(f)) });
-    let ctx = Ctx { root };
+    let ctx = Ctx { root, probe: None };
     if action == "replace" && family == "model-texture" && texture.is_none() {
         return Err("--texture is required to replace a model texture".into());
     }
@@ -715,20 +773,63 @@ impl Ctx {
 
     fn stage_file(&self, pack: &str, member: &str, file: &Path, mod_dir: &Path, work: Option<&Path>) -> R<Py> {
         let data = std::fs::read(file).map_err(other)?;
+        if let Some(p) = &self.probe {
+            p.borrow_mut().push(crate::drafts::Written { pack: pack.into(), member: member.into(), original: None, data, shared: false });
+            return Ok(Py::Null);
+        }
         let s = crate::modfs::stage_member(&self.root, pack, member, &data, mod_dir, work).map_err(Fail::Other)?;
+        Ok(staged_dict(s, file))
+    }
+
+    /// Where the last Save to mod of a level noted what it wrote into a table; `None` for a mod in another folder.
+    fn level_record(&self, pack: &str, member: &str, mod_dir: &Path) -> Option<PathBuf> {
+        let same = std::path::absolute(mod_dir).ok() == std::path::absolute(self.root.join("mod")).ok();
+        same.then(|| self.root.join("build").join("level_save").join(pack.trim_end_matches(".pack")).join(member))
+    }
+
+    /// Whether a level save has edits in this table that it may have to take back.
+    fn level_wrote(&self, pack: &str, member: &str, mod_dir: &Path) -> bool {
+        self.level_record(pack, member, mod_dir).is_some_and(|p| p.is_file())
+    }
+
+    /// Puts the edits of a level save into a table that all levels and the Tables page share. `original`: the game's
+    /// table, `edited`: the same with every edit of the level drafts, also written to `game_assets/tables`.
+    fn put_level_table(&self, pack: &str, member: &str, original: &[u8], edited: &[u8], cell: fn(usize) -> std::ops::Range<usize>, stage: bool, mod_dir: &Path) -> R<Py> {
+        if let Some(p) = &self.probe {
+            p.borrow_mut().push(crate::drafts::Written { pack: pack.into(), member: member.into(), original: Some(original.to_vec()), data: edited.to_vec(), shared: true });
+            return Ok(Py::dict());
+        }
+        let stem = member.trim_end_matches(".bxon");
+        let file = self.root.join("game_assets").join("tables").join(pack.trim_end_matches(".pack")).join(format!("{stem}.patched.bxon"));
+        let record = self.level_record(pack, member, mod_dir);
+        // saves from before there was a record left the same bytes in the patched file
+        let last = record.as_ref().and_then(|p| std::fs::read(p).or_else(|_| std::fs::read(&file)).ok());
+        std::fs::create_dir_all(file.parent().unwrap()).map_err(other)?;
+        std::fs::write(&file, edited).map_err(other)?;
         let mut d = Py::dict();
-        d.set("pack", s.pack.as_str())
-            .set("member", s.member.as_str())
-            .set("replacement", pstr(file))
-            .set("mod_file", pstr(&s.mod_file))
-            .set("size", s.size)
-            .set("original_size", s.original_size)
-            .set("sha256", s.sha256.as_str());
+        d.set("file", self.rel(&file)?);
+        if stage {
+            let s = crate::modfs::stage_member_with(&self.root, pack, member, mod_dir, |cur| Ok(merge_level_table(original, edited, last.as_deref(), cur, cell))).map_err(Fail::Other)?;
+            d.set("staged", staged_dict(s, &file));
+            if let Some(p) = record {
+                if edited == original {
+                    let _ = std::fs::remove_file(&p);
+                } else {
+                    std::fs::create_dir_all(p.parent().unwrap()).map_err(other)?;
+                    std::fs::write(&p, edited).map_err(other)?;
+                }
+            }
+        }
         Ok(d)
     }
 
     /// `patch_game.rebuild_pack`: `pack` with `member` replaced, written to `out`.
     fn rebuild_level_pack(&self, pack: &Path, data: &[u8], out: &Path, member: &str) -> R<usize> {
+        if let Some(p) = &self.probe {
+            let rel = out.strip_prefix(self.root.join("mod").join("romfs")).unwrap_or(out).to_string_lossy().replace('\\', "/");
+            p.borrow_mut().push(crate::drafts::Written { pack: rel, member: member.into(), original: None, data: data.to_vec(), shared: false });
+            return Ok(0);
+        }
         let built = crate::pack::rebuild(&std::fs::read(pack).map_err(other)?, member, data)
             .map_err(|e| if e.starts_with("pack has no member") { Fail::Other(format!("ValueError: {} has no {member} entry", pstr(pack))) } else { Fail::Other(e) })?;
         std::fs::create_dir_all(out.parent().unwrap()).map_err(other)?;
@@ -802,7 +903,7 @@ impl Ctx {
         } else {
             raw.clone()
         };
-        let maps_dir = self.root.join("game_assets").join("maps").join(map_id);
+        let maps_dir = if self.probe.is_some() { self.root.join("build").join("draft_check").join(map_id) } else { self.root.join("game_assets").join("maps").join(map_id) };
         let out = maps_dir.join("level3d.patched.bxon");
         std::fs::create_dir_all(&maps_dir).map_err(other)?;
         std::fs::write(&out, &patched).map_err(other)?;
@@ -972,7 +1073,7 @@ impl Ctx {
                 let mut s = Py::dict();
                 s.set("mod_file", self.display(&target2d)).set("bytes", n);
                 l2.set("staged", s);
-                level2d_staged = true;
+                level2d_staged = self.probe.is_none();
             }
             result.set("level2d", l2);
         }
@@ -1054,7 +1155,13 @@ impl Ctx {
             result.set("sheets2d", s2);
         }
         let effect_sheets: Vec<String> = list_of(section.get("effect_sheets")).iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
-        if !effect_sheets.is_empty() && stage {
+        if let Some(p) = &self.probe {
+            for name in &effect_sheets {
+                if let Ok(data) = std::fs::read(crate::level_extras::effect_out(&self.root).join(format!("{name}.pack"))) {
+                    p.borrow_mut().push(crate::drafts::Written { pack: format!("2d/model/{name}.pack"), member: String::new(), original: None, data, shared: false });
+                }
+            }
+        } else if !effect_sheets.is_empty() && stage {
             let staged = crate::level_extras::stage_effects(&self.root, mod_dir, Some(&effect_sheets)).map_err(Fail::Other)?;
             if !staged.is_empty() {
                 let mut e = Py::dict();
@@ -1069,17 +1176,18 @@ impl Ctx {
 
         // loot tables
         let loot_path = self.root.join("editor_projects").join("loot_tables.json");
-        if loot_path.is_file() {
-            let loot = json::load_file(&loot_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
+        let (took_fixed, took_glitter) = (self.level_wrote("fieldcmn.pack", "fixed_drop_param.bxon", mod_dir), self.level_wrote("fieldcmn.pack", "glitter_drop_param.bxon", mod_dir));
+        if loot_path.is_file() || (stage && (took_fixed || took_glitter)) {
+            let loot = if loot_path.is_file() { json::load_file(&loot_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))? } else { Py::dict() };
             let fixed = truthy(loot.get("fixed_drop_param")).map(|f| f.items().to_vec()).unwrap_or_default();
             let glitter = truthy(loot.get("glitter_drop_param")).map(|f| f.items().to_vec()).unwrap_or_default();
             let mut lr = Py::dict();
-            let tables_dir = self.root.join("game_assets").join("tables").join("fieldcmn");
             let int_or = |e: &Py, k: &str, d: i64| -> R<i64> { e.get(k).map(|v| crate::text::py_int(v).ok_or_else(|| Fail::Other(format!("ValueError: {k}")))).unwrap_or(Ok(d)) };
-            if !fixed.is_empty() {
+            if !fixed.is_empty() || (stage && took_fixed) {
                 let src = self.game_data().join("packs").join("fieldcmn").join("fixed_drop_param.bxon");
                 self.require(&src, "fixed_drop_param.bxon")?;
-                let mut blob = self.with_new_rows(&std::fs::read(&src).map_err(other)?, "fieldcmn.pack", "fixed_drop_param.bxon", mod_dir)?;
+                let original = self.with_new_rows(&std::fs::read(&src).map_err(other)?, "fieldcmn.pack", "fixed_drop_param.bxon", mod_dir)?;
+                let mut blob = original.clone();
                 let rows = u32::from_le_bytes(blob[0x20..0x24].try_into().unwrap()) as i64;
                 for (k, entry) in &fixed {
                     let r = crate::text::py_int(&Py::Str(k.clone())).ok_or_else(|| Fail::Other(format!("ValueError: invalid literal for int() with base 10: '{k}'")))?;
@@ -1092,21 +1200,16 @@ impl Ctx {
                         blob[at + 2 * i..at + 2 * i + 2].copy_from_slice(&((v & 0xFFFF) as u16).to_le_bytes());
                     }
                 }
-                let out_fixed = tables_dir.join("fixed_drop_param.patched.bxon");
-                std::fs::create_dir_all(&tables_dir).map_err(other)?;
-                std::fs::write(&out_fixed, &blob).map_err(other)?;
-                let mut f = Py::dict();
-                f.set("rows", fixed.len()).set("file", self.rel(&out_fixed)?);
-                if stage {
-                    f.set("staged", self.stage_file("fieldcmn.pack", "fixed_drop_param.bxon", &out_fixed, mod_dir, None)?);
-                }
+                let mut f = self.put_level_table("fieldcmn.pack", "fixed_drop_param.bxon", &original, &blob, half_word, stage, mod_dir)?;
+                f.set("rows", fixed.len());
                 lr.set("fixed_drop_param", f);
                 warnings.push(format!("{} custom loot row(s) written to fieldcmn/fixed_drop_param.bxon (applies to both 3D and 2D)", fixed.len()));
             }
-            if !glitter.is_empty() {
+            if !glitter.is_empty() || (stage && took_glitter) {
                 let src = self.game_data().join("packs").join("fieldcmn").join("glitter_drop_param.bxon");
                 self.require(&src, "glitter_drop_param.bxon")?;
-                let mut blob = std::fs::read(&src).map_err(other)?;
+                let original = std::fs::read(&src).map_err(other)?;
+                let mut blob = original.clone();
                 let rows = u32::from_le_bytes(blob[0x20..0x24].try_into().unwrap()) as i64;
                 for (k, entry) in &glitter {
                     let r = crate::text::py_int(&Py::Str(k.clone())).ok_or_else(|| Fail::Other(format!("ValueError: invalid literal for int() with base 10: '{k}'")))?;
@@ -1116,14 +1219,8 @@ impl Ctx {
                     let at = 0x2C + r as usize * 4;
                     blob[at..at + 2].copy_from_slice(&((int_or(entry, "item", 0xFFFF)? & 0xFFFF) as u16).to_le_bytes());
                 }
-                let out_g = tables_dir.join("glitter_drop_param.patched.bxon");
-                std::fs::create_dir_all(&tables_dir).map_err(other)?;
-                std::fs::write(&out_g, &blob).map_err(other)?;
-                let mut g = Py::dict();
-                g.set("rows", glitter.len()).set("file", self.rel(&out_g)?);
-                if stage {
-                    g.set("staged", self.stage_file("fieldcmn.pack", "glitter_drop_param.bxon", &out_g, mod_dir, None)?);
-                }
+                let mut g = self.put_level_table("fieldcmn.pack", "glitter_drop_param.bxon", &original, &blob, half_word, stage, mod_dir)?;
+                g.set("rows", glitter.len());
                 lr.set("glitter_drop_param", g);
                 warnings.push(format!("{} custom sparkly spot row(s) written to fieldcmn/glitter_drop_param.bxon (applies to both 3D and 2D)", glitter.len()));
             }
@@ -1134,49 +1231,39 @@ impl Ctx {
 
         // encounter groups
         let enc_path = self.root.join("editor_projects").join("encounter_tables.json");
-        if enc_path.is_file() {
-            let enc = json::load_file(&enc_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
-            if truthy(enc.get("rows")).is_some() {
-                let tables_edit = self.root.join("build").join("table_edits").join("gamecmn").join("encount_table.bxon");
-                let src = if tables_edit.is_file() { tables_edit } else { self.game_data().join("packs").join("gamecmn").join("encount_table.bxon") };
-                self.require(&src, "encount_table.bxon")?;
-                let patched_enc = lw::apply_overrides(&std::fs::read(&src).map_err(other)?, &enc).map_err(|e| Fail::Family(format!("encounter group change refused: {e}")))?;
-                let dir = self.root.join("game_assets").join("tables").join("gamecmn");
-                std::fs::create_dir_all(&dir).map_err(other)?;
-                let out_enc = dir.join("encount_table.patched.bxon");
-                std::fs::write(&out_enc, &patched_enc).map_err(other)?;
-                let n = enc.get("rows").map_or(0, |r| r.items().len());
-                let mut e = Py::dict();
-                e.set("groups", n).set("file", self.rel(&out_enc)?);
-                if stage {
-                    e.set("staged", self.stage_file("gamecmn.pack", "encount_table.bxon", &out_enc, mod_dir, None)?);
-                }
-                result.set("encounter_tables", e);
-                warnings.push(format!("{n} monster group(s) written to gamecmn/encount_table.bxon (every level that uses a group changes; not emulator-tested)"));
-            }
+        let enc = if enc_path.is_file() { json::load_file(&enc_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))? } else { Py::dict() };
+        let groups = truthy(enc.get("rows")).map_or(0, |r| r.items().len());
+        if groups > 0 || (stage && self.level_wrote("gamecmn.pack", "encount_table.bxon", mod_dir)) {
+            let src = self.game_data().join("packs").join("gamecmn").join("encount_table.bxon");
+            self.require(&src, "encount_table.bxon")?;
+            let original = std::fs::read(&src).map_err(other)?;
+            let edited = if groups > 0 { lw::apply_overrides(&original, &enc).map_err(|e| Fail::Family(format!("encounter group change refused: {e}")))? } else { original.clone() };
+            let mut e = self.put_level_table("gamecmn.pack", "encount_table.bxon", &original, &edited, group_value, stage, mod_dir)?;
+            e.set("groups", groups);
+            result.set("encounter_tables", e);
+            warnings.push(format!("{groups} monster group(s) written to gamecmn/encount_table.bxon (every level that uses a group changes; not emulator-tested)"));
         }
         // 24h colours (Lighting > 24h Cycle): global gamecmn tables
+        const COLOURS: [&str; 2] = ["level_3dBGTime.bxon", "level_3dCharaTime.bxon"];
         let dc_path = self.root.join("editor_projects").join("day_cycle.json");
-        if dc_path.is_file() {
-            let dc = json::load_file(&dc_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))?;
-            let gc = self.game_data().join("packs").join("gamecmn");
-            let (src_bg, src_ch) = (gc.join("level_3dBGTime.bxon"), gc.join("level_3dCharaTime.bxon"));
-            if src_bg.is_file()
-                && src_ch.is_file()
-                && let Some((bg_buf, ch_buf, n)) = crate::level_extras::apply_day_cycle(&dc, &std::fs::read(&src_bg).map_err(other)?, &std::fs::read(&src_ch).map_err(other)?)
-            {
-                let dir = self.root.join("game_assets").join("tables").join("gamecmn");
-                std::fs::create_dir_all(&dir).map_err(other)?;
-                let (out_bg, out_ch) = (dir.join("level_3dBGTime.patched.bxon"), dir.join("level_3dCharaTime.patched.bxon"));
-                std::fs::write(&out_bg, &bg_buf).map_err(other)?;
-                std::fs::write(&out_ch, &ch_buf).map_err(other)?;
-                let mut d = Py::dict();
-                d.set("entries", n);
-                if stage {
-                    d.set("staged_bg", self.stage_file("gamecmn.pack", "level_3dBGTime.bxon", &out_bg, mod_dir, None)?);
-                    d.set("staged_chara", self.stage_file("gamecmn.pack", "level_3dCharaTime.bxon", &out_ch, mod_dir, None)?);
+        let took = stage && COLOURS.iter().any(|m| self.level_wrote("gamecmn.pack", m, mod_dir));
+        if dc_path.is_file() || took {
+            let dc = if dc_path.is_file() { json::load_file(&dc_path).map_err(|e| Fail::Other(format!("JSONDecodeError: {e}")))? } else { Py::dict() };
+            let [src_bg, src_ch] = COLOURS.map(|m| self.game_data().join("packs").join("gamecmn").join(m));
+            if src_bg.is_file() && src_ch.is_file() {
+                let (bg, ch) = (std::fs::read(&src_bg).map_err(other)?, std::fs::read(&src_ch).map_err(other)?);
+                let edited = crate::level_extras::apply_day_cycle(&dc, &bg, &ch).or_else(|| took.then(|| (bg.clone(), ch.clone(), 0)));
+                if let Some((bg_buf, ch_buf, n)) = edited {
+                    let mut d = Py::dict();
+                    d.set("entries", n);
+                    for (key, member, original, edited) in [("staged_bg", COLOURS[0], &bg, &bg_buf), ("staged_chara", COLOURS[1], &ch, &ch_buf)] {
+                        let one = self.put_level_table("gamecmn.pack", member, original, edited, float, stage, mod_dir)?;
+                        if let Some(s) = one.get("staged") {
+                            d.set(key, s.clone());
+                        }
+                    }
+                    result.set("day_cycle", d);
                 }
-                result.set("day_cycle", d);
             }
         }
         result.set("warnings", strs(&warnings));

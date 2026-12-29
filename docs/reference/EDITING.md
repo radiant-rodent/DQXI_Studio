@@ -232,7 +232,7 @@ python -m tools.export_mod --target luma --mod mod --out build/mod_export
 | Spells | `gamecmn/spell.json` | spell family/index, asset code, cast time, power, power ratio, effect % |
 | Skills | `gamecmn/battle_act_text.json` | the 937 action/skill names (`かえん斬り`, `メタル斬り`, ...) |
 | Skills | `gamecmn/passive_skill.json` | name, description, effect stat (enum: max HP, strength, defence, ...), equipment requirement, magnitude, panel cost |
-| Shops | `fieldcmn/shop.json` | 24 item slots (id - name dropdowns), shop name text id |
+| Shops | `fieldcmn/shop.json` | kind, talk style, 24 goods, the rows for acts 2 and 3 (`docs/reference/SHOPS.md`; edit them on the Shops page) |
 | Encounters | `gamecmn/encount_table.json` | 6 weighted monster slots per group (**id - name** dropdowns, min/max, weight), 5 extra monster entries, u32 encounter id (read-only; levels reference it, see ENCOUNTERS.md) |
 | Encounters | `gamecmn/scenario_battle.json` | battle zone of every scripted fight (its monster list is read-only) |
 | Party growth | `syscmn/player_param_*.json` (29 files) | **exp_total** (the level curve), HP, MP, eight further stat columns |

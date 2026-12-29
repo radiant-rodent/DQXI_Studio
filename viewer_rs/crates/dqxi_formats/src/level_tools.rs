@@ -452,8 +452,8 @@ fn lm_count(lm: &[u8]) -> usize {
 
 fn bg_of_row(root: &Path, lm: &[u8], idx: usize, count: usize, code: &str) -> String {
     let row = LM_BASE + idx * LM_ROW;
-    if row + 0x10 <= lm.len() {
-        let bg_row = u16::from_le_bytes([lm[row + 0x0E], lm[row + 0x0F]]) as usize;
+    if row + 0x12 <= lm.len() {
+        let bg_row = u16::from_le_bytes([lm[row + 0x10], lm[row + 0x11]]) as usize;
         if bg_row != 0xFFFF
             && bg_row < count
             && let Some(target) = lm_row_name(lm, bg_row)
@@ -569,6 +569,21 @@ fn set_row(root: &Path, level: &str, m: &Path, work: &Path, region: Option<i64>,
     Ok(r)
 }
 
+/// Lets `level` show the 3D room (model and collision) of `room`: `level_map` +0x10, in the mod.
+pub fn set_room(root: &Path, level: &str, room: &str) -> Result<(), String> {
+    let run = || -> R<()> {
+        let m = root.join("mod");
+        let mut lm = level_map_bytes(root, &m)?;
+        let at = LM_BASE + map_id(&lm, level)? * LM_ROW + 0x10;
+        let id = map_id(&lm, room)? as u16;
+        lm[at..at + 2].copy_from_slice(&id.to_le_bytes());
+        let work = root.join("build").join("level_settings").join(level);
+        mkdirs(&work)?;
+        stage_into(root, "syscmn.pack", "level_map.bxon", &lm, &m, &work.join("staged"))
+    };
+    run().map_err(|e| exit_text(&e))
+}
+
 /// Clone a shared 3D background pack onto a dedicated unused `3d/bg/<slot>.pack` slot (same
 /// string length so FNV-1 pack member renaming succeeds) and repoint `level_map` row `+0x0E/+0x10`
 /// so editing this room never affects sibling rooms sharing the old BG pack (e.g. Heliodor Well).
@@ -612,7 +627,7 @@ fn isolate_bg(root: &Path, level: &str, m: &Path, work: &Path) -> R<Py> {
         let mut refs = 0usize;
         for k in 0..count {
             let r = LM_BASE + k * LM_ROW;
-            if r + 0x10 <= lm.len() && u16::from_le_bytes([lm[r + 0x0E], lm[r + 0x0F]]) as usize == j {
+            if r + 0x12 <= lm.len() && [0x0E, 0x10].iter().any(|f| u16::from_le_bytes([lm[r + f], lm[r + f + 1]]) as usize == j) {
                 refs += 1;
             }
         }

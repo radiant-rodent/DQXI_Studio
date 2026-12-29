@@ -3,13 +3,14 @@
 //! (decoded elemental & status resistances, battle multipliers, motions/AI/sounds)
 //! with a thumbnail-card browser and a live, animated 3D model preview.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use eframe::egui;
 
+use crate::data::table_save::{Rescue, Saved, TableSave};
 use crate::app::{paint_mesh_viewport_posed, ViewerApp};
 use crate::data::tables::{decode_string, Field, FieldType, TableDoc, Value};
 use crate::math::Vec3;
@@ -20,7 +21,7 @@ use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::model_anim::AnimPlayer;
 use crate::ui::panels::monster_ai::{self, Entry, SkillInfo};
-use crate::ui::panels::monster_import::{self, FamilyChoice, MonsterImportDialog};
+use crate::ui::panels::monster_import::{self, ModelChoice, MonsterImportDialog};
 
 const LIST_DOCK: crate::ui::dock::Dock = crate::ui::dock::Dock::left("monsters_master_list", "Monsters", crate::ui::icons::Icon::Tree);
 const PREVIEW_DOCK: crate::ui::dock::Dock = crate::ui::dock::Dock::right("monsters_3d_preview", "Preview", crate::ui::icons::Icon::Eye);
@@ -28,10 +29,20 @@ const PREVIEW_DOCK: crate::ui::dock::Dock = crate::ui::dock::Dock::right("monste
 const BASE_REL: &str = "gamecmn/enemy_base.json";
 const BATTLE_REL: &str = "gamecmn/enemy_battle.json";
 const BATTLE_ACTION_REL: &str = "battlecmn/enemy_battleAction.json";
+const POOL_REL: &str = "battlecmn/enemy_action_array.json";
+const CATEGORY_REL: &str = "gamecmn/enemy_category.json";
+
+fn pool_cell(pos: usize) -> crate::data::table_save::Cell {
+    (pos / 2 * 2..pos / 2 * 2 + 2, false)
+}
+
+fn category_cell(pos: usize) -> crate::data::table_save::Cell {
+    (pos / 4 * 4..pos / 4 * 4 + 4, false)
+}
 const ITEM_NONE: u16 = 65535;
 
 /// Decompiled item drop rate tier denominators (`enemy_battle.bxon` `+0xCE` / `+0xCF`).
-const DROP_RATE_LABELS: [&str; 8] = [
+pub(crate) const DROP_RATE_LABELS: [&str; 8] = [
     "1/1 (100%)",
     "1/8 (12.5%)",
     "1/16 (6.25%)",
@@ -177,13 +188,10 @@ struct NewMonsterDialog {
     template_row: usize,
     name: String,
     level: u16,
-    scale: f32,
     hp: u16,
     exp: u32,
     gold: u16,
     error: Option<String>,
-    /// true: a NEW row with its own id (tools/table_extend.py), false: take over an unused placeholder row
-    as_new_row: bool,
 }
 
 #[derive(Default)]
@@ -348,7 +356,7 @@ impl Default for Preview3D {
 }
 
 pub struct MonstersPanel {
-    base: Option<TableDoc>,
+    pub(super) base: Option<TableDoc>,
     battle: Option<TableDoc>,
     battle_action: Option<TableDoc>,
     tried_load: bool,
@@ -381,12 +389,14 @@ pub struct MonstersPanel {
     skill_pick_items: Vec<(i64, String, String)>,
     action_pools: Vec<Vec<u16>>,
     /// battlecmn/enemy_action_array.bxon as edited (skill ids of pool entries; same-size writes)
-    pool_bytes: Vec<u8>,
+    pub(super) pool_bytes: Vec<u8>,
     pool_original: Vec<u8>,
+    pool_saved: Saved,
     ai_weights: Vec<[u32; 6]>,
     category_model_bases: Vec<String>,
-    category_bytes: Vec<u8>,
+    pub(super) category_bytes: Vec<u8>,
     category_original: Vec<u8>,
+    category_saved: Saved,
     family_picker_entries: Option<Vec<FamilySizeEntry>>,
     family_size_filter: String,
     field_bxon_cache: HashMap<String, FieldBxonState>,
@@ -398,7 +408,8 @@ pub struct MonstersPanel {
     new_dialog: NewMonsterDialog,
     delete_dialog: DeleteMonsterDialog,
     import_dialog: MonsterImportDialog,
-    import_family_choices: Option<Vec<FamilyChoice>>,
+    /// Looks a model can replace, made when the import window opens.
+    import_choices: Vec<ModelChoice>,
     preview_overrides: HashMap<String, PathBuf>,
     save_job: Option<Receiver<Result<String, String>>>,
     status: String,
@@ -441,10 +452,12 @@ impl Default for MonstersPanel {
             action_pools: Vec::new(),
             pool_bytes: Vec::new(),
             pool_original: Vec::new(),
+            pool_saved: Default::default(),
             ai_weights: Vec::new(),
             category_model_bases: Vec::new(),
             category_bytes: Vec::new(),
             category_original: Vec::new(),
+            category_saved: Default::default(),
             family_picker_entries: None,
             family_size_filter: String::new(),
             field_bxon_cache: HashMap::new(),
@@ -456,7 +469,7 @@ impl Default for MonstersPanel {
             new_dialog: NewMonsterDialog::default(),
             delete_dialog: DeleteMonsterDialog::default(),
             import_dialog: MonsterImportDialog::default(),
-            import_family_choices: None,
+            import_choices: Vec::new(),
             preview_overrides: HashMap::new(),
             save_job: None,
             status: String::new(),
@@ -495,6 +508,33 @@ impl MonstersPanel {
         }
     }
 
+    pub fn has_unsaved(&self) -> bool {
+        [&self.base, &self.battle, &self.battle_action].into_iter().flatten().any(|d| d.unsaved())
+            || self.pool_saved.misses(&self.pool_original, &self.pool_bytes)
+            || self.category_saved.misses(&self.category_original, &self.category_bytes)
+    }
+
+    pub(crate) fn rescue(&self) -> Vec<Rescue> {
+        let docs = [&self.base, &self.battle, &self.battle_action].into_iter().flatten().filter_map(|d| d.rescue());
+        docs.chain(Rescue::new(POOL_REL, &self.pool_original, &self.pool_saved, &self.pool_bytes))
+            .chain(Rescue::new(CATEGORY_REL, &self.category_original, &self.category_saved, &self.category_bytes))
+            .collect()
+    }
+
+    pub(crate) fn put_back(&mut self, dirs: &crate::utils::Dirs, t: &Rescue) -> Result<(), String> {
+        self.ensure_loaded(dirs);
+        match t.rel.as_str() {
+            POOL_REL => self.pool_bytes = t.onto(&self.pool_bytes, pool_cell)?,
+            CATEGORY_REL => self.category_bytes = t.onto(&self.category_bytes, category_cell)?,
+            rel => {
+                let doc = [&mut self.base, &mut self.battle, &mut self.battle_action].into_iter().flatten().find(|d| d.rel == rel);
+                doc.ok_or("the table does not open")?.put_back(t)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fields that differ from the original game.
     pub fn modified_cells(&self) -> usize {
         count_dirty(&self.base) + count_dirty(&self.battle) + count_action_dirty(&self.battle_action) + self.pool_changes() + self.category_changes()
     }
@@ -589,10 +629,12 @@ impl MonstersPanel {
         self.action_pools = load_action_pools(&dirs.root);
         self.pool_original = std::fs::read(crate::data::new_ids::table_path(&dirs.root, "battlecmn/enemy_action_array")).unwrap_or_default();
         self.pool_bytes = self.pool_original.clone();
+        self.pool_saved = Default::default();
         self.ai_weights = load_ai_weights(&dirs.root);
         self.category_model_bases = load_category_model_bases(&dirs.root);
         self.category_original = std::fs::read(crate::data::new_ids::table_path(&dirs.root, "gamecmn/enemy_category")).unwrap_or_default();
         self.category_bytes = self.category_original.clone();
+        self.category_saved = Default::default();
         self.filter_dirty = true;
         if let Some(doc) = &self.base
             && self.selected >= doc.row_count() {
@@ -711,7 +753,7 @@ impl MonstersPanel {
                                 ui.label(theme::faint_label(format!("\u{b7}  {}", info.model)));
                             }
                             if info.is_placeholder {
-                                ui.label(egui::RichText::new("PLACEHOLDER").color(theme::WARN).size(11.0).strong());
+                                ui.label(egui::RichText::new("Not used by the game").color(theme::WARN).size(11.0).strong());
                             }
                         });
                         if crate::ui::icons::icon_text_button(
@@ -1016,17 +1058,6 @@ impl MonstersPanel {
         ((w as f64 * 100.0) / sum as f64).round() as u32
     }
 
-    /// Unused placeholder slots in `enemy_base.json`: rows `r > 0` whose name
-    /// string still points directly to row 0's `King slime` string offset.
-    fn placeholder_rows(&self) -> Vec<usize> {
-        let Some(doc) = &self.base else { return Vec::new() };
-        let Some(f_name) = field_by(doc, "name") else { return Vec::new() };
-        let Some(root_target) = doc.string_target(0, &f_name) else { return Vec::new() };
-        (1..doc.row_count())
-            .filter(|&r| doc.string_target(r, &f_name) == Some(root_target))
-            .collect()
-    }
-
     fn is_placeholder(&self, row: usize) -> bool {
         if row == 0 {
             return false;
@@ -1178,11 +1209,14 @@ impl MonstersPanel {
         self.filter_dirty = true;
     }
 
+    pub(crate) fn shot_dialog(&mut self, delete: bool) {
+        if delete { self.open_delete_dialog(self.selected) } else { self.open_new_dialog(self.selected) }
+    }
+
     fn open_new_dialog(&mut self, template_row: usize) {
         let Some(doc) = &self.base else { return };
         let name = clean_name(&field_by(doc, "name").map(|f| doc.text_value(template_row, &f)).unwrap_or_default());
         let level = field_by(doc, "level").map(|f| int_val(doc, template_row, &f).clamp(0, 99) as u16).unwrap_or(1);
-        let scale = field_by(doc, "scale").map(|f| float_val(doc, template_row, &f)).unwrap_or(0.4);
         let battle_val = |key: &str, default: i64| -> i64 {
             self.battle
                 .as_ref()
@@ -1198,19 +1232,25 @@ impl MonstersPanel {
             template_row,
             name: if name.is_empty() { "New Monster".into() } else { format!("{name} EX") },
             level,
-            scale,
             hp,
             exp,
             gold,
             error: None,
-            as_new_row: true,
         };
     }
 
-    fn poll_save(&mut self) {
-        let done = self.save_job.as_ref().and_then(|rx| rx.try_recv().ok());
+    /// Why the last save did not work.
+    pub fn save_error(&self) -> Option<&str> {
+        self.status_bad.then_some(self.status.as_str())
+    }
+
+    pub fn saving(&self) -> bool {
+        self.save_job.is_some() || self.field_anim_job.is_some()
+    }
+
+    pub(crate) fn poll_save(&mut self) {
+        let done = crate::ui::quit::finished(&mut self.save_job);
         if let Some(result) = done {
-            self.save_job = None;
             match result {
                 Ok(msg) => {
                     self.status = msg;
@@ -1222,9 +1262,8 @@ impl MonstersPanel {
                 }
             }
         }
-        let anim_done = self.field_anim_job.as_ref().and_then(|rx| rx.try_recv().ok());
+        let anim_done = crate::ui::quit::finished(&mut self.field_anim_job);
         if let Some(result) = anim_done {
-            self.field_anim_job = None;
             match result {
                 Ok((family, msg)) => {
                     self.field_bxon_cache.remove(&family);
@@ -1333,126 +1372,115 @@ impl MonstersPanel {
         self.family_picker_entries = Some(entries);
     }
 
-    fn ensure_import_family_choices(&mut self) {
-        if self.import_family_choices.is_some() {
-            return;
-        }
-        let mut users: HashMap<usize, Vec<String>> = HashMap::new();
-        let mut users_by_model: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    /// Every look with a battle and a map model (the import rebuilds both), the ones no monster has first.
+    fn model_choices(&self, root: &Path) -> Vec<ModelChoice> {
+        let dir = root.join("game_data/romfs/3d");
+        let models: std::collections::HashSet<String> =
+            std::fs::read_dir(dir.join("model")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut looks: BTreeMap<(String, u8), Vec<String>> = BTreeMap::new();
+        let mut row_users: HashMap<usize, usize> = HashMap::new();
+        let mut current = (usize::MAX, 0u8);
         if let Some(doc) = &self.base
-            && let (Some(f_name), Some(f_fam)) = (field_by(doc, "name"), field_by(doc, "family_id")) {
-                let root_target = doc.string_target(0, &f_name);
-                for r in 0..doc.row_count() {
-                    if r > 0 && root_target.is_some() && doc.string_target(r, &f_name) == root_target {
-                        continue;
-                    }
-                    let name = clean_name(&doc.text_value(r, &f_name));
-                    if name.trim().is_empty() {
-                        continue;
-                    }
-                    let fid = int_val(doc, r, &f_fam);
-                    if fid >= 0 {
-                        let fidx = fid as usize;
-                        users.entry(fidx).or_default().push(name.clone());
-                        if let Some(mbase) = self.category_model_bases.get(fidx)
-                            && !mbase.is_empty()
-                        {
-                            users_by_model.entry(mbase.clone()).or_default().push((fidx, name));
-                        }
+            && let (Some(f_name), Some(f_fam), Some(f_var)) = (field_by(doc, "name"), field_by(doc, "family_id"), field_by(doc, "variant"))
+        {
+            let empty = doc.string_target(0, &f_name);
+            for r in 0..doc.row_count() {
+                let look = (int_val(doc, r, &f_fam).max(0) as usize, (int_val(doc, r, &f_var) & 0xFF) as u8);
+                if r == self.selected {
+                    current = look;
+                    continue;
+                }
+                let name = clean_name(&doc.text_value(r, &f_name));
+                if name.is_empty() || (r > 0 && empty.is_some() && doc.string_target(r, &f_name) == empty) {
+                    continue;
+                }
+                *row_users.entry(look.0).or_default() += 1;
+                if let Some(family) = self.category_model_bases.get(look.0) {
+                    let names = looks.entry((family.clone(), look.1)).or_default();
+                    if !names.contains(&name) {
+                        names.push(name);
                     }
                 }
             }
-        let mut choices = Vec::new();
+        }
+        let mut out: Vec<ModelChoice> = vec![];
         for (row, family) in self.category_model_bases.iter().enumerate() {
             if !family.starts_with('m') {
                 continue;
             }
-            let list = users.get(&row);
-            let free = list.is_none_or(|v| v.is_empty());
-            let mut shared_model_users: Vec<String> = users_by_model
-                .get(family)
-                .map(|v| {
-                    let mut names: Vec<String> = v
-                        .iter()
-                        .filter(|(fidx, _)| *fidx != row)
-                        .map(|(_, n)| n.clone())
-                        .collect();
-                    names.sort();
-                    names.dedup();
-                    names
-                })
-                .unwrap_or_default();
-            let rep = list.and_then(|v| v.first()).cloned().unwrap_or_default();
-            let label = if free && shared_model_users.is_empty() {
-                format!("Free family \u{00b7} {family} (truly unused)")
-            } else if free {
-                let preview: String = shared_model_users.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
-                let more = if shared_model_users.len() > 2 { format!(" +{}", shared_model_users.len() - 2) } else { String::new() };
-                format!("Unused row \u{00b7} {family} (files shared: {preview}{more})")
-            } else {
-                shared_model_users.clear();
-                format!("{rep} ({family}, {} monster{})", list.map(|v| v.len()).unwrap_or(0), if list.is_some_and(|v| v.len() == 1) { "" } else { "s" })
-            };
-            let search_text = format!(
-                "{rep} {family} #{row} {} {}",
-                if free { "free unused" } else { "shared" },
-                shared_model_users.join(" ")
-            )
-            .to_lowercase();
-            choices.push(FamilyChoice {
-                row,
-                family: family.clone(),
-                label,
-                search_text,
-                free,
-                shared_model_users,
-            });
+            // several rows can name the same body: the monster's own row, else one no monster uses, else the first
+            let rank = |r: usize| if r == current.0 { 0 } else if row_users.contains_key(&r) { 2 } else { 1 };
+            let best = self.category_model_bases.iter().enumerate().filter(|(_, f)| *f == family).map(|(r, _)| r).min_by_key(|&r| (rank(r), r));
+            if best != Some(row) {
+                continue;
+            }
+            for variant in 0..8u8 {
+                let code = format!("{family}{}", (b'a' + variant) as char);
+                if !models.contains(&format!("{code}_h.pack")) || !models.contains(&format!("{code}_l.pack")) {
+                    continue;
+                }
+                let users = looks.get(&(family.clone(), variant)).cloned().unwrap_or_default();
+                let mut same_body: Vec<String> = vec![];
+                for ((_, v), names) in looks.range((family.clone(), 0)..=(family.clone(), 255)) {
+                    if *v != variant {
+                        same_body.extend(names.iter().filter(|n| !users.contains(n)).cloned());
+                    }
+                }
+                same_body.dedup();
+                let has = |kind: &str| dir.join(format!("motion/{family}_{kind}.pack")).is_file();
+                out.push(ModelChoice { row, family: family.clone(), variant, users, same_body, current: (row, variant) == current, fights: has("btl"), walks: has("fld") });
+            }
         }
-        // Sort truly free families first, then unused rows sharing model files, then used rows.
-        choices.sort_by(|a, b| {
-            let tier = |c: &FamilyChoice| match (c.free, c.shared_model_users.is_empty()) {
-                (true, true) => 0u8,
-                (true, false) => 1u8,
-                (false, _) => 2u8,
-            };
-            tier(a).cmp(&tier(b)).then(a.row.cmp(&b.row))
-        });
-        self.import_family_choices = Some(choices);
+        out.sort_by_key(|c| (!c.current, !c.users.is_empty(), c.same_body.len(), c.family.clone(), c.variant));
+        out
+    }
+
+    /// The colours of a monster's body, each named after the monsters that have it.
+    fn body_colours(&self, root: &Path, row: usize) -> Vec<(u8, String)> {
+        let Some(doc) = &self.base else { return vec![] };
+        let (Some(f_name), Some(f_fam), Some(f_var)) = (field_by(doc, "name"), field_by(doc, "family_id"), field_by(doc, "variant")) else { return vec![] };
+        let fam = int_val(doc, row, &f_fam);
+        let empty = doc.string_target(0, &f_name);
+        let mut names: [Vec<String>; 8] = Default::default();
+        for r in 0..doc.row_count() {
+            if int_val(doc, r, &f_fam) != fam || (r > 0 && r != row && empty.is_some() && doc.string_target(r, &f_name) == empty) {
+                continue;
+            }
+            let (name, v) = (clean_name(&doc.text_value(r, &f_name)), int_val(doc, r, &f_var) as usize);
+            if let Some(list) = names.get_mut(v)
+                && !name.is_empty()
+                && !list.contains(&name)
+            {
+                list.push(name);
+            }
+        }
+        let family = self.category_model_bases.get(fam.max(0) as usize).cloned().unwrap_or_default();
+        let mut out = vec![];
+        for (v, list) in names.iter().enumerate() {
+            let letter = (b'a' + v as u8) as char;
+            if !list.is_empty() {
+                out.push((v as u8, monster_import::some_names(list, 2)));
+            } else if !family.is_empty() && root.join(format!("game_data/romfs/3d/model/{family}{letter}_h.pack")).is_file() {
+                out.push((v as u8, format!("Unused colour {letter}")));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn shot_import(&mut self, root: &Path, source: &str) {
+        self.open_import_dialog(root);
+        self.import_dialog.source_path = source.to_string();
     }
 
     fn open_import_dialog(&mut self, root: &Path) {
-        self.ensure_import_family_choices();
-        let row = self.selected;
-        let cur_fam = self
-            .base
-            .as_ref()
-            .and_then(|b| field_by(b, "family_id").map(|f| int_val(b, row, &f).max(0) as usize))
-            .unwrap_or(205);
-        let cur_var = self
-            .base
-            .as_ref()
-            .and_then(|b| field_by(b, "variant").map(|f| (int_val(b, row, &f) & 0x7) as u8))
-            .unwrap_or(0);
-        let cur_is_free = self
-            .import_family_choices
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .any(|c| c.row == cur_fam && c.free);
-        let pick_row = if cur_is_free {
-            cur_fam
-        } else {
-            self.import_family_choices
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .find(|c| c.free)
-                .map(|c| c.row)
-                .unwrap_or(cur_fam)
-        };
-        let pick_var = if pick_row == cur_fam { cur_var } else { 0 };
-        let fam_code = self.category_model_bases.get(pick_row).cloned().unwrap_or_default();
-        self.import_dialog.open_for(root, pick_row, pick_var, &fam_code);
+        self.import_choices = self.model_choices(root);
+        // its own look when no other monster shares it, else one nobody has: other monsters stay as they are
+        let alone = |c: &&ModelChoice| c.users.is_empty();
+        let pick = self.import_choices.iter().find(|c| c.current && c.users.is_empty() && c.same_body.is_empty());
+        let pick = pick.or_else(|| self.import_choices.iter().filter(|c| !c.current).find(alone)).or(self.import_choices.first());
+        let (row, variant) = pick.map_or((0, 0), |c| (c.row, c.variant));
+        let name = self.base.as_ref().and_then(|b| field_by(b, "name").map(|f| clean_name(&b.text_value(self.selected, &f)))).filter(|n| !n.is_empty());
+        self.import_dialog.open_for(name.as_deref().unwrap_or("this monster"), row, variant);
     }
 
     fn apply_import_result(&mut self, apply: monster_import::ImportApply) {
@@ -1508,23 +1536,19 @@ impl MonstersPanel {
         } else {
             format!(" ({})", apply.warnings.join("; "))
         };
-        self.status = format!(
-            "Imported {} ({} pack(s) staged to mod/romfs); click Save to mod for table changes{warn_suffix}",
-            apply.family_code,
-            apply.staged.len()
-        );
+        self.status = format!("Your model is in the mod. Press Save so that {} uses it{warn_suffix}", self.import_dialog.monster);
         self.status_bad = false;
     }
 
-    fn start_save(&mut self, root: &Path) {
-        let mut jobs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    pub(super) fn start_save(&mut self, root: &Path) {
+        let mut jobs: Vec<TableSave> = Vec::new();
         for (rel, doc_opt) in [
             (BASE_REL, &self.base),
             (BATTLE_REL, &self.battle),
             (BATTLE_ACTION_REL, &self.battle_action),
         ] {
             let Some(doc) = doc_opt else { continue };
-            if !doc.has_changes() {
+            if !doc.unsaved() {
                 continue;
             }
             if let Some(error) = doc.validation_error() {
@@ -1532,64 +1556,39 @@ impl MonstersPanel {
                 self.status_bad = true;
                 return;
             }
-            let out = root.join("build").join("table_edits").join(rel).with_extension("bxon");
-            if let Some(parent) = out.parent()
-                && std::fs::create_dir_all(parent).is_err() {
-                    self.status = format!("Cannot create {}", parent.display());
-                    self.status_bad = true;
-                    return;
-                }
-            if let Err(err) = std::fs::write(&out, &doc.bytes) {
-                self.status = format!("Cannot write {}: {err}", out.display());
-                self.status_bad = true;
-                return;
-            }
-            jobs.push((rel.to_string(), out));
+            jobs.push(doc.save());
         }
-        if self.pool_changes() > 0 {
-            let out = root.join("build").join("table_edits").join("battlecmn").join("enemy_action_array.bxon");
-            let _ = std::fs::create_dir_all(out.parent().unwrap_or(root));
-            if let Err(err) = std::fs::write(&out, &self.pool_bytes) {
-                self.status = format!("Cannot write {}: {err}", out.display());
-                self.status_bad = true;
-                return;
-            }
-            jobs.push(("battlecmn/enemy_action_array.json".to_string(), out));
+        if self.pool_saved.misses(&self.pool_original, &self.pool_bytes) {
+            jobs.push(TableSave::new(POOL_REL, &self.pool_original, &self.pool_bytes, &self.pool_saved, pool_cell));
         }
-        if self.category_changes() > 0 {
-            let out = root.join("build").join("table_edits").join("gamecmn").join("enemy_category.bxon");
-            let _ = std::fs::create_dir_all(out.parent().unwrap_or(root));
-            if let Err(err) = std::fs::write(&out, &self.category_bytes) {
-                self.status = format!("Cannot write {}: {err}", out.display());
-                self.status_bad = true;
-                return;
-            }
-            jobs.push(("gamecmn/enemy_category.json".to_string(), out));
+        if self.category_saved.misses(&self.category_original, &self.category_bytes) {
+            jobs.push(TableSave::new(CATEGORY_REL, &self.category_original, &self.category_bytes, &self.category_saved, category_cell));
         }
         if jobs.is_empty() {
             return;
         }
+        for save in &jobs {
+            if let Err(e) = save.write_copy(root) {
+                self.status = e;
+                self.status_bad = true;
+                return;
+            }
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = "Rebuilding mod packs (gamecmn / battlecmn)\u{2026}".into();
+        self.status = "Saving to the mod\u{2026}".into();
         self.status_bad = false;
         let root = root.to_path_buf();
         std::thread::spawn(move || {
             // the pack rebuild runs in-process (dqxi_formats::modfs, the Rust port of `table_edit.py save-mod`)
-            let mut saved = Vec::new();
-            for (rel, out) in jobs {
-                let result = std::fs::read(&out)
-                    .map_err(|e| format!("cannot read {}: {e}", out.display()))
-                    .and_then(|data| dqxi_formats::modfs::save_mod(&root, &rel, &data, None));
-                match result {
-                    Ok(_) => saved.push(rel),
-                    Err(e) => {
-                        let _ = tx.send(Err(format!("Pack rebuild failed ({rel}): {e}")));
-                        return;
-                    }
+            for save in jobs {
+                let rel = save.rel.clone();
+                if let Err(e) = save.run(&root) {
+                    let _ = tx.send(Err(format!("Saving did not work ({rel}): {e}")));
+                    return;
                 }
             }
-            let _ = tx.send(Ok(format!("Saved {} to mod/romfs", saved.join(" + "))));
+            let _ = tx.send(Ok("Saved to the mod".into()));
         });
     }
 }
@@ -1603,7 +1602,7 @@ pub fn redo_active(app: &mut ViewerApp) {
 }
 
 pub fn save_active(app: &mut ViewerApp) {
-    if app.panels.monsters.save_job.is_none() && app.panels.monsters.modified_cells() > 0 {
+    if app.panels.monsters.save_job.is_none() && app.panels.monsters.has_unsaved() {
         let root = app.dirs.root.clone();
         app.panels.monsters.start_save(&root);
     }
@@ -1758,6 +1757,218 @@ fn sync_preview_3d(app: &mut ViewerApp, ctx: &egui::Context, model_code: &str, s
     }
 }
 
+/// Adding and deleting read the monsters anew, so edits that are not saved yet would be lost.
+fn save_first(p: &mut MonstersPanel, ui: &mut egui::Ui, root: &Path, why: &str) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(why).color(theme::WARN).size(12.0));
+        if p.saving() {
+            ui.label(theme::faint_label("Saving\u{2026}"));
+        } else if crate::ui::widgets::btn_small(ui, "Save now").clicked() {
+            p.start_save(root);
+        }
+    });
+}
+
+/// Make a new monster, delete one of your own.
+pub(crate) fn dialogs(app: &mut ViewerApp, ui: &mut egui::Ui) {
+    let dirs = app.dirs.clone();
+
+    // -- New Monster Creator Modal -------------------------------------------
+    if app.panels.monsters.new_dialog.open {
+        let mut open = true;
+        let mut create_now = false;
+        crate::ui::window::AppWindow::modal("monsters_new", "Create new monster")
+            .width(460.0)
+            .show(ui.ctx(), &mut open, |ui| {
+                let panel = &mut app.panels.monsters;
+                let unsaved = panel.has_unsaved();
+                let from = panel.base.as_ref().map(|d| clean_name(&d.label(panel.new_dialog.template_row))).unwrap_or_default();
+                ui.label(egui::RichText::new(format!("Starts as a copy of {from}")).strong());
+                ui.label(theme::faint_label("It looks, fights and drops items the same until you change that. To start from another monster, select that one in the list first."));
+                ui.add_space(10.0);
+                egui::Grid::new("new_monster_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    let d = &mut panel.new_dialog;
+                    ui.label(theme::dim_label("Name"));
+                    ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(300.0));
+                    ui.end_row();
+
+                    ui.label(theme::dim_label("Level"));
+                    ui.add(egui::Slider::new(&mut d.level, 0..=99));
+                    ui.end_row();
+
+                    ui.label(theme::dim_label("HP"));
+                    ui.add(egui::DragValue::new(&mut d.hp).range(1..=65535));
+                    ui.end_row();
+
+                    ui.label(theme::dim_label("Experience"));
+                    ui.add(egui::DragValue::new(&mut d.exp).range(0..=9_999_999));
+                    ui.end_row();
+
+                    ui.label(theme::dim_label("Gold"));
+                    ui.add(egui::DragValue::new(&mut d.gold).range(0..=65535));
+                    ui.end_row();
+                });
+                if i64::from(panel.new_dialog.hp) < SAFE_HP {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("Fights with this monster can freeze. Give it at least {SAFE_HP} HP.")).color(theme::WARN).size(12.0));
+                }
+                ui.add_space(8.0);
+                ui.label(theme::faint_label("New monsters are not listed in the game's monster book."));
+                if unsaved {
+                    save_first(panel, ui, &dirs.root, "Save your other monster changes first.");
+                }
+                if let Some(err) = &panel.new_dialog.error {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
+                }
+                ui.add_space(12.0);
+                let missing = if panel.new_dialog.name.trim().is_empty() {
+                    Some("Give it a name first")
+                } else if unsaved {
+                    Some("Save first")
+                } else {
+                    None
+                };
+                crate::ui::widgets::button_row(ui, |ui| {
+                    create_now = ui.add_enabled(missing.is_none(), theme::filled_button("Create monster", theme::ACCENT)).clicked();
+                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
+                        panel.new_dialog.open = false;
+                    }
+                    if let Some(m) = missing {
+                        ui.label(theme::faint_label(m));
+                    }
+                });
+            });
+        if !open {
+            app.panels.monsters.new_dialog.open = false;
+        }
+        if create_now {
+            let panel = &mut app.panels.monsters;
+            let tpl = panel.new_dialog.template_row;
+            let name = panel.new_dialog.name.clone();
+            let level = panel.new_dialog.level as i64;
+            let hp = panel.new_dialog.hp as i64;
+            let exp = panel.new_dialog.exp as i64;
+            let gold = panel.new_dialog.gold as i64;
+            // a NEW row: grows all five monster tables in mod/ and patches code.bin
+            // (dqxi_formats::table_extend); reopen them
+            match dqxi_formats::table_extend::editor_add_monster(&dirs.root, tpl, name.trim()) {
+                Ok(rep) => {
+                    let dest = rep
+                        .get("monster_row")
+                        .and_then(dqxi_formats::json::Py::as_int)
+                        .unwrap_or(0) as usize;
+                    crate::data::new_ids::invalidate();
+                    panel.tried_load = false;
+                    panel.ensure_loaded(&dirs);
+                    if let Some(base) = panel.base.as_mut() {
+                        for (k, val) in [("level", Value::Int(level))] {
+                            if let Some(f) = field_by(base, k) {
+                                let _ = base.set(dest, &f, &val);
+                            }
+                        }
+                    }
+                    if let Some(battle) = panel.battle.as_mut().filter(|b| dest < b.row_count()) {
+                        for (k, val) in [("hp", hp), ("exp", exp), ("gold", gold)] {
+                            if let Some(f) = field_by(battle, k) {
+                                let _ = battle.set(dest, &f, &Value::Int(val));
+                            }
+                        }
+                    }
+                    panel.record(EditTarget::Multi { base: true, battle: true, action: false });
+                    panel.query.clear();
+                    panel.family_filter = None;
+                    panel.show_placeholders = false;
+                    panel.only_custom = false;
+                    panel.only_modified = false;
+                    panel.selected = dest;
+                    panel.scroll_to_selected = true;
+                    panel.draft_for = None;
+                    panel.filter_dirty = true;
+                    panel.new_dialog.open = false;
+                    panel.status = format!("Added {}. Save to keep its level, HP and rewards.", name.trim());
+                    panel.status_bad = false;
+                }
+                Err(e) => panel.new_dialog.error = Some(e),
+            }
+        }
+    }
+
+    // -- Delete Custom Monster Confirmation Modal ----------------------------
+    if app.panels.monsters.delete_dialog.open {
+        let mut open = true;
+        let mut confirm_delete = false;
+        crate::ui::window::AppWindow::modal("monsters_delete", "Delete monster")
+            .width(460.0)
+            .show(ui.ctx(), &mut open, |ui| {
+                let panel = &mut app.panels.monsters;
+                let name = panel.delete_dialog.name.clone();
+                let unsaved = panel.has_unsaved();
+                ui.label(egui::RichText::new(format!("Delete {name}?")).size(14.0).strong().color(theme::TEXT));
+                ui.add_space(6.0);
+                ui.label(theme::dim_label("It is removed from the mod right away, and this cannot be undone. Levels that use it need another monster in its place."));
+                if unsaved {
+                    save_first(panel, ui, &dirs.root, "Save your other monster changes first.");
+                }
+                if let Some(err) = &panel.delete_dialog.error {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
+                }
+
+                ui.add_space(10.0);
+                crate::ui::widgets::button_row(ui, |ui| {
+                    if ui
+                        .add_enabled(!unsaved, theme::danger_button("Delete monster"))
+                        .clicked()
+                    {
+                        confirm_delete = true;
+                    }
+                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
+                        panel.delete_dialog.open = false;
+                    }
+                });
+            });
+        if !open {
+            app.panels.monsters.delete_dialog.open = false;
+        }
+        if confirm_delete {
+            let panel = &mut app.panels.monsters;
+            let row = panel.delete_dialog.row;
+            let name = panel.delete_dialog.name.clone();
+            match dqxi_formats::table_extend::editor_delete_monster(&dirs.root, row) {
+                Ok(_) => {
+                    crate::data::new_ids::invalidate();
+                    panel.tried_load = false;
+                    panel.ensure_loaded(&dirs);
+                    panel.undo_log.clear();
+                    panel.redo_log.clear();
+                    panel.draft_for = None;
+                    if panel.only_custom && panel.custom_monster_count() == 0 {
+                        panel.only_custom = false;
+                    }
+                    panel.filter_dirty = true;
+                    panel.rebuild_rows();
+                    panel.selected = panel
+                        .rows
+                        .iter()
+                        .copied()
+                        .find(|&r| r >= row)
+                        .or_else(|| panel.rows.last().copied())
+                        .unwrap_or(3);
+                    panel.scroll_to_selected = true;
+                    panel.delete_dialog.open = false;
+                    panel.status = format!("Deleted {name}.");
+                    panel.status_bad = false;
+                }
+                Err(e) => {
+                    panel.delete_dialog.error = Some(e);
+                }
+            }
+        }
+    }
+}
+
 pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     if !app.data().is_some_and(|d| d.tables.ready) {
         ui.centered_and_justified(|ui| {
@@ -1806,7 +2017,6 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let panel = &mut app.panels.monsters;
-                let free_slots = panel.placeholder_rows().len();
                 let custom_count = panel.custom_monster_count();
                 if custom_count > 0 {
                     let active = panel.only_custom;
@@ -1821,9 +2031,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 .stroke(stroke)
                                 .corner_radius(10.0),
                         )
-                        .on_hover_text(format!(
-                            "Click to filter to your {custom_count} custom monster(s); {free_slots} unused placeholder slot(s) remain"
-                        ))
+                        .on_hover_text("Show only the monsters you added")
                         .clicked()
                     {
                         panel.only_custom = !panel.only_custom;
@@ -1835,7 +2043,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     }
                 }
                 if crate::ui::widgets::btn(ui, "Import model\u{2026}")
-                    .on_hover_text("Import a rigged glTF/GLB monster model and animations onto a free monster family")
+                    .on_hover_text("Give this monster your own 3D model and animations")
                     .clicked()
                 {
                     panel.open_import_dialog(&dirs.root);
@@ -1852,9 +2060,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     let dirty_cells = panel.modified_cells();
                     let dirty = dirty_cells > 0;
                     let saving = panel.save_job.is_some();
-                    let save_btn = theme::save_button(dirty_cells, saving);
+                    let unsaved = panel.has_unsaved();
+                    let save_btn = theme::save_button(if unsaved { dirty_cells.max(1) } else { 0 }, saving);
                     if ui
-                        .add_enabled(dirty && !saving, save_btn)
+                        .add_enabled(unsaved && !saving, save_btn)
                         .on_hover_text("Write patched enemy_base / enemy_battle / enemy_battleAction BXONs and rebuild mod/romfs/*.pack  (Ctrl+S)")
                         .clicked()
                     {
@@ -2237,7 +2446,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         ui.allocate_ui(egui::vec2(vp_w, vp_h), |ui| {
                             if mesh.is_some() {
-                                let resp = paint_mesh_viewport_posed(ui, app.renderer.clone(), &camera, opts, mesh, posed)
+                                let resp = paint_mesh_viewport_posed(ui, app.renderer(), &camera, opts, mesh, posed)
                                     .on_hover_text("Drag to orbit \u{b7} Scroll to zoom \u{b7} Double-click to reset");
                                 if resp.dragged_by(egui::PointerButton::Primary) {
                                     let d = resp.drag_delta();
@@ -2389,7 +2598,6 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let cur_name = clean_name(&f_name.as_ref().map(|f| base.text_value(row, f)).unwrap_or_default());
                 let cur_model = f_mod.as_ref().map(|f| base.text_value(row, f)).unwrap_or_default();
                 let cur_fam = f_mob_fam.as_ref().map(|f| int_val(base, row, f) as u8).unwrap_or(255);
-                let free_slots = panel.placeholder_rows().len();
                 let is_ph = panel.is_placeholder(row);
                 let is_custom = panel.is_custom_monster(row);
                 let header_tex = panel.thumb_tex(&ctx, &dirs.root, &cur_model);
@@ -2405,21 +2613,16 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(family_name(cur_fam)).color(theme::ACCENT).size(12.0)).on_hover_text(tip);
                             if is_custom {
-                                let kind_lbl = if row >= dqxi_formats::table_extend::RETAIL_MONSTER_COUNT {
-                                    format!("CUSTOM #{row}")
-                                } else {
-                                    format!("CUSTOM SLOT #{row}")
-                                };
                                 egui::Frame::new()
                                     .fill(theme::OK.gamma_multiply(0.16))
                                     .stroke(egui::Stroke::new(1.0, theme::OK.gamma_multiply(0.45)))
                                     .corner_radius(4.0)
                                     .inner_margin(egui::Margin::symmetric(5, 1))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new(kind_lbl).color(theme::OK).size(10.5).strong());
+                                        ui.label(egui::RichText::new("Your own").color(theme::OK).size(10.5).strong());
                                     });
                             } else if is_ph {
-                                ui.label(egui::RichText::new("PLACEHOLDER").color(theme::WARN).size(11.0).strong());
+                                ui.label(egui::RichText::new("Not used by the game").color(theme::WARN).size(11.0).strong());
                             }
                         });
                     });
@@ -2438,9 +2641,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         }
                         let can_clone = panel.modified_cells() == 0;
                         let clone_tip = if can_clone {
-                            format!(
-                                "Create a new monster (appended as a brand-new row or in one of {free_slots} unused placeholder slots) starting from this one"
-                            )
+                            "Make a new monster that starts as a copy of this one".to_string()
                         } else {
                             "Save or revert unsaved monster edits before creating a new monster".to_string()
                         };
@@ -2622,6 +2823,11 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             ui.label("");
                             ui.end_row();
                         });
+                        let hp = panel.battle.as_ref().and_then(|b| Some(int_val(b, row, &field_by(b, "hp")?)));
+                        if hp.is_some_and(|hp| hp < SAFE_HP) {
+                            ui.add_space(4.0);
+                            ui.label(egui::RichText::new(format!("With less than {SAFE_HP} HP, fights with this monster can freeze: when the hero strikes it on the map first, it is dead before the fight begins, and the game waits for it forever. Give it at least {SAFE_HP} HP.")).color(theme::WARN).size(12.0));
+                        }
                     });
 
                     // -- Card 3: Item Drops (enemy_battle) -------------------
@@ -2794,24 +3000,18 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             egui::Grid::new("monster_adv_grid").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                                 if let Some(fv) = f_var.as_ref() {
                                     let var = panel.base.as_ref().map(|d| int_val(d, row, fv)).unwrap_or(0);
-                                    ui.label(theme::dim_label("Colour variant"))
-                                        .on_hover_text("Palette variant index (0..7 = a..h) corresponding to the model suffix");
+                                    ui.label(theme::dim_label("Colour"))
+                                        .on_hover_text("Monsters with the same body differ in colour: Slime, She-slime and Metal slime are one body in three colours");
                                     ui.horizontal(|ui| {
-                                        if let Some(i) = icons::segmented(
-                                            ui,
-                                            &[
-                                                ("a", var == 0, true, "Variant a"),
-                                                ("b", var == 1, true, "Variant b"),
-                                                ("c", var == 2, true, "Variant c"),
-                                                ("d", var == 3, true, "Variant d"),
-                                                ("e", var == 4, true, "Variant e"),
-                                                ("f", var == 5, true, "Variant f"),
-                                                ("g", var == 6, true, "Variant g"),
-                                                ("h", var == 7, true, "Variant h"),
-                                            ],
-                                        ) {
-                                            set_int(panel, DocKind::Base, row, fv, i as i64);
-                                        }
+                                        let colours = panel.body_colours(&dirs.root, row);
+                                        let title = |v: i64| colours.iter().find(|(c, _)| *c as i64 == v).map_or("Unknown colour".to_string(), |(_, t)| t.clone());
+                                        egui::ComboBox::from_id_salt("monster_colour").selected_text(title(var)).width(260.0).show_ui(ui, |ui| {
+                                            for (c, text) in &colours {
+                                                if ui.selectable_label(*c as i64 == var, text).clicked() {
+                                                    set_int(panel, DocKind::Base, row, fv, *c as i64);
+                                                }
+                                            }
+                                        });
                                         revert_btn(ui, panel, DocKind::Base, row, fv, 18.0);
                                     });
                                     ui.end_row();
@@ -2821,8 +3021,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     let mut fam = panel.base.as_ref().map(|d| int_val(d, row, ff)).unwrap_or(0);
                                     // family_id is the row of gamecmn/enemy_category; its +0x96 picks the model family (res_model3d):
                                     // 205 = m160, 206 = m163, 207 = m162 ... The variant above adds the a / b / c letter.
-                                    ui.label(theme::dim_label("Model family"))
-                                        .on_hover_text("Row of gamecmn/enemy_category: picks the model family (3d/model/<family><variant>_h / _l) and the battle and field motion packs (3d/motion/<family>_btl / _fld). The Variant above adds the letter (a, b, c ...). Monsters sharing a family share its animations and battle script");
+                                    ui.label(theme::dim_label("Body"))
+                                        .on_hover_text("Row of gamecmn/enemy_category: picks the model family (3d/model/<family><variant>_h / _l) and the battle and field motion packs (3d/motion/<family>_btl / _fld). The colour above adds the letter (a, b, c ...). Monsters sharing a family share its animations and battle script");
                                     ui.horizontal(|ui| {
                                         if ui.add(egui::DragValue::new(&mut fam).range(0..=65535)).changed() {
                                             set_int(panel, DocKind::Base, row, ff, fam);
@@ -2860,7 +3060,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                         if family.is_empty() {
                                             ui.label(theme::faint_label("no model family"));
                                         } else if users == 0 && file_users == 0 {
-                                            ui.label(egui::RichText::new(format!("\u{2192} {family} (truly unused)")).color(theme::OK).size(12.0));
+                                            ui.label(egui::RichText::new(format!("\u{2192} {family} (no other monster uses it)")).color(theme::OK).size(12.0));
                                         } else if users == 0 {
                                             ui.label(
                                                 egui::RichText::new(format!(
@@ -2880,7 +3080,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                             )));
                                         }
                                         if crate::ui::widgets::btn_small(ui, "Import model & animations\u{2026}")
-                                            .on_hover_text("Import a rigged glTF/GLB model and animations onto a free family")
+                                            .on_hover_text("Give this monster your own 3D model and animations")
                                             .clicked()
                                         {
                                             panel.open_import_dialog(&dirs.root);
@@ -3075,349 +3275,11 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             });
         });
 
-    // -- New Monster Creator Modal -------------------------------------------
-    if app.panels.monsters.new_dialog.open {
-        let mut open = true;
-        let mut create_now = false;
-        crate::ui::window::AppWindow::modal("monsters_new", "Create new monster")
-            .width(450.0)
-            .show(ui.ctx(), &mut open, |ui| {
-                let panel = &mut app.panels.monsters;
-                let free = panel.placeholder_rows().len();
-                let unsaved = panel.modified_cells() > 0;
-                ui.label(theme::faint_label("Copies identity, stats, drops, resistances and AI from the template."));
-                ui.add_space(6.0);
-                ui.label(theme::dim_label("Where it goes"));
-                ui.radio_value(&mut panel.new_dialog.as_new_row, true, "New row \u{2014} nothing existing changes")
-                    .on_hover_text("Adds a row after the game's monsters, with its own id, in all five monster tables and raises the monster count in code.bin (tools/table_extend.py). It has no monster-book entry and no kill count.");
-                ui.add_enabled_ui(free > 0, |ui| {
-                    ui.radio_value(&mut panel.new_dialog.as_new_row, false, format!("Unused placeholder slot  ({free} left)"))
-                        .on_hover_text("Takes over one of the game's empty placeholder rows. No code change.")
-                        .on_disabled_hover_text("No unused placeholder slots left");
-                });
-                if panel.new_dialog.as_new_row {
-                    ui.label(theme::faint_label("New monsters fight, drop and give experience like any other, but have no monster-book entry."));
-                    if unsaved {
-                        ui.label(egui::RichText::new("Save to mod first: a new row reloads the monster tables.").color(theme::WARN).size(12.0));
-                    }
-                }
-                ui.add_space(6.0);
-                let tpl_label = panel
-                    .base
-                    .as_ref()
-                    .map(|d| format!("#{} — {}", panel.new_dialog.template_row, clean_name(&d.label(panel.new_dialog.template_row))))
-                    .unwrap_or_default();
-                egui::Grid::new("new_monster_grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                    ui.label(theme::dim_label("Template"));
-                    ui.label(egui::RichText::new(tpl_label).strong());
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("Name"));
-                    ui.add(egui::TextEdit::singleline(&mut panel.new_dialog.name).desired_width(280.0));
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("Level"));
-                    ui.add(egui::Slider::new(&mut panel.new_dialog.level, 0..=99));
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("Rarefied %"));
-                    ui.add(egui::DragValue::new(&mut panel.new_dialog.scale).range(0.0..=100.0).speed(0.05).max_decimals(2).suffix("%"));
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("HP"));
-                    ui.add(egui::DragValue::new(&mut panel.new_dialog.hp).range(1..=65535));
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("EXP"));
-                    ui.add(egui::DragValue::new(&mut panel.new_dialog.exp).range(0..=9_999_999));
-                    ui.end_row();
-
-                    ui.label(theme::dim_label("Gold"));
-                    ui.add(egui::DragValue::new(&mut panel.new_dialog.gold).range(0..=65535));
-                    ui.end_row();
-                });
-                if let Some(err) = &panel.new_dialog.error {
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
-                }
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let room = if panel.new_dialog.as_new_row { !unsaved } else { free > 0 };
-                    let tip = if panel.new_dialog.as_new_row {
-                        "Writes the new row into mod/romfs and mod/code/code.bin now; the level and stats you set are then edits to Save to mod"
-                    } else {
-                        "Fills the placeholder row; click Save to mod afterwards"
-                    };
-                    if ui
-                        .add_enabled(!panel.new_dialog.name.trim().is_empty() && room, theme::filled_button("Create Monster", theme::ACCENT))
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        create_now = true;
-                    }
-                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
-                        panel.new_dialog.open = false;
-                    }
-                });
-            });
-        if !open {
-            app.panels.monsters.new_dialog.open = false;
-        }
-        if create_now {
-            let panel = &mut app.panels.monsters;
-            let tpl = panel.new_dialog.template_row;
-            let name = panel.new_dialog.name.clone();
-            let level = panel.new_dialog.level as i64;
-            let scale = panel.new_dialog.scale;
-            let hp = panel.new_dialog.hp as i64;
-            let exp = panel.new_dialog.exp as i64;
-            let gold = panel.new_dialog.gold as i64;
-            if panel.new_dialog.as_new_row {
-                // a NEW row: grows all five monster tables in mod/ and patches code.bin
-                // (dqxi_formats::table_extend); reopen them
-                match dqxi_formats::table_extend::editor_add_monster(&dirs.root, tpl, name.trim()) {
-                    Ok(rep) => {
-                        let dest = rep
-                            .get("monster_row")
-                            .and_then(dqxi_formats::json::Py::as_int)
-                            .unwrap_or(0) as usize;
-                        crate::data::new_ids::invalidate();
-                        panel.tried_load = false;
-                        panel.ensure_loaded(&dirs);
-                        if let Some(base) = panel.base.as_mut() {
-                            for (k, val) in [("level", Value::Int(level)), ("scale", Value::Float(scale))] {
-                                if let Some(f) = field_by(base, k) {
-                                    let _ = base.set(dest, &f, &val);
-                                }
-                            }
-                        }
-                        if let Some(battle) = panel.battle.as_mut().filter(|b| dest < b.row_count()) {
-                            for (k, val) in [("hp", hp), ("exp", exp), ("gold", gold)] {
-                                if let Some(f) = field_by(battle, k) {
-                                    let _ = battle.set(dest, &f, &Value::Int(val));
-                                }
-                            }
-                        }
-                        panel.record(EditTarget::Multi { base: true, battle: true, action: false });
-                        panel.query.clear();
-                        panel.family_filter = None;
-                        panel.show_placeholders = false;
-                        panel.only_custom = false;
-                        panel.only_modified = false;
-                        panel.selected = dest;
-                        panel.scroll_to_selected = true;
-                        panel.draft_for = None;
-                        panel.filter_dirty = true;
-                        panel.new_dialog.open = false;
-                        panel.status = format!("Added \"{name}\" as new monster #{dest} to the mod \u{2014} click Save to mod to keep its level and stats");
-                        panel.status_bad = false;
-                    }
-                    Err(e) => panel.new_dialog.error = Some(e),
-                }
-            } else if let Some(dest) = panel.placeholder_rows().first().copied() {
-                let mut err: Option<String> = None;
-                if let Some(base) = panel.base.as_mut() {
-                    if let Err(e) = base.copy_row_into(tpl, dest) {
-                        err = Some(e);
-                    } else {
-                        if let Some(f) = field_by(base, "name") {
-                            let _ = base.set(dest, &f, &Value::Text(format!("\u{e008}{name}")));
-                        }
-                        if let Some(f) = field_by(base, "level") {
-                            let _ = base.set(dest, &f, &Value::Int(level));
-                        }
-                        if let Some(f) = field_by(base, "scale") {
-                            let _ = base.set(dest, &f, &Value::Float(scale));
-                        }
-                    }
-                }
-                if err.is_none() {
-                    let mut cloned_battle = false;
-                    if let Some(battle) = panel.battle.as_mut()
-                        && tpl < battle.row_count() && dest < battle.row_count()
-                            && battle.copy_row_into(tpl, dest).is_ok() {
-                                cloned_battle = true;
-                                for (k, val) in [("hp", hp), ("exp", exp), ("gold", gold)] {
-                                    if let Some(f) = field_by(battle, k) {
-                                        let _ = battle.set(dest, &f, &Value::Int(val));
-                                    }
-                                }
-                            }
-                    let mut cloned_action = false;
-                    let dest_pool_len = panel.action_pools.get(dest).map(|p| p.len()).unwrap_or(0);
-                    if let Some(action) = panel.battle_action.as_mut()
-                        && tpl < action.row_count() && dest < action.row_count() && action.copy_row_into(tpl, dest).is_ok() {
-                            cloned_action = true;
-                            for p in 0..monster_ai::BLOCKS {
-                                for s in 0..6 {
-                                    let f = phase_field(p, s, "slot", 0.0, 255.0);
-                                    let v = int_val(action, dest, &f);
-                                    if v != 0 && (dest_pool_len == 0 || v < 0 || v as usize >= dest_pool_len) {
-                                        let _ = action.set(dest, &f, &Value::Int(0));
-                                    }
-                                }
-                            }
-                        }
-                    panel.record(EditTarget::Multi {
-                        base: true,
-                        battle: cloned_battle,
-                        action: cloned_action,
-                    });
-                    panel.show_placeholders = false;
-                    panel.selected = dest;
-                    panel.scroll_to_selected = true;
-                    panel.draft_for = None;
-                    panel.filter_dirty = true;
-                    panel.new_dialog.open = false;
-                    panel.status = format!("Created \"{name}\" (Enemy #{dest}) — click Save to mod when ready");
-                    panel.status_bad = false;
-                } else {
-                    panel.new_dialog.error = err;
-                }
-            }
-        }
-    }
-
-    // -- Delete Custom Monster Confirmation Modal ----------------------------
-    if app.panels.monsters.delete_dialog.open {
-        let mut open = true;
-        let mut confirm_delete = false;
-        crate::ui::window::AppWindow::modal("monsters_delete", "Delete custom monster")
-            .width(460.0)
-            .show(ui.ctx(), &mut open, |ui| {
-                let panel = &mut app.panels.monsters;
-                let row = panel.delete_dialog.row;
-                let name = panel.delete_dialog.name.clone();
-                let total_rows = panel.base.as_ref().map(|d| d.row_count()).unwrap_or(0);
-                let unsaved = panel.modified_cells() > 0;
-                let retail_n = dqxi_formats::table_extend::RETAIL_MONSTER_COUNT;
-
-                ui.label(
-                    egui::RichText::new(format!("Delete \"{name}\" (Enemy #{row})?"))
-                        .size(14.0)
-                        .strong()
-                        .color(theme::TEXT),
-                );
-                ui.add_space(6.0);
-
-                let detail = if row < retail_n {
-                    format!(
-                        "This monster uses retail placeholder slot #{row}. Deleting it will restore slot #{row} in all five monster tables back to its retail unused placeholder state."
-                    )
-                } else if row + 1 == total_rows {
-                    let next_count = total_rows.saturating_sub(1);
-                    if next_count == retail_n {
-                        format!(
-                            "Removes row #{row} from all five monster tables, restores the retail monster count ({retail_n}) in mod/code/code.bin, and removes the kill-counter guard."
-                        )
-                    } else {
-                        format!(
-                            "Removes row #{row} from all five monster tables and updates mod/code/code.bin to {next_count} monsters (any empty trailing custom slots right before it will also be trimmed)."
-                        )
-                    }
-                } else {
-                    format!(
-                        "Higher custom monsters (#{} and up) still exist, so row #{row} will be cleared into an empty reusable slot without shifting their IDs. Once higher custom monsters are deleted, trailing empty slots shrink away automatically.",
-                        row + 1
-                    )
-                };
-                ui.label(egui::RichText::new(detail).color(theme::TEXT_DIM).size(12.0));
-
-                if unsaved {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("Save or revert unsaved monster edits first: deleting reloads the monster tables.")
-                            .color(theme::WARN)
-                            .size(12.0),
-                    );
-                }
-                if let Some(err) = &panel.delete_dialog.error {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(err).color(theme::ERR).size(12.0));
-                }
-
-                ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add_enabled(!unsaved, theme::danger_button("Delete Monster"))
-                        .on_hover_text("Immediately updates the mod's monster tables and code.bin")
-                        .clicked()
-                    {
-                        confirm_delete = true;
-                    }
-                    if crate::ui::widgets::btn(ui, "Cancel").clicked() {
-                        panel.delete_dialog.open = false;
-                    }
-                });
-            });
-        if !open {
-            app.panels.monsters.delete_dialog.open = false;
-        }
-        if confirm_delete {
-            let panel = &mut app.panels.monsters;
-            let row = panel.delete_dialog.row;
-            let name = panel.delete_dialog.name.clone();
-            match dqxi_formats::table_extend::editor_delete_monster(&dirs.root, row) {
-                Ok(rep) => {
-                    let mode = rep
-                        .get("mode")
-                        .and_then(dqxi_formats::json::Py::as_str)
-                        .unwrap_or("truncated")
-                        .to_string();
-                    let new_rows = rep
-                        .get("monster_rows")
-                        .and_then(dqxi_formats::json::Py::as_int)
-                        .unwrap_or(0);
-                    let trimmed = rep
-                        .get("trimmed_extra")
-                        .and_then(dqxi_formats::json::Py::as_int)
-                        .unwrap_or(0);
-                    crate::data::new_ids::invalidate();
-                    panel.tried_load = false;
-                    panel.ensure_loaded(&dirs);
-                    panel.undo_log.clear();
-                    panel.redo_log.clear();
-                    panel.draft_for = None;
-                    if panel.only_custom && panel.custom_monster_count() == 0 {
-                        panel.only_custom = false;
-                    }
-                    panel.filter_dirty = true;
-                    panel.rebuild_rows();
-                    panel.selected = panel
-                        .rows
-                        .iter()
-                        .copied()
-                        .find(|&r| r >= row)
-                        .or_else(|| panel.rows.last().copied())
-                        .unwrap_or(3);
-                    panel.scroll_to_selected = true;
-                    panel.delete_dialog.open = false;
-                    panel.status = match mode.as_str() {
-                        "truncated" if trimmed > 0 => format!(
-                            "Deleted \"{name}\" (#{row}) and {trimmed} trailing empty slot(s) \u{2014} tables now have {new_rows} monsters"
-                        ),
-                        "truncated" => format!(
-                            "Deleted \"{name}\" (#{row}) \u{2014} tables now have {new_rows} monsters"
-                        ),
-                        "cleared" => format!(
-                            "Deleted \"{name}\" (#{row}) \u{2014} slot cleared without shifting higher custom IDs"
-                        ),
-                        _ => format!("Deleted \"{name}\" \u{2014} restored placeholder slot #{row} to retail"),
-                    };
-                    panel.status_bad = false;
-                }
-                Err(e) => {
-                    panel.delete_dialog.error = Some(e);
-                }
-            }
-        }
-    }
+    dialogs(app, ui);
 
     if app.panels.monsters.import_dialog.open {
-        app.panels.monsters.ensure_import_family_choices();
         let panel = &mut app.panels.monsters;
-        let choices = panel.import_family_choices.as_deref().unwrap_or(&[]);
-        monster_import::show_dialog(ui, &dirs.root, &mut panel.import_dialog, choices, &panel.category_model_bases);
+        monster_import::show_dialog(ui, &dirs.root, &mut panel.import_dialog, &panel.import_choices);
     }
 
     if let Some(tbl) = open_raw {
@@ -3427,6 +3289,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         app.open_model(&code);
     }
 }
+
+/// A monster starts with 80 to 100% of its HP, rounded down but at least 1, and the strike on the map takes at least 1
+/// (docs/reference/ENCOUNTERS.md). The game's lowest is 4.
+const SAFE_HP: i64 = 3;
 
 fn stat_cell(ui: &mut egui::Ui, panel: &mut MonstersPanel, row: usize, label: &str, key: &str, max: i64, tip: &str) {
     let Some(f) = panel.battle.as_ref().and_then(|b| field_by(b, key)) else {
@@ -4433,11 +4299,35 @@ fn cached_tex(
     if let Some(cached) = cache.get(key) {
         return cached.clone();
     }
+    let small = max_dim.is_some();
     let handle = crate::utils::decode_image(path, max_dim)
         .ok()
+        .map(|img| if small { without_margin(path, img) } else { img })
         .map(|img| ctx.load_texture(format!("{prefix}/{key}"), img, egui::TextureOptions::NEAREST));
     cache.insert(key.to_string(), handle.clone());
     handle
+}
+
+/// Small monsters fill a corner of their picture, so a list icon shows only the part with something on it. A picture that
+/// is mostly margin is read again in full size first, or its few pixels would be a smudge.
+fn without_margin(path: &Path, small: egui::ColorImage) -> egui::ColorImage {
+    let share = |img: &egui::ColorImage| used_part(img).map_or(1.0, |r| (r[2] - r[0]).max(r[3] - r[1]) as f32 / img.size[0].max(img.size[1]).max(1) as f32);
+    let img = if share(&small) < 0.6 { crate::utils::decode_image(path, None).unwrap_or(small) } else { small };
+    let Some([x0, y0, x1, y1]) = used_part(&img) else { return img };
+    let (w, h) = (x1 - x0, y1 - y0);
+    let pixels = (y0..y1).flat_map(|y| img.pixels[y * img.size[0] + x0..y * img.size[0] + x1].iter().copied()).collect();
+    egui::ColorImage::new([w, h], pixels)
+}
+
+/// Left, top, right and bottom of what is not see-through.
+fn used_part(img: &egui::ColorImage) -> Option<[usize; 4]> {
+    let mut r: Option<[usize; 4]> = None;
+    for (i, _) in img.pixels.iter().enumerate().filter(|(_, p)| p.a() > 24) {
+        let (x, y) = (i % img.size[0], i / img.size[0]);
+        let b = r.get_or_insert([x, y, x + 1, y + 1]);
+        *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+    }
+    r
 }
 
 fn load_drop_items(root: &Path) -> (Vec<DropItem>, HashMap<u16, usize>) {
@@ -5144,6 +5034,17 @@ fn card(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_icons_have_no_margin() {
+        let mut img = egui::ColorImage::filled([20, 10], egui::Color32::TRANSPARENT);
+        assert_eq!(used_part(&img), None);
+        img.pixels[3 * 20 + 5] = egui::Color32::RED;
+        img.pixels[6 * 20 + 9] = egui::Color32::BLUE;
+        assert_eq!(used_part(&img), Some([5, 3, 10, 7]));
+        let cut = without_margin(Path::new("no such file"), img);
+        assert_eq!((cut.size, cut.pixels[0], cut.pixels[19]), ([5, 4], egui::Color32::RED, egui::Color32::BLUE));
+    }
     use crate::render::mesh::load_obj;
     use crate::utils::Dirs;
 
@@ -5191,6 +5092,35 @@ mod tests {
         assert_eq!(skills.get(799).map(String::as_str), Some("Switch to Phase 7"));
         assert_eq!(skills.get(225).map(String::as_str), Some("Kerplunk Dance"));
         assert_eq!(skills.get(953).map(String::as_str), Some("Skill #953"));
+    }
+
+    /// Every look on offer can really be imported (battle and map model there), is named after monsters, and the
+    /// preselected one belongs to nobody else.
+    #[test]
+    fn import_looks_have_both_models_and_names() {
+        let root = Dirs::detect().root;
+        if !root.join("game_data/romfs/3d/model").is_dir() {
+            return;
+        }
+        let mut panel = MonstersPanel::default();
+        panel.ensure_loaded(&Dirs::at(root.clone()));
+        let slime = (0..panel.base.as_ref().unwrap().row_count()).find(|&r| panel.model_3d_code(r) == "m002a").unwrap();
+        panel.selected = slime;
+        let looks = panel.model_choices(&root);
+        for c in &looks {
+            for kind in ["h", "l"] {
+                assert!(root.join(format!("game_data/romfs/3d/model/{}_{kind}.pack", c.code())).is_file(), "{}", c.code());
+            }
+        }
+        let look = |code: &str| looks.iter().find(|c| c.code() == code);
+        assert!(look("m152a").is_none(), "has no map model");
+        assert!(look("m002a").unwrap().current);
+        assert!(look("m002b").unwrap().users.iter().any(|n| n == "She-slime"), "{:?}", look("m002b"));
+        assert!(look("m002b").unwrap().same_body.iter().any(|n| n == "Metal slime"));
+        panel.open_import_dialog(&root);
+        let d = &panel.import_dialog;
+        assert!(looks.iter().any(|c| c.row == d.family_row && c.variant == d.variant && c.users.is_empty()));
+        assert!(panel.body_colours(&root, slime).iter().any(|(v, t)| *v == 1 && t.contains("She-slime")));
     }
 
     #[test]

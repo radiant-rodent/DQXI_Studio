@@ -173,6 +173,14 @@ pub fn describe(k: &LevelKind) -> String {
 
 /// Readable room name from the level code: "Outdoors 1", "Interior 5", "Campsite", "Area 3" (+ "(version B)").
 pub fn room_name(code: &str, kind: Option<LevelKind>) -> String {
+    // not one of the game's codes, like d020_003a: a level a tool made, which has its own title
+    let digits = |r: std::ops::Range<usize>| code.get(r).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()));
+    if !(digits(1..4) && digits(5..8))
+        && let Some(l) = super::editor::level_label(code)
+        && !l.title.is_empty()
+    {
+        return l.title.rsplit(" \u{b7} ").next().unwrap_or(&l.title).to_string();
+    }
     let n: u32 = code.get(5..8).and_then(|x| x.parse().ok()).unwrap_or(0);
     let is_town = code.starts_with('b');
     let mut name = if kind.is_some_and(|k| k.name == "Camp") || ((300..400).contains(&n) && !code.starts_with('d')) {

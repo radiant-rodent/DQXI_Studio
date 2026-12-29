@@ -140,7 +140,11 @@ mod tests {
         assert!(!kids.is_empty());
         super::kill_tree(c.id());
         c.wait().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        assert!(!super::running().iter().any(|p| kids.contains(&p.0)));
+        // and one to end it; on its own the ping runs far longer
+        let gone = (0..50).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            !super::running().iter().any(|p| kids.contains(&p.0))
+        });
+        assert!(gone);
     }
 }

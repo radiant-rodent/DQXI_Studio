@@ -1501,6 +1501,11 @@ fn save_bank(root: &Path, bank: Bank, texts: Vec<(usize, String)>, mod_dir: Opti
         built = patch_conditions(&built, &edits)?;
         lines.push(format!("applied {} conversation condition edit(s)", edits.len()));
     }
+    if bank.key.ends_with("/shop_msg") && crate::shop_talk::is_bank(&built) {
+        // own sets of shop lines are only in the mod
+        let flat = bank.key.contains("_2d");
+        built = crate::shop_talk::keep(built, crate::shop_talk::bank(root, flat).ok().as_deref())?;
+    }
     let out = edit_path(root, &bank.key);
     mkparent(&out)?;
     std::fs::write(&out, &built).map_err(|e| e.to_string())?;

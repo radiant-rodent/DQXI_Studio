@@ -428,28 +428,11 @@ fn show_left_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let total_bytes = data.textures.total_bytes;
     let shown_bytes: u64 = p.list.iter().map(|&i| data.textures.items[i].size).sum();
 
-    asset_chrome::category_card_frame().show(ui, |ui| {
-        ui.label(egui::RichText::new("Library Stats").size(11.5).strong().color(theme::TEXT_DIM));
-        ui.add_space(3.0);
-        asset_chrome::kv_grid(
-            ui,
-            "tex_left_stats",
-            &[
-                ("showing", format!("{} / {}", human_count(p.list.len()), human_count(total_all))),
-                ("shown size", human_size(shown_bytes)),
-                ("library", human_size(total_bytes)),
-                ("cached", format!("{} decoded", human_count(app.thumbs.ready))),
-                ("pending", format!("{} queued", human_count(app.thumbs.queued))),
-            ],
-        );
-        if let Some(err) = app.thumbs.failures.values().next() {
-            ui.add_space(3.0);
-            ui.colored_label(
-                theme::WARN,
-                format!("Thumb error: {}", crate::utils::elide(err, 60)),
-            );
-        }
-    });
+    ui.label(theme::faint_label(format!("{} of {} textures", human_count(p.list.len()), human_count(total_all))))
+        .on_hover_text(format!("{} of {} on disk", human_size(shown_bytes), human_size(total_bytes)));
+    if let Some(err) = app.thumbs.failures.values().next() {
+        ui.colored_label(theme::WARN, format!("A picture could not be read: {}", crate::utils::elide(err, 60)));
+    }
 
     if app.thumbs.is_pending() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
@@ -457,7 +440,7 @@ fn show_left_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
     ui.add_space(6.0);
     ui.label(theme::faint_label(
-        "Thumbnails decode on worker threads and persist to cache. Arrow keys or PageUp/Down navigate the grid.",
+        "Arrow keys and Page Up / Down move through the pictures.",
     ));
 }
 

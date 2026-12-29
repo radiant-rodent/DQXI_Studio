@@ -1,5 +1,5 @@
 //! In-editor project tour: a small window that walks through the sections in order, switching
-//! the editor to each one as it explains it. Started from the "Tour" button in the top bar, or
+//! the editor to each one as it explains it. Started from Help > Tour, or
 //! on launch with `DQXI_TOUR=1`. The long-form version is docs/reference/PROJECT_TOUR.md.
 
 use eframe::egui;
@@ -17,77 +17,97 @@ pub const STEPS: &[Step] = &[
     Step {
         section: Section::Overview,
         title: "Welcome to DQXI Studio",
-        body: "This editor opens every part of Dragon Quest XI (3DS): assets, tables, text, scripts \
-               and the native code. Edits are staged in mod/ and never touch original/. This tour \
-               takes about two minutes; each step switches the editor to the section it describes.",
-    },
-    Step {
-        section: Section::Search,
-        title: "Search everything",
-        body: "One box finds textures, models, layouts, scripts, table rows, dialogue lines and \
-               functions by name or address. Ctrl+F jumps here from anywhere.",
-    },
-    Step {
-        section: Section::Items,
-        title: "Item editor & creator",
-        body: "Browse, filter and edit every consumable, weapon, armour and key item, hop between \
-               forge tiers (+0..+3), and create new items in unused placeholder slots.",
-    },
-    Step {
-        section: Section::Monsters,
-        title: "Monster editor & creator",
-        body: "Edit monster identity, level, scale and all 32 resistance slots together, jump to \
-               the 3D model, and clone monsters into unused placeholder slots.",
-    },
-    Step {
-        section: Section::Tables,
-        title: "Game data tables",
-        body: "Items, monsters, spells and shops with typed fields. Names and descriptions are \
-               editable, every change can be undone, and \"Add entry\" turns a placeholder row \
-               into a new item. The item table cannot grow past 0xB3B rows (the code checks it).",
-    },
-    Step {
-        section: Section::Dialogues,
-        title: "Text and dialogue",
-        body: "Edit the lines the game shows. The preview measures them with the game's own font \
-               against the real text box and warns about missing glyphs and overflowing lines.",
-    },
-    Step {
-        section: Section::Layouts,
-        title: "Menus and HUD layouts",
-        body: "BFLYT screens drawn the way the game draws them: textures, window frames and text in \
-               the game font on the 400x240 / 320x240 screens. Move, resize, retext or add panes.",
-    },
-    Step {
-        section: Section::Textures,
-        title: "Textures, models and audio",
-        body: "Browse and replace assets. Replacements are converted to the game's formats, \
-               validated and staged in mod/romfs. Models and audio work the same way.",
-    },
-    Step {
-        section: Section::Scripts,
-        title: "Squirrel scripts",
-        body: "Event and game-logic scripts, decompiled to readable source. Edit, compile and pack \
-               them back; unchanged functions are kept byte for byte.",
-    },
-    Step {
-        section: Section::Code,
-        title: "Native code",
-        body: "All 18,787 ARM functions as readable C with names and summaries. Names starting with \
-               maybe_ are still guesses. The rebuilt code is checked to match the original exactly.",
+        body: "This editor changes Dragon Quest XI for the 3DS: places, characters, items, monsters, text, pictures and more. Saving puts your changes into your mod; the original game is never touched. The tour opens each page as it explains it.",
     },
     Step {
         section: Section::Editor,
-        title: "The level editor",
-        body: "Open a field map in 3D, select objects, move them and save. The Editor section holds \
-               the level-editor project for the open map.",
+        title: "Places",
+        body: "Open a town, a dungeon or a field, pick people, chests and exits, move them and change what they say. Music and battles belong to the level too. Press 3D or 2D to switch between the two versions of a place.",
+    },
+    Step {
+        section: Section::Items,
+        title: "Items and equipment",
+        body: "Names, descriptions, prices, icons and what every item does. \"+ New Item\" makes one of your own.",
+    },
+    Step {
+        section: Section::Shops,
+        title: "Shops",
+        body: "What every shop sells, its prices and what the shopkeeper says.",
+    },
+    Step {
+        section: Section::Skills,
+        title: "Skills and spells",
+        body: "The skill boards as the game shows them: what each tile teaches, what it costs, its name and description, and who learns which spell at which level.",
+    },
+    Step {
+        section: Section::Monsters,
+        title: "Monsters",
+        body: "Stats, weaknesses, rewards and how a monster fights. You can make new ones as well.",
+    },
+    Step {
+        section: Section::Quests,
+        title: "Quests",
+        body: "What the player has to do, the reward and who gives the quest.",
+    },
+    Step {
+        section: Section::Recipes,
+        title: "Recipes",
+        body: "What can be forged, from what, and in which recipe book it is.",
+    },
+    Step {
+        section: Section::Titles,
+        title: "Titles",
+        body: "The accolades the game hands out and the titles of the party members.",
+    },
+    Step {
+        section: Section::Dialogues,
+        title: "Dialogue",
+        body: "Every line of the game in its own talk window. Lines that do not fit are marked.",
+    },
+    Step {
+        section: Section::Tables,
+        title: "All tables",
+        body: "The lists the game is made of, for everything that has no page of its own.",
+    },
+    Step {
+        section: Section::Textures,
+        title: "Pictures",
+        body: "Look at every picture of the game and put your own in its place.",
+    },
+    Step {
+        section: Section::Models,
+        title: "3D models",
+        body: "Characters, monsters and objects. Open them in Blender, change them and bring them back.",
+    },
+    Step {
+        section: Section::Audio,
+        title: "Music and sound",
+        body: "Listen to every track and swap one for your own.",
+    },
+    Step {
+        section: Section::Layouts,
+        title: "Menus",
+        body: "The menus and windows of both screens. Move, resize or reword their parts.",
+    },
+    Step {
+        section: Section::Scripts,
+        title: "Scripts",
+        body: "The scripts that run the story and its events, as readable text. For people who like to program.",
+    },
+    Step {
+        section: Section::Code,
+        title: "Game code",
+        body: "The program of the game in readable form. You need it only for changes that no other page can make.",
+    },
+    Step {
+        section: Section::Search,
+        title: "Find anything",
+        body: "Looks through names, dialogue and files of the whole game at once. Ctrl+F opens it from anywhere.",
     },
     Step {
         section: Section::Playtest,
-        title: "Export & Play",
-        body: "Build your mod as a Luma LayeredFS folder, a rebuilt .3ds or an installable CIA, and \
-               boot it in the bundled emulator. The Play button in the top bar does this in one \
-               click. Exports are built to run on a real 3DS/2DS (CIA needs custom firmware).",
+        title: "Play and export",
+        body: "Play starts the game with your mod; with a level open it starts right there. Export builds the mod for a real 3DS or 2DS.",
     },
 ];
 
@@ -95,21 +115,27 @@ pub const STEPS: &[Step] = &[
 pub struct Tour {
     /// Index into STEPS while the tour is open.
     pub step: Option<usize>,
+    /// The step whose page was opened: after that the user is free to look at another one.
+    pub opened: Option<usize>,
 }
 
 impl Tour {
     pub fn start(&mut self) {
         self.step = Some(0);
+        self.opened = None;
     }
 
     /// Draws the tour window and moves the editor to the current step's section.
     pub fn show(&mut self, ctx: &egui::Context, section: &mut Section) {
         let Some(i) = self.step else { return };
         let step = &STEPS[i.min(STEPS.len() - 1)];
-        *section = step.section;
+        if self.opened != Some(i) {
+            self.opened = Some(i);
+            *section = step.section;
+        }
         let mut open = true;
         let mut next = Some(i);
-        crate::ui::window::AppWindow::floating("project_tour", "Project tour")
+        crate::ui::window::AppWindow::floating("project_tour", "Tour")
             .subtitle(format!("Step {} of {}", i + 1, STEPS.len()))
             .width(380.0)
             .order(egui::Order::Foreground)
@@ -142,6 +168,23 @@ impl Tour {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_opens_its_page_once() {
+        let (ctx, mut tour, mut section) = (egui::Context::default(), Tour::default(), Section::Items);
+        tour.start();
+        let draw = |tour: &mut Tour, section: &mut Section| {
+            ctx.run_ui(Default::default(), |ui| tour.show(&ui.ctx().clone(), section)).textures_delta.clear();
+        };
+        draw(&mut tour, &mut section);
+        assert_eq!(section, STEPS[0].section);
+        section = Section::Playtest; // the user clicks another page
+        draw(&mut tour, &mut section);
+        assert_eq!(section, Section::Playtest);
+        tour.step = Some(1);
+        draw(&mut tour, &mut section);
+        assert_eq!(section, STEPS[1].section);
+    }
 
     #[test]
     fn every_section_with_content_is_in_the_tour_once() {

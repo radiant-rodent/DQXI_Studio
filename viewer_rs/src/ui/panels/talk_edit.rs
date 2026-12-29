@@ -40,11 +40,11 @@ pub fn ensure_loaded(app: &mut ViewerApp, region1: i32) {
     }
 }
 
-fn new_line(text: &str) -> Value {
+pub(super) fn new_line(text: &str) -> Value {
     json!({"speaker": "", "text": text, "kind": 0, "b8": 0, "b9": 255, "b11": 0, "child_n": 0, "child": "", "tail": 0})
 }
 
-fn new_talk() -> Value {
+pub(super) fn new_talk() -> Value {
     json!({"group": 0, "min": 0, "time": 15, "first": 0, "redirect": 0x4000_FFFFu32,
            "variants": [{"label": null, "lines": [new_line("\u{300c}\u{2026}\u{2026}\u{3002}")]}]})
 }
@@ -76,6 +76,33 @@ pub fn start(app: &mut ViewerApp, region1: i32, id: i64, character: &Value) -> R
     }
     app.panels.editor.talk_custom.insert((region1, id), Custom { model, saved: None });
     Ok(())
+}
+
+/// The rewritten characters of an area as they are in the mod.
+pub(super) fn saved_models(app: &ViewerApp, region1: i32) -> serde_json::Map<String, Value> {
+    app.panels.editor.talk_custom.iter().filter(|((r, _), _)| *r == region1).filter_map(|((_, c), t)| Some((c.to_string(), t.saved.clone()?))).collect()
+}
+
+/// Rewrites these characters of an area in the mod.
+pub(super) fn write_models(root: &std::path::Path, region1: i32, models: serde_json::Map<String, Value>) -> Result<(), String> {
+    let file = root.join("build").join(format!("npc_structure_edits_r{region1:03}.json"));
+    let _ = std::fs::create_dir_all(root.join("build"));
+    std::fs::write(&file, serde_json::to_vec(&Value::Object(models)).unwrap_or_default()).map_err(|e| format!("{}: {e}", file.display()))?;
+    let args = ["set-structure".into(), "--region".into(), region1.to_string(), "--json".into(), file.to_string_lossy().into_owned()];
+    let out = dqxi_formats::tools::run(root, "tools.npc_talk", &args, None);
+    if out.code == 0 { Ok(()) } else { Err(format!("The talk could not be written: {}", out.stderr.lines().last().unwrap_or("").trim())) }
+}
+
+/// Reads an area's rewritten characters again. What is not saved stays.
+pub(super) fn forget(app: &mut ViewerApp, region1: i32) {
+    let p = &mut app.panels.editor;
+    let open: Vec<_> = p.talk_custom.iter().filter(|((r, _), t)| *r == region1 && t.saved.as_ref() != Some(&t.model)).map(|(k, t)| (*k, t.model.clone())).collect();
+    p.talk_custom.retain(|(r, _), _| *r != region1);
+    p.talk_custom_loaded.remove(&region1);
+    ensure_loaded(app, region1);
+    for (k, model) in open {
+        app.panels.editor.talk_custom.entry(k).or_default().model = model;
+    }
 }
 
 /// Writes the region's custom structures and rebuilds the bank into the mod.
@@ -251,6 +278,21 @@ pub fn section(app: &mut ViewerApp, ui: &mut egui::Ui, talks: &Value, region: i3
                     egui::Frame::new().fill(theme::BG_INPUT).corner_radius(4.0).inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let line = model["talks"][t]["variants"][v]["lines"][k].clone();
+                        if let Some((what, _)) = line["b8"].as_u64().and_then(super::service_talk::marker_name) {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(format!("Opens {what}")).color(theme::INFO).strong());
+                                if crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::ArrowUp, k > 0, "Move up").clicked() {
+                                    ops.push(Op::MoveLine(t, v, k, true));
+                                }
+                                if crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::ArrowDown, k + 1 < line_count, "Move down").clicked() {
+                                    ops.push(Op::MoveLine(t, v, k, false));
+                                }
+                                if crate::ui::widgets::btn_danger_small(ui, "Delete").clicked() {
+                                    ops.push(Op::DelLine(t, v, k));
+                                }
+                            });
+                            return;
+                        }
                         let mut speaker = line["speaker"].as_str().unwrap_or("").to_string();
                         let mut text = line["text"].as_str().unwrap_or("").to_string();
                         let mut kind = line["kind"].as_u64().unwrap_or(0);

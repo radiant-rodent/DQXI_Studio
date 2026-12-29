@@ -588,10 +588,21 @@ fn set_new_transform(root: &Path, level: &Level, raw: &[u8], op: &Py) -> R<Vec<u
     Ok(out)
 }
 
+/// A 3D level file of the game with one layer and nothing in it.
+fn bare_layer(root: &Path) -> R<Vec<u8>> {
+    let path = root.join("game_data/packs/level3d/x004_001a/level3d.bxon");
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// `apply_ops`: duplicate / delete / import operations in order (offsets of the original file). Returns the new bytes
 /// and, per operation, where its new data starts.
 pub fn apply_ops(root: &Path, raw: &[u8], ops: &[Py]) -> R<(Vec<u8>, Vec<Py>)> {
     let mut level = Level::new(raw)?;
+    // 180 levels have a 3D file without any layer, so there is nothing to put a first object into
+    let imports = ops.iter().any(|o| o.get("op").and_then(|k| k.as_str()) == Some("import") && o.get("pack").and_then(|p| p.as_str()).is_none_or(|p| p == "level3d"));
+    if imports && raw.get(12..24) == Some(b"Level3DBin\0\0") && !crate::start_here::has_layer(&level) {
+        level = Level::new(&bare_layer(root)?)?;
+    }
     let mut results = vec![];
     for op in ops {
         let kind = op.get("op").and_then(|k| k.as_str()).ok_or("KeyError: 'op'")?.to_string();

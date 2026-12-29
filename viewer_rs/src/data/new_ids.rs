@@ -133,29 +133,41 @@ pub fn table_path(root: &Path, rel: &str) -> PathBuf {
         .or_else(|| norm.strip_suffix(".bxon"))
         .unwrap_or(&norm);
     let retail = root.join("game_data").join("packs").join(key).with_extension("bxon");
+    let Some((folder, _)) = key.rsplit_once('/') else { return retail };
+    let pack = format!("{folder}.pack");
+    let file = root.join("mod").join("romfs").join(&pack);
+    let Ok(meta) = std::fs::metadata(&file) else { return retail };
+    let now = (meta.len(), stamp(&file));
+    // the pack was changed by something else than a save: take its tables over, once for each state of the pack
+    if !is_current(root, &pack, now) {
+        static TRIED: Mutex<Vec<(PathBuf, (u64, u128))>> = Mutex::new(Vec::new());
+        let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        if !tried.contains(&(file.clone(), now)) {
+            if let Err(e) = dqxi_formats::modfs::renew_tables(root, &pack) {
+                eprintln!("{pack}: {e}");
+            }
+            tried.retain(|(f, _)| *f != file);
+            tried.push((file.clone(), now));
+        }
+    }
     let mirror = root.join("build").join("mod_tables").join(key).with_extension("bxon");
-    if !mirror.is_file() {
-        return retail;
-    }
-    let Some(index) = std::fs::read_to_string(root.join("build/mod_tables/index.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-    else {
-        return retail;
-    };
-    let Some(entry) = index.get(key) else { return retail };
-    let Some(pack) = entry.get("pack").and_then(|v| v.as_str()) else { return retail };
-    let Ok(meta) = std::fs::metadata(root.join("mod").join("romfs").join(pack)) else { return retail };
-    let size_ok = entry.get("size").and_then(|v| v.as_u64()) == Some(meta.len());
-    let time_ok = entry
-        .get("mtime_ns")
-        .and_then(|v| v.as_u64())
-        .is_some_and(|ns| ns as u128 == stamp(&root.join("mod").join("romfs").join(pack)));
-    if size_ok && time_ok {
-        mirror
-    } else {
-        retail
-    }
+    let same = |e: &serde_json::Value| fits(e, &pack, std::fs::metadata(&file).map_or(0, |m| m.len()), stamp(&file));
+    if mirror.is_file() && index(root).get(key).is_some_and(same) { mirror } else { retail }
+}
+
+fn index(root: &Path) -> serde_json::Value {
+    std::fs::read_to_string(root.join("build/mod_tables/index.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn fits(entry: &serde_json::Value, pack: &str, size: u64, time: u128) -> bool {
+    entry["pack"] == pack && entry["size"].as_u64() == Some(size) && entry["mtime_ns"].as_u64().is_some_and(|ns| u128::from(ns) == time)
+}
+
+/// The copies of a pack's tables are from the pack as it is now.
+fn is_current(root: &Path, pack: &str, now: (u64, u128)) -> bool {
+    let all = index(root);
+    let mut of = all.as_object().into_iter().flatten().map(|(_, e)| e).filter(|e| e["pack"] == pack).peekable();
+    of.peek().is_some() && of.all(|e| fits(e, pack, now.0, now.1))
 }
 
 #[cfg(test)]
@@ -164,7 +176,7 @@ mod tests {
 
     #[test]
     fn retail_without_mirror() {
-        let root = std::env::temp_dir().join("dqxi_new_ids_test");
+        let root = std::env::temp_dir().join(format!("dqxi_new_ids_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("build/mod_tables/syscmn")).unwrap();
         std::fs::create_dir_all(root.join("mod/romfs")).unwrap();
@@ -183,6 +195,40 @@ mod tests {
         std::fs::write(root.join("mod/romfs/syscmn.pack"), b"other").unwrap();
         assert!(table_path(&root, "syscmn/item").starts_with(root.join("game_data")));
         assert!(table_path(&root, "syscmn/item.json").starts_with(root.join("game_data")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A pack put into the mod by hand: its edits show, and another save does not go back to the game's table.
+    #[test]
+    fn a_pack_changed_from_outside_is_read_again() {
+        let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("../game_data");
+        let Ok(pack) = std::fs::read(game.join("romfs/gamecmn.pack")) else { return };
+        let root = std::env::temp_dir().join(format!("dqxi_outside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["game_data/romfs", "game_data/packs/gamecmn", "mod/romfs"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let (skills, spells) = (std::fs::read(game.join("packs/gamecmn/skill_param.bxon")).unwrap(), std::fs::read(game.join("packs/gamecmn/spell.bxon")).unwrap());
+        std::fs::write(root.join("game_data/romfs/gamecmn.pack"), &pack).unwrap();
+        let with = |pack: &[u8], member: &str, table: &[u8], at: usize, v: u8| {
+            let mut t = table.to_vec();
+            t[at] = v;
+            (dqxi_formats::pack::rebuild(pack, member, &t).unwrap(), t)
+        };
+        let read = |rel: &str| std::fs::read(table_path(&root, rel)).ok();
+        let file = root.join("mod/romfs/gamecmn.pack");
+        // never saved by Studio
+        let (one, first) = with(&pack, "skill_param.bxon", &skills, 0x2C + 660, 7);
+        std::fs::write(&file, &one).unwrap();
+        assert_eq!(read("gamecmn/skill_param.json"), Some(first.clone()));
+        assert!(table_path(&root, "gamecmn/spell").starts_with(root.join("game_data")), "the same as in the game");
+        // changed again, in another table too
+        let (two, second) = with(&one, "spell.bxon", &spells, 0x2C + 238, 9);
+        std::fs::write(&file, &two).unwrap();
+        assert_eq!((read("gamecmn/skill_param"), read("gamecmn/spell")), (Some(first), Some(second)));
+        // back to the game's
+        std::fs::write(&file, &pack).unwrap();
+        assert_eq!((read("gamecmn/skill_param"), read("gamecmn/spell")), (Some(skills), Some(spells)));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
