@@ -2,6 +2,8 @@
 
 Mod **Dragon Quest XI (3DS)**: edit items, dialogue, levels, monsters and more, test in an emulator, then play it on a real 3DS.
 
+[![Watch the DQXI Studio trailer](https://img.youtube.com/vi/9QU90wqHYDM/maxresdefault.jpg)](https://www.youtube.com/watch?v=9QU90wqHYDM)
+
 ![DQXI Studio level editor](docs/images/editor.png)
 
 > You need your own legally dumped copy of the game. No game data is included here.
