@@ -1,6 +1,7 @@
 //! Model library browser, 3D GPU viewport with skeletal animation & expressions,
 //! materials inspector, Blender launcher, and BCH replace/import workflows.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -965,12 +966,12 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         ui.add_space(3.0);
                         ui.horizontal_wrapped(|ui| {
                             if crate::ui::widgets::btn(ui, "Copy OBJ path").clicked() {
-                                ui.ctx().copy_text(model.obj.to_string_lossy().into_owned());
+                                ui.ctx().copy_text(model.obj.shown());
                                 app.status = "copied OBJ path".into();
                             }
                             if let Some(bch) = source_bch(&root, &model.rel_dir, &model.name)
                                 && crate::ui::widgets::btn(ui, "Copy BCH path").clicked() {
-                                    ui.ctx().copy_text(bch.to_string_lossy().into_owned());
+                                    ui.ctx().copy_text(bch.shown());
                                     app.status = "copied source BCH path".into();
                                 }
                         });
@@ -1124,7 +1125,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     ];
                                     let o = dqxi_formats::tools::run(&root, "model_import", &args, None);
                                     app.status = if o.code == 0 {
-                                        format!("Imported into {} (stage via tools/new_map.py)", out.display())
+                                        format!("Imported into {} (stage via tools/new_map.py)", out.shown())
                                     } else {
                                         format!("Import failed: {}", o.stderr.lines().last().unwrap_or(""))
                                     };

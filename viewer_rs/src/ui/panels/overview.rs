@@ -1,5 +1,6 @@
 //! Overview dashboard.
 
+use dqxi_formats::paths::Shown;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -300,7 +301,7 @@ fn advanced(app: &mut ViewerApp, ui: &mut egui::Ui) {
             "dialogue database",
             if app.dirs.dialogue_db.exists() { "found".into() } else { "missing".into() },
         ));
-        rows.push(("project root", app.dirs.root.to_string_lossy().into_owned()));
+        rows.push(("project root", app.dirs.root.shown()));
         app.panels.overview.state_rows_cache = Some(rows);
     }
     let state_rows: Vec<(&str, String)> = app

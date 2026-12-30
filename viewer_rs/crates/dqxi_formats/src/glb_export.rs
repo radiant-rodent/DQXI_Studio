@@ -7,6 +7,7 @@
 //! the matching glb primitive (same triangles, found by comparing corner positions): the primitive is un-welded to
 //! one vertex per corner and gets the composite as its base colour.
 
+use crate::paths::Shown;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -125,7 +126,7 @@ pub fn export(root: &Path, stem: &str, o: &Options) -> Result<(PathBuf, Vec<Stri
     let compat = json::load_file(&compat_path)?;
     let packs = root.join("game_data").join("packs");
     let out_dir = o.out.clone().unwrap_or_else(|| root.join("game_assets").join("blender"));
-    fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.shown()))?;
     let empty = Py::dict();
     let sets = compat
         .get("models")
@@ -178,10 +179,10 @@ pub fn export(root: &Path, stem: &str, o: &Options) -> Result<(PathBuf, Vec<Stri
     }
     let out = out_dir.join(format!("{stem}.glb"));
     let bch = model_bch(&packs, stem)?;
-    let data = fs::read(&bch).map_err(|e| format!("{}: {e}", bch.display()))?;
+    let data = fs::read(&bch).map_err(|e| format!("{}: {e}", bch.shown()))?;
     let (glb, summary) = crate::glb_write::build(&data, stem, &clips, o.outlines).map_err(|e| format!("{stem}: {e}"))?;
-    fs::write(&out, glb).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut notes = vec![format!("{summary} -> {}", out.display())];
+    fs::write(&out, glb).map_err(|e| format!("{}: {e}", out.shown()))?;
+    let mut notes = vec![format!("{summary} -> {}", out.shown())];
     match face_composite(root, &out) {
         Ok(face) if !face.is_empty() => notes.push(face),
         Ok(_) => {}
@@ -314,7 +315,7 @@ pub fn face_composite(root: &Path, glb: &Path) -> Result<String, String> {
     let stem = glb.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let Some(src) = rglob_named(&root.join("game_assets").join("models"), &format!("{stem}.gltf")) else { return Ok(String::new()) };
     let sg = json::load_file(&src)?;
-    let sblob = fs::read(src.with_extension("bin")).map_err(|e| format!("{}: {e}", src.display()))?;
+    let sblob = fs::read(src.with_extension("bin")).map_err(|e| format!("{}: {e}", src.shown()))?;
     let src_dir = src.parent().unwrap_or(Path::new(".")).to_path_buf();
     let list = |v: &Py, k: &str| -> Vec<Py> { v.get(k).and_then(Py::as_list).map(<[Py]>::to_vec).unwrap_or_default() };
     // model-export primitives whose material samples a *_composite image
@@ -337,7 +338,7 @@ pub fn face_composite(root: &Path, glb: &Path) -> Result<String, String> {
         return Ok(String::new());
     }
 
-    let d = fs::read(glb).map_err(|e| format!("{}: {e}", glb.display()))?;
+    let d = fs::read(glb).map_err(|e| format!("{}: {e}", glb.shown()))?;
     let u32at = |o: usize| -> Result<usize, String> { Ok(u32::from_le_bytes(d.get(o..o + 4).ok_or("short glb")?.try_into().unwrap()) as usize) };
     let jlen = u32at(12)?;
     let g = json::loads(std::str::from_utf8(d.get(20..20 + jlen).ok_or("short glb")?).map_err(|e| e.to_string())?)?;
@@ -460,7 +461,7 @@ pub fn face_composite(root: &Path, glb: &Path) -> Result<String, String> {
     out.extend_from_slice(&(blob.len() as u32).to_le_bytes());
     out.extend_from_slice(b"BIN\0");
     out.extend_from_slice(&blob);
-    fs::write(glb, out).map_err(|e| format!("{}: {e}", glb.display()))?;
+    fs::write(glb, out).map_err(|e| format!("{}: {e}", glb.shown()))?;
     Ok(format!("baked face composite on {}", done.join(", ")))
 }
 

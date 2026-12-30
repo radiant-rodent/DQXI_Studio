@@ -2,6 +2,7 @@
 //! code references for every extracted BFLYT layout and BFLAN animation. The port of
 //! `tools/build_layout_catalog.py` (byte-identical output).
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -653,7 +654,7 @@ pub fn build(root: &Path) -> Result<String, String> {
     doc.set("format", "dqxi-layout-catalog-v1").set("count", n).set("entries", Py::Dict(out));
     let text = dumps_tight(&doc, false);
     let path = layouts.join("layout_catalog.json");
-    fs::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    fs::write(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.shown()))?;
     Ok(format!("game_assets/layouts/layout_catalog.json: {n} entries ({:.1} KB)", text.len() as f64 / 1024.0))
 }
 

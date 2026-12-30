@@ -1,6 +1,7 @@
 //! Saving a table that several pages may have open. Each page works on its own copy, read at different times, so a save
 //! puts only what that page changed into the table the mod has now; what another page saved stays.
 
+use dqxi_formats::paths::Shown;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -107,9 +108,9 @@ impl TableSave {
     pub fn write_copy(&self, root: &Path) -> Result<(), String> {
         let out = self.copy_path(root);
         if let Some(dir) = out.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+            std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.shown()))?;
         }
-        std::fs::write(&out, &self.bytes).map_err(|e| format!("Cannot write {}: {e}", out.display()))
+        std::fs::write(&out, &self.bytes).map_err(|e| format!("Cannot write {}: {e}", out.shown()))
     }
 
     /// Rebuilds the pack in `mod/romfs`; the copy becomes the table as it is in the mod.
@@ -118,7 +119,7 @@ impl TableSave {
         let merge = self.merge;
         let line = dqxi_formats::modfs::save_mod_with(root, &self.rel, None, |cur| {
             let table = merge(cur)?;
-            std::fs::write(&out, &table).map_err(|e| format!("Cannot write {}: {e}", out.display()))?;
+            std::fs::write(&out, &table).map_err(|e| format!("Cannot write {}: {e}", out.shown()))?;
             Ok(table)
         })?;
         *self.saved.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.bytes);

@@ -4,6 +4,7 @@
 //! CTAs (`Play`, `Save to mod`) and precision controls (`Snap`) with **Soft
 //! Minimal** (`6-7px` corners, quiet borderless fills) for everything else.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::theme;
@@ -288,14 +289,58 @@ pub fn btn_primary(ui: &mut egui::Ui, label: &str, icon: Option<Icon>, badge: Op
 }
 
 /// The plain button of the app (replaces `ui.button`): secondary style, standard height.
-/// Opens a file with the program Windows uses for it.
+/// Opens a file with the program Windows uses for it. One that is not there: the closest folder above it.
 pub fn open_file(path: &std::path::Path) {
-    open_in_browser(&path.to_string_lossy().replace('/', "\\"));
+    show_path(there(path), false);
+}
+
+/// Opens a folder in the file manager. One that is not there yet: the closest one above it.
+pub fn open_folder(path: &std::path::Path) {
+    show_path(there(path), false);
+}
+
+/// Opens the folder of a file with the file selected.
+pub fn reveal_file(path: &std::path::Path) {
+    if path.exists() { show_path(path, true) } else { open_folder(path) }
+}
+
+fn there(path: &std::path::Path) -> &std::path::Path {
+    path.ancestors().find(|p| p.exists()).unwrap_or(path)
+}
+
+/// What Explorer is started with. It takes a `/` for the start of an option and then shows the user's documents
+/// instead, and splits at a comma outside of quotes.
+#[cfg(any(windows, test))]
+fn explorer_args(path: &std::path::Path, select: bool) -> String {
+    format!("{}\"{}\"", if select { "/select," } else { "" }, path.shown())
+}
+
+fn show_path(path: &std::path::Path, select: bool) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    let path = &std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer").raw_arg(explorer_args(path, select)).spawn();
+    }
+    #[cfg(not(windows))]
+    start(&if select { path.parent().unwrap_or(path) } else { path }.to_string_lossy());
 }
 
 /// Opens a web page in the user's default browser. eframe is built without its link feature, so
 /// `ctx.open_url` does nothing; this hands the URL to the OS instead.
 pub fn open_in_browser(url: &str) {
+    // Explorer shows the user's documents for a folder written with `/`
+    if is_page(url) { start(url) } else { open_folder(url.as_ref()) }
+}
+
+fn is_page(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn start(url: &str) {
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(url).spawn();
     #[cfg(target_os = "macos")]
@@ -1163,4 +1208,58 @@ pub fn tool_section<R>(
         .inner;
     ui.add_space(4.0);
     Some(out)
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn explorer_gets_a_path_it_can_read() {
+        let p = Path::new("C:\\Data\\DQXI Studio\\projects/60 FPS\\out");
+        assert_eq!(explorer_args(p, false), "\"C:\\Data\\DQXI Studio\\projects\\60 FPS\\out\"");
+        assert_eq!(explorer_args(p, true), "/select,\"C:\\Data\\DQXI Studio\\projects\\60 FPS\\out\"");
+    }
+
+    /// No page opens a folder as if it were a web page (Explorer then shows the documents) or shows a path with both slashes.
+    #[test]
+    fn every_page_uses_the_shared_helpers() {
+        fn look(dir: &Path, bad: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    look(&p, bad);
+                    continue;
+                }
+                if p.ends_with("widgets.rs") {
+                    continue;
+                }
+                for (i, l) in std::fs::read_to_string(&p).unwrap_or_default().lines().enumerate() {
+                    let path_shown = l.contains(".display()") && !p.ends_with("tables.rs") && !p.ends_with("recovery_tests.rs");
+                    let as_page = l.contains("open_in_browser(") && (l.contains("lossy") || l.contains("join("));
+                    if path_shown || as_page || l.contains("Command::new(\"explorer") {
+                        bad.push(format!("{}:{}: {}", p.shown(), i + 1, l.trim()));
+                    }
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        look(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        assert!(is_page("https://example.org") && !is_page("C:\\Data/out"));
+    }
+
+    #[test]
+    fn a_shown_path_has_one_kind_of_slash() {
+        let p = Path::new("C:\\Data\\projects\\60 FPS").join("build/share").join("60 FPS.zip");
+        assert_eq!(p.shown(), "C:\\Data\\projects\\60 FPS\\build\\share\\60 FPS.zip");
+    }
+
+    #[test]
+    fn a_folder_that_is_not_there_yet_opens_the_one_above() {
+        let here = std::env::temp_dir();
+        assert_eq!(there(&here), here);
+        assert_eq!(there(&here.join("dqxi_not_there/out")), here);
+    }
 }

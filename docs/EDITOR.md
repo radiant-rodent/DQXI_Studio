@@ -83,8 +83,14 @@ Every table opens with readable names instead of raw ids. **Save to mod** writes
 
 - **Dialogues.** All text banks, with the in-game text box preview.
 - **Scripts.** The decompiled Squirrel scripts. Edit and save; the editor recompiles them.
-- **Engine Code.** The decompiled C for every function of the executable, with names and
-  comments. On the English patch, the functions it changes are marked.
+- **Engine Code.** Every function of the executable as readable C, with names and comments. The C is made on
+  your computer when you open a function, from the game as your mod has it now. Ctrl+click a name to go to it,
+  Alt+F7 to see who calls it. Functions a translation changes are marked.
+  - **Prepare all** (optional) makes the C of the whole game at once. You need it only to search the C of
+    all functions and to see where a variable is used. The window says how long it takes on your computer
+    and how much space it needs before anything starts; around a minute and 16 MB on a fast one. You can
+    go on working, stop it, continue later, and delete the result.
+  - **What a mod changes:** "Show changes" compares each changed function before and after, as C or as assembly.
 
 ## Game versions
 
@@ -122,7 +128,9 @@ the game version is switched and updated in the main project. The drive has to u
 ## Changes, other mods, sharing
 
 - **File > See my changes** lists what the mod changes by what it is: levels, monsters, items, characters, chests. Open an entry
-  to see the old and the new values. Undo takes back a value or the whole entry, and needs everything saved first. New table rows and single code changes can only be removed on their own pages.
+  to see the old and the new values. **Show changes** opens changed game code and scripts line by line, before and after:
+  functions as C or as assembly, scripts as readable source. **Play > Changes** has the same button for every file, and a function
+  the mod changes has **My changes** in Scripting > Engine Code. Undo takes back a value or the whole entry, and needs everything saved first. New table rows and single code changes can only be removed on their own pages.
 - The same list is kept as text in `mod/edits/`, one change per line, for version control. The packs in `mod/romfs/` stay the
   mod that is played and exported. When edit files change outside Studio (a Git pull, by hand) or a pack is gone, Studio
   asks: make the packs from the edit files, or keep the mod and write the edit files again.

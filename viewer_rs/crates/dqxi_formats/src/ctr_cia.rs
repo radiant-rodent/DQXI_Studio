@@ -1,6 +1,7 @@
 //! Bit-matching `.3ds` cartridge repacker (`tools/repack_rom.py`) and fakesigned
 //! installable `.cia` builder/verifier (`tools/ctr_cia.py`).
 
+use crate::paths::Shown;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -55,7 +56,7 @@ fn hex_lower(b: &[u8]) -> String {
 // --------------------------------------------------------------------------- repack_rom (.3ds)
 
 fn copy_stream(src_path: &Path, dst: &mut File, hasher: &mut Sha256, expected_size: Option<u64>) -> Result<u64, String> {
-    let mut sf = File::open(src_path).map_err(|e| format!("Required component file missing: {}: {e}", src_path.display()))?;
+    let mut sf = File::open(src_path).map_err(|e| format!("Required component file missing: {}: {e}", src_path.shown()))?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut written = 0u64;
     loop {
@@ -69,15 +70,15 @@ fn copy_stream(src_path: &Path, dst: &mut File, hasher: &mut Sha256, expected_si
     }
     if let Some(exp) = expected_size
         && written != exp {
-            return Err(format!("Size mismatch in {}: expected {exp}, got {written}", src_path.display()));
+            return Err(format!("Size mismatch in {}: expected {exp}, got {written}", src_path.shown()));
         }
     Ok(written)
 }
 
 fn read_component(path: &Path, expected_size: usize) -> Result<Vec<u8>, String> {
-    let data = fs::read(path).map_err(|e| format!("Required component file missing: {}: {e}", path.display()))?;
+    let data = fs::read(path).map_err(|e| format!("Required component file missing: {}: {e}", path.shown()))?;
     if data.len() != expected_size {
-        return Err(format!("Size mismatch in {}: expected {expected_size}, got {}", path.display(), data.len()));
+        return Err(format!("Size mismatch in {}: expected {expected_size}, got {}", path.shown(), data.len()));
     }
     Ok(data)
 }
@@ -91,7 +92,7 @@ pub fn repack_rom(
     log: &dyn Fn(String),
 ) -> Result<String, String> {
     if !orig_dir.exists() {
-        return Err(format!("Input original directory not found: {}", orig_dir.display()));
+        return Err(format!("Input original directory not found: {}", orig_dir.shown()));
     }
     let mut ncch0_hdr = read_component(&orig_dir.join("ncch0_header.bin"), 0x200)?;
     if &ncch0_hdr[0x100..0x104] != b"NCCH" {
@@ -102,14 +103,56 @@ pub fn repack_rom(
 
     let romfs_path = romfs_override.map(Path::to_path_buf).unwrap_or_else(|| orig_dir.join("romfs.bin"));
     let romfs_size = fs::metadata(&romfs_path)
-        .map_err(|e| format!("Required component file missing: {}: {e}", romfs_path.display()))?
+        .map_err(|e| format!("Required component file missing: {}: {e}", romfs_path.shown()))?
         .len();
     if !allow_modified && romfs_size != RETAIL_ROMFS_SIZE {
-        return Err(format!("Size mismatch in {}: expected {RETAIL_ROMFS_SIZE}, got {romfs_size}", romfs_path.display()));
+        return Err(format!("Size mismatch in {}: expected {RETAIL_ROMFS_SIZE}, got {romfs_size}", romfs_path.shown()));
     }
     if romfs_size % MEDIA_UNIT != 0 {
         return Err(format!("RomFS size {romfs_size} is not a multiple of the 0x200 media unit"));
     }
+
+    let exefs_dir = orig_dir.join("exefs");
+    let banner_data = fs::read(exefs_dir.join("banner")).map_err(|e| e.to_string())?;
+    let icon_data = fs::read(exefs_dir.join("icon")).map_err(|e| e.to_string())?;
+
+    let comp_code = if let Some(cp) = custom_code_path {
+        log(format!("  Using custom executable from: {}", cp.shown()));
+        let code_bytes = fs::read(cp).map_err(|e| e.to_string())?;
+        if code_bytes.len() > 4_000_000 {
+            log("  Compressing executable with CTR-SDK BLZ codec...".into());
+            crate::blz::compress(&code_bytes, false).ok_or("BLZ compression failed")?
+        } else {
+            code_bytes
+        }
+    } else {
+        let p = if exefs_dir.join(".code").is_file() { exefs_dir.join(".code") } else { exefs_dir.join("code.bin") };
+        fs::read(&p).map_err(|e| e.to_string())?
+    };
+
+    let pad_to_512 = |len: usize| ((len + 0x1FF) & !0x1FF) - len;
+    let code_size = comp_code.len();
+    let code_pad_len = pad_to_512(code_size);
+    let banner_offset = code_size + code_pad_len;
+    let banner_size = banner_data.len();
+    let banner_pad_len = pad_to_512(banner_size);
+    let icon_offset = banner_offset + banner_size + banner_pad_len;
+    let icon_size = icon_data.len();
+    let icon_pad_len = pad_to_512(icon_size);
+
+    let exefs_size = 0x200 + code_size + code_pad_len + banner_size + banner_pad_len + icon_size + icon_pad_len;
+
+    // Changed code compresses to another size. The code area takes what it needs and the RomFS behind it moves on in
+    // steps of 0x1000, so that its place in a page stays the same.
+    let exefs_mu = u32le(&ncch0_hdr, 0x1A0);
+    let retail_exefs_mu = u32le(&ncch0_hdr, 0x1A4);
+    let retail_romfs_mu = u32le(&ncch0_hdr, 0x1B0);
+    let new_exefs_mu = (exefs_size as u64 / MEDIA_UNIT) as u32;
+    let page_mu = (0x1000 / MEDIA_UNIT) as u32;
+    let romfs_mu = retail_romfs_mu + new_exefs_mu.saturating_sub(retail_exefs_mu).div_ceil(page_mu) * page_mu;
+    let exefs_gap = (romfs_mu - exefs_mu - new_exefs_mu) as usize * MEDIA_UNIT as usize;
+    ncch0_hdr[0x1A4..0x1A8].copy_from_slice(&new_exefs_mu.to_le_bytes());
+    ncch0_hdr[0x1B0..0x1B4].copy_from_slice(&romfs_mu.to_le_bytes());
 
     // RomFS fields of NCCH header
     let (hash_region, superblock) = {
@@ -124,7 +167,6 @@ pub fn repack_rom(
         let digest: [u8; 32] = Sha256::digest(&sb_buf).into();
         (hash_region as u32, digest)
     };
-    let romfs_mu = u32le(&ncch0_hdr, 0x1B0);
     let old_content_mu = u32le(&ncch0_hdr, 0x104);
     let content_mu = romfs_mu + (romfs_size / MEDIA_UNIT) as u32;
     ncch0_hdr[0x104..0x108].copy_from_slice(&content_mu.to_le_bytes());
@@ -151,43 +193,7 @@ pub fn repack_rom(
     if let Some(p) = out_rom_path.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    log(format!("Repacking ROM from '{}' -> '{}'...", orig_dir.display(), out_rom_path.display()));
-
-    let exefs_dir = orig_dir.join("exefs");
-    let banner_data = fs::read(exefs_dir.join("banner")).map_err(|e| e.to_string())?;
-    let icon_data = fs::read(exefs_dir.join("icon")).map_err(|e| e.to_string())?;
-
-    let comp_code = if let Some(cp) = custom_code_path {
-        log(format!("  Using custom executable from: {}", cp.display()));
-        let code_bytes = fs::read(cp).map_err(|e| e.to_string())?;
-        if code_bytes.len() > 4_000_000 {
-            log("  Compressing executable with CTR-SDK BLZ codec...".into());
-            crate::blz::compress(&code_bytes, false).ok_or("BLZ compression failed")?
-        } else {
-            code_bytes
-        }
-    } else {
-        let p = if exefs_dir.join(".code").is_file() { exefs_dir.join(".code") } else { exefs_dir.join("code.bin") };
-        fs::read(&p).map_err(|e| e.to_string())?
-    };
-
-    let pad_to_512 = |len: usize| ((len + 0x1FF) & !0x1FF) - len;
-    let code_size = comp_code.len();
-    let code_pad_len = pad_to_512(code_size);
-    let banner_offset = code_size + code_pad_len;
-    let banner_size = banner_data.len();
-    let banner_pad_len = pad_to_512(banner_size);
-    let icon_offset = banner_offset + banner_size + banner_pad_len;
-    let icon_size = icon_data.len();
-    let icon_pad_len = pad_to_512(icon_size);
-
-    let retail_exefs_size = u32le(&ncch0_hdr, 0x1A4) as usize * MEDIA_UNIT as usize;
-    let built_exefs_size = 0x200 + code_size + code_pad_len + banner_size + banner_pad_len + icon_size + icon_pad_len;
-    if built_exefs_size != retail_exefs_size {
-        return Err(format!(
-            "rebuilt ExeFS is {built_exefs_size} bytes but the retail region is {retail_exefs_size}. Use the Luma code.ips export for native edits, or change the code without changing the compressed size."
-        ));
-    }
+    log(format!("Repacking ROM from '{}' -> '{}'...", orig_dir.shown(), out_rom_path.shown()));
 
     let mut exefs_hdr = vec![0u8; 0x200];
     exefs_hdr[0..5].copy_from_slice(b".code");
@@ -235,7 +241,7 @@ pub fn repack_rom(
     write_h(&zeros_512[..banner_pad_len])?;
     write_h(&icon_data)?;
     write_h(&zeros_512[..icon_pad_len])?;
-    write_h(&zeros_512)?; // 0x200 ExeFS-RomFS gap
+    write_h(&vec![0u8; exefs_gap])?; // ExeFS-RomFS gap, 0x200 in the game
 
     log(format!("  Streaming RomFS container ({:.2} GB)...", romfs_size as f64 / 1e9));
     copy_stream(&romfs_path, &mut out_f, &mut hasher, Some(romfs_size))?;
@@ -404,7 +410,7 @@ pub fn build_cia(root: &Path, src_path: &Path, out_path: &Path, log: &dyn Fn(Str
     if ncch.flags[7] & 0x04 == 0 {
         return Err(format!(
             "{} is not a decrypted image (NCCH flags {}): dump/decrypt the cartridge first",
-            src_path.display(),
+            src_path.shown(),
             hex_lower(&ncch.flags)
         ));
     }
@@ -543,7 +549,7 @@ pub fn build_cia(root: &Path, src_path: &Path, out_path: &Path, log: &dyn Fn(Str
 pub fn verify_cia(path: &Path) -> Vec<String> {
     let mut problems = Vec::new();
     let Ok(mut fp) = File::open(path) else {
-        return vec![format!("CIA file does not exist: {}", path.display())];
+        return vec![format!("CIA file does not exist: {}", path.shown())];
     };
     let file_size = fp.metadata().map(|m| m.len()).unwrap_or(0);
     if file_size < 0x2020 {

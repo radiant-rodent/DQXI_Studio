@@ -1,6 +1,7 @@
 //! The game code as reassemblable GNU ARM assembly: port of `tools/disasm.py` (capstone 5, the same C
 //! engine the Python binding wraps; `asm/start.s`, `init.s`, `text/`, `rodata/`, `data/`, `bss.s`).
 
+use crate::paths::Shown;
 use crate::extract::{mkdirs, write_text};
 use capstone::arch::arm::ArchMode;
 use capstone::prelude::*;
@@ -224,7 +225,7 @@ pub fn disassemble(input: &Path, out: &Path, log: &(dyn Fn(String) + Sync)) -> i
     use rayon::prelude::*;
     let data = std::fs::read(input)?;
     if data.len() < TOTAL {
-        return Err(io::Error::other(format!("input file '{}' is {} bytes, expected at least {TOTAL}.", input.display(), data.len())));
+        return Err(io::Error::other(format!("input file '{}' is {} bytes, expected at least {TOTAL}.", input.shown(), data.len())));
     }
     for d in ["text", "rodata", "data"] {
         mkdirs(&out.join(d))?;

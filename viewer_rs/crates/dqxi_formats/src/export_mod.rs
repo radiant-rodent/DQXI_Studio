@@ -1,6 +1,7 @@
 //! Turn a `mod/` workspace into Luma3DS LayeredFS, a 4 GiB `.3ds` image, or an installable `.cia`.
 //! Port of `tools/export_mod.py`.
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
@@ -231,8 +232,8 @@ fn load_mod(root: &Path, mod_dir: &Path, log: &dyn Fn(String)) -> Result<LoadedM
 
     let meta_file = mod_dir.join("mod.json");
     if meta_file.is_file() {
-        let text = fs::read_to_string(&meta_file).map_err(|e| format!("cannot read {}: {e}", meta_file.display()))?;
-        let raw: Value = serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", meta_file.display()))?;
+        let text = fs::read_to_string(&meta_file).map_err(|e| format!("cannot read {}: {e}", meta_file.shown()))?;
+        let raw: Value = serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", meta_file.shown()))?;
         let obj = raw.as_object().ok_or("mod/mod.json must contain a JSON object")?;
         let read_str = |k: &str| -> Result<String, String> {
             match obj.get(k) {
@@ -347,7 +348,7 @@ fn collect_changes(m: &LoadedMod, index: &RomFsIndex, log: &dyn Fn(String)) -> R
     let mut changes = Vec::new();
     let mut f = File::open(&index.path).map_err(|e| e.to_string())?;
     for item in &m.romfs_files {
-        let data = fs::read(&item.source).map_err(|e| format!("{}: {e}", item.source.display()))?;
+        let data = fs::read(&item.source).map_err(|e| format!("{}: {e}", item.source.shown()))?;
         match index.files.get(&item.path) {
             None => {
                 log(format!("  new file: {} (added to the RomFS tree)", item.path));
@@ -495,7 +496,7 @@ fn build_luma(
         let fpath = Path::new(item["file"].as_str().unwrap());
         let back = fs::read(fpath).map_err(|e| e.to_string())?;
         if sha256_bytes(&back) != item["sha256"].as_str().unwrap() {
-            return Err(format!("Luma output {} does not round-trip", fpath.display()));
+            return Err(format!("Luma output {} does not round-trip", fpath.shown()));
         }
         expected_set.insert(item["path"].as_str().unwrap().to_string());
     }
@@ -530,7 +531,7 @@ fn validate_3ds(
 ) -> Result<Value, String> {
     let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size != TARGET_ROM_SIZE {
-        return Err(format!("{}: size {size} != {TARGET_ROM_SIZE}", path.display()));
+        return Err(format!("{}: size {size} != {TARGET_ROM_SIZE}", path.shown()));
     }
     let rom_sha = sha256_file(path)?;
     if expect_retail && rom_sha != RETAIL_ROM_SHA256 {
@@ -867,7 +868,7 @@ fn build_cia_target(
 
 pub fn read_title_id(root: &Path) -> Result<String, String> {
     let p = root.join("original").join("ncch0_header.bin");
-    let head = fs::read(&p).map_err(|_| format!("missing {}; run dqxi extract-rom first", p.display()))?;
+    let head = fs::read(&p).map_err(|_| format!("missing {}; run dqxi extract-rom first", p.shown()))?;
     if head.len() < 0x120 || &head[0x100..0x104] != b"NCCH" {
         return Err("original/ncch0_header.bin has no NCCH magic at 0x100".into());
     }
@@ -893,7 +894,7 @@ pub fn export(
     let retail_code = gv::retail_code_path(root);
     for needed in [&orig_romfs, &retail_code] {
         if !needed.is_file() {
-            return Err(format!("missing {}; run dqxi extract-rom first", needed.display()));
+            return Err(format!("missing {}; run dqxi extract-rom first", needed.shown()));
         }
     }
     if no_rom && matches!(target, "cia" | "all") {
@@ -1018,7 +1019,7 @@ pub fn export(
     let report_path = out_dir.join("EXPORT_REPORT.json");
     let text = format!("{}\n", serde_json::to_string_pretty(&report).unwrap());
     fs::write(&report_path, text.as_bytes()).map_err(|e| e.to_string())?;
-    log(format!("Report: {}", report_path.display()));
+    log(format!("Report: {}", report_path.shown()));
     Ok(report)
 }
 
@@ -1141,7 +1142,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> ToolOut {
         })();
         return match res {
             Ok((label, target, sz, osz)) => {
-                lines.push(format!("  staged {label} -> {}", target.display()));
+                lines.push(format!("  staged {label} -> {}", target.shown()));
                 lines.push(format!("  pack {} bytes (retail {})", thousands(sz as u64), thousands(osz as u64)));
                 lines.push(sep.clone());
                 lines.push(" STAGED OK — run the exporter again to build the mod".into());

@@ -1,6 +1,7 @@
 //! File > "Changes in the mod" (the edit files of `dqxi_formats::edits`, with Undo), "Add a mod" with its conflict view,
 //! and "Share the mod". The work runs on threads; while one writes the mod, the app is blocked and then reads it again.
 
+use dqxi_formats::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -12,6 +13,7 @@ use eframe::egui;
 use crate::app::ViewerApp;
 use crate::theme;
 use crate::ui::change_words::{self, Card, GROUPS, Source};
+use crate::ui::code_changes::{self, CodeChanges, Of};
 use crate::ui::file_pick::{self, Pick};
 use crate::ui::widgets;
 use crate::ui::window::AppWindow;
@@ -39,6 +41,8 @@ pub struct Changes {
     /// name, version, author and description of the mod
     info: [String; 4],
     shared: Option<PathBuf>,
+    /// the window with the changed lines of code
+    pub code: CodeChanges,
 }
 
 struct Job {
@@ -64,6 +68,7 @@ impl Changes {
     pub fn close_windows(&mut self, really: bool) {
         if really {
             (self.open, self.adding, self.sharing, self.carried) = (false, false, false, None);
+            self.code.open = false;
         }
     }
 
@@ -214,6 +219,7 @@ pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
         match done {
             Some(Done::Read(Ok((state, list, titles, outside, cards)))) => {
                 app.changes.cards = cards;
+                app.changes.code.renew(&root);
                 app.panels.editor.outside = outside;
                 crate::ui::panels::editor::reload_item_names(&root);
                 (app.changes.outside, app.changes.list, app.changes.titles) = (state.outside, list, titles);
@@ -278,6 +284,7 @@ pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
         });
         return;
     }
+    code_changes::tick(app, ctx);
     if app.changes.carried.is_some() {
         carried_window(app, ctx);
     } else if app.changes.adding {
@@ -297,8 +304,8 @@ fn count(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
 }
 
-/// One changed thing: its name, what is different, and Undo. Gives what to take back.
-fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool) -> Option<Vec<Source>> {
+/// One changed thing: its name, what is different, and Undo. Gives what to take back; `look`: the code to show.
+fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool, look: &mut Option<Of>) -> Option<Vec<Source>> {
     let mut undo = None;
     let button = |ui: &mut egui::Ui, label: &str, why: Option<&str>, hover: &str| {
         let b = ui.add_enabled_ui(can && why.is_none(), |ui| widgets::btn_small(ui, label)).inner;
@@ -324,6 +331,9 @@ fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool)
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(4));
                 }
             }
+            if let Some(of) = k.lines.iter().find_map(|l| l.code.as_ref()) && widgets::btn_small(ui, "Show changes").on_hover_text("The code before and after, line by line").clicked() {
+                *look = Some(of.clone());
+            }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(egui::RichText::new(&k.name).color(theme::TEXT)).on_hover_text(format!("In these files of the mod:\n{files}"));
                 ui.add(egui::Label::new(theme::faint_label(k.summary())).truncate());
@@ -341,7 +351,14 @@ fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool)
                 if k.lines.len() > 1 && !l.undo.is_empty() && button(ui, "Undo", None, "Takes back only this") {
                     undo = Some(l.undo.clone());
                 }
-                text(ui, shown, theme::TEXT_DIM);
+                match &l.code {
+                    Some(of) => {
+                        if ui.link(shown).on_hover_text("Shows the changed lines").clicked() {
+                            *look = Some(of.clone());
+                        }
+                    }
+                    None => text(ui, shown, theme::TEXT_DIM),
+                }
             });
         }
         if k.lines.len() > 200 {
@@ -359,7 +376,7 @@ fn list_window(app: &mut ViewerApp, ctx: &egui::Context) {
         SaveAll,
     }
     let waits = app.mod_waits();
-    let (mut open, mut act) = (true, None);
+    let (mut open, mut act, mut look) = (true, None, None);
     let c = &mut app.changes;
     AppWindow::floating("mod_changes", "My changes").size(720.0, 560.0).show(ctx, &mut open, |ui| {
         if !c.error.is_empty() {
@@ -409,7 +426,7 @@ fn list_window(app: &mut ViewerApp, ctx: &egui::Context) {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(*title).color(theme::ACCENT).strong());
                 for k in of {
-                    if let Some(undo) = card(ui, k, can, waits, !search.is_empty()) {
+                    if let Some(undo) = card(ui, k, can, waits, !search.is_empty(), &mut look) {
                         act = Some(Act::Undo(undo));
                     }
                 }
@@ -418,6 +435,9 @@ fn list_window(app: &mut ViewerApp, ctx: &egui::Context) {
     });
     app.changes.open &= open;
     let root = app.dirs.root.clone();
+    if let Some(of) = look {
+        app.changes.code.show(&root, of);
+    }
     match act {
         Some(Act::Undo(of)) => app.undo_from_list(&of),
         Some(Act::Build) => app.changes.write(&root, "The mod was made from its edit files", edits::build),
@@ -648,11 +668,11 @@ fn share_window(app: &mut ViewerApp, ctx: &egui::Context) {
         let ready = waits.is_none() && !c.busy() && !c.info[0].trim().is_empty();
         share = ui.add_enabled(ready, theme::filled_button("Make the .zip", theme::ACCENT)).on_disabled_hover_text("It needs a name").clicked();
         if let Some(p) = &c.shared {
-            text(ui, format!("Written: {}", p.display()), theme::OK);
+            text(ui, format!("Written: {}", p.shown()), theme::OK);
             if widgets::btn(ui, "Open its folder").clicked()
                 && let Some(dir) = p.parent()
             {
-                widgets::open_in_browser(&dir.to_string_lossy());
+                widgets::open_folder(dir);
             }
         }
     });

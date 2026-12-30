@@ -13,6 +13,7 @@
 //! and written into encount_table.bxon on Save to mod (`tools/asset_replace.py`, `tools/encounters.py`), like the loot
 //! tables. Rows come from `game_assets/maps/encounters.json` (`python -m tools.encounters`).
 
+use dqxi_formats::paths::Shown;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -235,7 +236,7 @@ impl Store {
         let text = serde_json::to_string_pretty(&serde_json::json!({"format": "DQXI_ENCOUNTER_EDITS", "rows": rows})).unwrap_or_default();
         self.status = match std::fs::create_dir_all(path.parent().unwrap_or(&self.root)).and_then(|_| std::fs::write(&path, text)) {
             Ok(_) => String::new(),
-            Err(e) => format!("cannot save {}: {e}", path.display()),
+            Err(e) => format!("cannot save {}: {e}", path.shown()),
         };
     }
     /// a group no file of the game names and no edit has taken yet

@@ -1,6 +1,7 @@
 //! Level editor MVP: load a decoded map, view its environment mesh, inspect
 //! placement records, edit transforms, undo/redo, and export a patched BXON.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -2729,9 +2730,9 @@ impl EditorPanel {
         pool.submit(move || {
             let result = (|| -> Result<Loaded, String> {
                 let text = std::fs::read_to_string(&scene_path)
-                    .map_err(|e| format!("read {}: {e}", scene_path.display()))?;
+                    .map_err(|e| format!("read {}: {e}", scene_path.shown()))?;
                 let mut scene: Scene = serde_json::from_str(&text)
-                    .map_err(|e| format!("parse {}: {e}", scene_path.display()))?;
+                    .map_err(|e| format!("parse {}: {e}", scene_path.shown()))?;
                 // characters' walk paths straight from the level file (scene.json files predate them)
                 if let Ok(raw) = std::fs::read(root.join(scene.source.replace('\\', "/"))) {
                     attach_npc_paths(&raw, &mut scene.objects);
@@ -2898,7 +2899,7 @@ impl EditorPanel {
         let mut bytes = match std::fs::read(&source) {
             Ok(b) => b,
             Err(e) => {
-                self.status = format!("Cannot read {}: {e}", source.display());
+                self.status = format!("Cannot read {}: {e}", source.shown());
                 return;
             }
         };
@@ -2917,7 +2918,7 @@ impl EditorPanel {
                 self.status = format!(
                     "Exported {} float edits to {} (same size: {})",
                     edits.len(),
-                    out.display(),
+                    out.shown(),
                     bytes.len() == std::fs::metadata(&source).map(|m| m.len() as usize).unwrap_or(0)
                 );
             }
@@ -3409,7 +3410,7 @@ fn write_project(root: &Path, level: &str, objects: &[SceneObject], project: &se
         .map_err(|e| e.to_string())
         .and_then(|text| std::fs::write(&path, text).map_err(|e| e.to_string()))
         .map_err(|e| format!("Save failed: {e}"))?;
-    Ok(path.display().to_string())
+    Ok(path.shown())
 }
 
 pub fn validate_objects(objects: &[SceneObject]) -> Result<(), String> {

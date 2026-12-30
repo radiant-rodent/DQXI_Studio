@@ -3,6 +3,7 @@
 //! 0x22, so SPICA's version-dependent fields are fixed here. Layouts follow SPICA's field order
 //! (BinaryDeserializer: lists = pointer + count, strings and classes = pointer, [Inline] = in place).
 
+use crate::paths::Shown;
 use serde_json::{json, Map, Value};
 
 /// The relocated file (pointers resolved to absolute offsets, like `H3DRelocator.ToAbsolute`).
@@ -968,7 +969,7 @@ pub fn write_maps(root: &std::path::Path, out_dir: &std::path::Path, log: &(dyn 
     );
     r1?;
     r2?;
-    log(format!("{} BCH ok, {failed} failed -> {}", keyed.len() - failed, out_dir.display()));
+    log(format!("{} BCH ok, {failed} failed -> {}", keyed.len() - failed, out_dir.shown()));
     Ok(())
 }
 

@@ -5,6 +5,7 @@
 //! `run` takes the same arguments as `asset_replace.py` and returns the result object plus the lines the tool prints,
 //! so the editor can call it in-process and the CLI can print the same output.
 
+use crate::paths::Shown;
 use std::path::{Component, Path, PathBuf};
 
 use crate::json::{self, Py};
@@ -15,7 +16,7 @@ pub const PORTED: [&str; 6] = ["texture", "layout", "map", "audio", "model", "mo
 /// Path text like Python's `str(WindowsPath)` (separators normalised).
 fn pstr(p: &Path) -> String {
     let n: PathBuf = p.components().collect();
-    n.display().to_string()
+    n.shown()
 }
 
 /// Lexical `Path.resolve()` (no symlinks): `.` and `..` removed.

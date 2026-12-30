@@ -1,6 +1,7 @@
 //! New versions of DQXI Studio from its GitHub releases. Prereleases are only offered to people who ask for
 //! them. The downloaded exe replaces itself; a build from a clone is only told where to look.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -15,6 +16,11 @@ use crate::workspace;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "radiant-rodent/DQXI_Studio";
 pub const PAGE: &str = "https://github.com/radiant-rodent/DQXI_Studio";
+
+/// What changed in every version.
+pub fn changelog_url() -> String {
+    format!("{PAGE}/blob/main/CHANGELOG.md")
+}
 
 /// A page of the guides; the downloaded exe does not carry them.
 pub fn doc_url(rel: &str) -> String {
@@ -270,12 +276,12 @@ fn with_ending(exe: &Path, ending: &str) -> PathBuf {
 fn swap(exe: &Path, new: &Path) -> Result<(), String> {
     let old = with_ending(exe, "old");
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.display()))?;
+    std::fs::rename(exe, &old).map_err(|e| format!("{}: {e}", exe.shown()))?;
     // copied, not moved: the file gets the permissions of its new folder
     std::fs::copy(new, exe).map_err(|e| {
         let _ = std::fs::remove_file(exe);
         let _ = std::fs::rename(&old, exe);
-        format!("{}: {e}", new.display())
+        format!("{}: {e}", new.shown())
     })?;
     let _ = std::fs::remove_file(new);
     Ok(())
@@ -325,19 +331,19 @@ fn swap_as_admin(exe: &Path, new: &Path) -> Result<(), String> {
         info.lpFile = file.as_ptr();
         info.lpParameters = args.as_ptr();
         if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
-            return Err(format!("{} needs an administrator to change it, and permission was not given", exe.display()));
+            return Err(format!("{} needs an administrator to change it, and permission was not given", exe.shown()));
         }
         WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1;
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
-        if code == 0 { Ok(()) } else { Err(format!("{} could not be replaced", exe.display())) }
+        if code == 0 { Ok(()) } else { Err(format!("{} could not be replaced", exe.shown())) }
     }
 }
 
 #[cfg(not(windows))]
 fn swap_as_admin(exe: &Path, _: &Path) -> Result<(), String> {
-    Err(format!("{}: no permission to write here", exe.display()))
+    Err(format!("{}: no permission to write here", exe.shown()))
 }
 
 /// Removes the previous exe after an update (it may still be closing).

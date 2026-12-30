@@ -2,6 +2,19 @@
 
 use std::path::{Path, PathBuf};
 
+/// A path as people should see it: one kind of slash, the one of the system. `join("mod/romfs")` keeps the `/` it was
+/// given, so `Path::display` shows both kinds in one line.
+pub trait Shown {
+    fn shown(&self) -> String;
+}
+
+impl Shown for Path {
+    fn shown(&self) -> String {
+        let s = self.to_string_lossy();
+        if cfg!(windows) { s.replace('/', "\\") } else { s.into_owned() }
+    }
+}
+
 fn config(root: &Path) -> serde_json::Map<String, serde_json::Value> {
     std::fs::read_to_string(root.join("local_paths.json"))
         .ok()

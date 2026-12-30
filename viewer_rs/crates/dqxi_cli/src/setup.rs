@@ -7,6 +7,7 @@
 //! process tree) works as before. Finished steps are kept in `build/setup_state.json` (same file
 //! and format as the Python runner, so either one can resume the other's build).
 
+use dqxi_formats::paths::Shown;
 use dqxi_formats::paths;
 use serde_json::{json, Value};
 use std::io::{Read, Seek, SeekFrom};
@@ -268,7 +269,7 @@ fn run_build(root: &Path, workers: Option<usize>, redo: bool, only: &[String]) -
             match status {
                 Ok(s) => s.code().unwrap_or(1),
                 Err(e) => {
-                    say(format!("could not start {}: {e}", exe.display()));
+                    say(format!("could not start {}: {e}", exe.shown()));
                     1
                 }
             }
@@ -346,7 +347,7 @@ fn download_emulator(root: &Path) -> Result<(), String> {
     let mut source = None;
     for (name, data) in files {
         let dst = paths::join_parts(&dir.join("app"), &paths::safe_parts(&name));
-        std::fs::create_dir_all(dst.parent().unwrap_or(&dir)).and_then(|()| std::fs::write(&dst, data)).map_err(|e| format!("{}: {e}", dst.display()))?;
+        std::fs::create_dir_all(dst.parent().unwrap_or(&dir)).and_then(|()| std::fs::write(&dst, data)).map_err(|e| format!("{}: {e}", dst.shown()))?;
         if dst.file_name().is_some_and(|n| n == "azahar.exe") {
             source = dst.parent().map(Path::to_path_buf);
         }
@@ -377,20 +378,20 @@ pub fn main(root: &Path, workers: Option<usize>, args: &[String]) -> i32 {
                 eprintln!("{e}");
                 return 1;
             }
-            say(format!("Game dump set: {}", p.display()));
+            say(format!("Game dump set: {}", p.shown()));
             0
         }
         Some("set-toolkit") if args.len() == 2 => {
             let p = absolute(&args[1]);
             if !paths::is_toolkit(&p) {
-                eprintln!("{} has no dq11tool/ctr/formats.py; choose the folder of the translation tool checkout (the one that contains dq11tool/).", p.display());
+                eprintln!("{} has no dq11tool/ctr/formats.py; choose the folder of the translation tool checkout (the one that contains dq11tool/).", p.shown());
                 return 1;
             }
             if let Err(e) = paths::set_local(root, "translate_root", &p.to_string_lossy()) {
                 eprintln!("{e}");
                 return 1;
             }
-            say(format!("Translation toolkit set: {}", p.display()));
+            say(format!("Translation toolkit set: {}", p.shown()));
             0
         }
         Some("translate") if args.len() == 2 => translate(root, &args[1]),

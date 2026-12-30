@@ -5,6 +5,7 @@
 //! leads to `{count, count x {name, 40 x line}}`, and the reader is rewritten in its own place to look there from style 7 on.
 //! The game's own table stays as it is, so nobody else's lines change, and the sets travel with the mod's pack.
 
+use crate::paths::Shown;
 use std::path::Path;
 
 use crate::codebin::ModCode;
@@ -226,7 +227,7 @@ fn set_reader(code: &mut [u8], base: &[u8], on: bool) -> Result<(), String> {
 pub fn bank(root: &Path, flat: bool) -> Result<Vec<u8>, String> {
     let (pack, member) = BANKS[usize::from(flat)];
     let file = [root.join("mod/romfs").join(pack), root.join("game_data/romfs").join(pack)].into_iter().find(|p| p.is_file()).ok_or_else(|| format!("{pack} is missing"))?;
-    let p = Pack::parse(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)?;
+    let p = Pack::parse(&std::fs::read(&file).map_err(|e| format!("{}: {e}", file.shown()))?)?;
     p.entries.iter().find(|e| e.name == member).map(|e| p.data(e).to_vec()).ok_or_else(|| format!("{pack} has no {member}"))
 }
 

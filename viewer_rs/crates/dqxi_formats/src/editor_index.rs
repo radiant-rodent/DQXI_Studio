@@ -1,6 +1,7 @@
 //! Indexes the editor panels read: ports of `tools/item_catalog.py`, `tools/drop_row_users.py` and
 //! `tools/slot_info.py` (all under `game_assets/maps/`).
 
+use crate::paths::Shown;
 use crate::extract::write_text;
 use crate::json::{dumps_compact, dumps_with_indent, load_each, load_file, Py};
 use crate::table::{Schemas, Table, Val};
@@ -69,7 +70,7 @@ pub fn item_catalog(root: &Path, table: Option<&Path>) -> Result<String, String>
     let retail_p = root.join("game_data/packs/syscmn/item.bxon");
     let path = table.map(Path::to_path_buf).unwrap_or_else(|| if edited.is_file() { edited } else { retail_p.clone() });
     let schemas = Schemas::load(root)?;
-    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.shown()));
     let t = Table::new(&schemas, "syscmn/item.json", read(&path)?)?;
     let retail = Table::new(&schemas, "syscmn/item.json", read(&retail_p)?)?;
     for stem in ["item_catalog", "item_names"] {
@@ -291,5 +292,5 @@ pub fn slot_info(root: &Path) -> Result<String, String> {
     let n = out.items().len();
     let path = dir.join("slot_info.json");
     write_text(&path, &dumps_with_indent(&out, 0)).map_err(|e| e.to_string())?;
-    Ok(format!("{free_n} free of {n} slots -> {}", path.display()))
+    Ok(format!("{free_n} free of {n} slots -> {}", path.shown()))
 }

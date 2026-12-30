@@ -6,14 +6,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use dqxi_decomp::program::Func;
+use dqxi_decomp::project::Calls;
+
 use crate::ui::syntax::{self, Tok};
 use crate::ui::Lang;
 
+/// A name that is used in a function.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     /// index into `CodeIndex::functions` of the function whose source names the symbol
     pub caller: usize,
-    /// 1-based line in that function's source file
+    /// 1-based line in that function's source; 0 when only the machine code is known
     pub line: u32,
     /// the source line, trimmed
     pub snippet: String,
@@ -24,6 +28,7 @@ pub struct Usage {
 pub type Usages = HashMap<String, Vec<Usage>>;
 
 /// What one scan needs to know about the program.
+#[derive(Default)]
 pub struct Catalogue {
     /// (function index, readable source, fallback source, function name)
     pub files: Vec<(usize, PathBuf, PathBuf, String)>,
@@ -89,7 +94,23 @@ fn line_is_signature(text: &str, line_starts: &[usize], line: usize) -> bool {
 pub struct UsageIndex(Arc<OnceLock<Usages>>);
 
 impl UsageIndex {
-    pub fn start(cat: Catalogue) -> Self {
+    /// The calls in the machine code: known at once, without any C.
+    pub fn of_calls(cat: Arc<Catalogue>, calls: Arc<Calls>, funcs: Arc<Vec<Func>>) -> Self {
+        let index = Self::default();
+        let cell = index.0.clone();
+        std::thread::spawn(move || {
+            let mut out = Usages::new();
+            let place = |at: u32| cat.by_addr.binary_search_by_key(&at, |(a, _)| *a).ok();
+            for c in &calls.list {
+                let (Some(caller), Some(to)) = (place(funcs[c.from as usize].address), place(c.to)) else { continue };
+                out.entry(cat.by_addr[to].1.clone()).or_default().push(Usage { caller, line: 0, snippet: format!("call at 0x{:08X}", c.at), call: true });
+            }
+            _ = cell.set(out);
+        });
+        index
+    }
+
+    pub fn start(cat: Arc<Catalogue>) -> Self {
         let index = Self::default();
         let cell = index.0.clone();
         std::thread::Builder::new()

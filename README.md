@@ -170,3 +170,6 @@ of the game with its name and description, and lets you search them.
 ## Legal
 
 This is a fan reverse-engineering project, not affiliated with Square Enix. Dragon Quest is a trademark of Square Enix. Bring your own game.
+
+The readable C is made on your computer by the decompiler core of [Ghidra](https://github.com/NationalSecurityAgency/ghidra), which is built into DQXI Studio
+under the [Apache License 2.0](viewer_rs/crates/dqxi_decomp/ghidra/LICENSE). It contains [zlib](https://zlib.net) by Jean-loup Gailly and Mark Adler.

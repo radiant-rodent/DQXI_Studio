@@ -1,6 +1,7 @@
 //! File > Projects: several mods on one set of game data (`dqxi_formats::projects`). Switching starts the app again in the
 //! other folder, after the usual question about unsaved edits.
 
+use dqxi_formats::paths::Shown;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
@@ -109,7 +110,7 @@ impl ViewerApp {
         self.projects.error.clear();
         self.projects.note.clear();
         match projects::delete(&root, key) {
-            Ok(kept) => self.projects.note = format!("Deleted. A copy of its mod is kept in {}", kept.display()),
+            Ok(kept) => self.projects.note = format!("Deleted. A copy of its mod is kept in {}", kept.shown()),
             Err(e) => self.projects.error = e,
         }
         self.projects.read(&root);
@@ -214,7 +215,7 @@ pub fn show(app: &mut ViewerApp, ctx: &egui::Context) {
                                 ui.close();
                             }
                             if widgets::menu_row(ui, "Show folder", "", None, false, true) {
-                                let _ = std::process::Command::new("explorer").arg(projects::folder(&root, e)).spawn();
+                                widgets::open_folder(&projects::folder(&root, e));
                                 ui.close();
                             }
                             if projects::can_delete(&root, e) && widgets::menu_row(ui, "Delete\u{2026}", "", None, true, !busy) {

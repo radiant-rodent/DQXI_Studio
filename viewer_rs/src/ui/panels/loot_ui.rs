@@ -14,6 +14,7 @@
 //! across all levels and between 2D and 3D views, and staged into `mod/romfs/fieldcmn.pack` on
 //! Save to mod (`tools/asset_replace.py`).
 
+use dqxi_formats::paths::Shown;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -395,7 +396,7 @@ fn save_overrides(root: &Path, store: &LootStore) -> Result<(), String> {
         "glitter_drop_param": glitter_map,
     });
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.shown()))
 }
 
 pub fn ensure_loaded(root: &Path) {

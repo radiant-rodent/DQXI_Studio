@@ -5,6 +5,7 @@
 //! [`refresh`] writes these files from the packs in `mod/romfs`, [`build`] makes the packs from them. A list of edits is
 //! only written when it gives the mod's content again. Two mods are put together edit by edit ([`plan`], [`install`]).
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -792,7 +793,7 @@ pub fn list(root: &Path) -> Result<Vec<Loaded>, String> {
     gv::walk_files(&edits_dir(root), &mut all);
     let files = all.into_iter().map(|p| {
         let rel = p.strip_prefix(edits_dir(root)).unwrap_or(&p).to_string_lossy().replace('\\', "/");
-        std::fs::read(&p).map(|d| (rel, d)).map_err(|e| format!("{}: {e}", p.display()))
+        std::fs::read(&p).map(|d| (rel, d)).map_err(|e| format!("{}: {e}", p.shown()))
     });
     load(files.collect::<Result<_, _>>()?)
 }
@@ -840,7 +841,7 @@ fn hashes(list: &[&Loaded]) -> BTreeMap<String, String> {
 }
 
 fn write_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let fail = |e: std::io::Error| format!("{}: {e}", path.shown());
     std::fs::create_dir_all(path.parent().unwrap_or(Path::new("."))).map_err(fail)?;
     // the old file stays whole if this is cut off
     let tmp = path.with_file_name(format!("{}.tmp", path.file_name().unwrap_or_default().to_string_lossy()));
@@ -1003,8 +1004,8 @@ pub(crate) fn new_backup(root: &Path) -> PathBuf {
 }
 
 fn set_aside(from: &Path, to: &Path) -> Result<(), String> {
-    write_file(to, &std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?)?;
-    std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.display()))
+    write_file(to, &std::fs::read(from).map_err(|e| format!("{}: {e}", from.shown()))?)?;
+    std::fs::remove_file(from).map_err(|e| format!("{}: {e}", from.shown()))
 }
 
 /// The level whose draft makes this file.
@@ -1278,7 +1279,7 @@ fn read_package(path: &Path) -> Result<Files, String> {
         // whatever else is in the folder does not belong to the mod
         let wanted = |rel: &str| ["romfs/", "edits/", "code", "mod.json", "exefs/"].iter().any(|p| rel.starts_with(p)) || rel.contains("luma/titles/");
         let named = all.into_iter().map(|p| (p.strip_prefix(path).unwrap_or(&p).to_string_lossy().replace('\\', "/"), p));
-        named.filter(|(rel, _)| wanted(rel)).map(|(rel, p)| std::fs::read(&p).map(|d| (rel, d)).map_err(|e| format!("{}: {e}", p.display()))).collect::<Result<Vec<_>, _>>()?
+        named.filter(|(rel, _)| wanted(rel)).map(|(rel, p)| std::fs::read(&p).map(|d| (rel, d)).map_err(|e| format!("{}: {e}", p.shown()))).collect::<Result<Vec<_>, _>>()?
     } else {
         gv::read_zip_entries(&std::fs::read(path).map_err(|e| e.to_string())?)?
     };

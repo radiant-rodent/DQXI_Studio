@@ -1,6 +1,7 @@
 //! Add and remove steps in the Yes / No branches of a talk event without hand-editing script.
 //! Port of `tools/event_actions.py`.
 
+use crate::paths::Shown;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -234,7 +235,7 @@ fn flow_items(lines: &[String], start: usize, end: usize) -> Vec<Value> {
 
 pub fn show(root: &Path, area: &str, event: &str) -> Result<Value, String> {
     let path = source_path(root, area);
-    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let lines: Vec<String> = text.lines().map(String::from).collect();
     let loc = locate(&lines, event)?;
     let (start, end) = function_span(&lines, event)?;
@@ -296,7 +297,7 @@ fn compile_check(root: &Path, area: &str, src: &Path, stage: bool, mod_dir: Opti
 
 pub fn edit(root: &Path, area: &str, event: &str, ops: &[Value], stage: bool, mod_dir: Option<&Path>) -> Result<Value, String> {
     let path = source_path(root, area);
-    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
 
     for op in ops {

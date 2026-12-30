@@ -5,6 +5,7 @@
 //!
 //! `projects/list.json` in the main project knows them all, and which one was open last.
 
+use crate::paths::Shown;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -66,7 +67,7 @@ impl List {
             std::fs::write(&tmp, text)?;
             std::fs::rename(&tmp, &path)
         };
-        write().map_err(|e| format!("{}: {e}", path.display()))
+        write().map_err(|e| format!("{}: {e}", path.shown()))
     }
 
     /// How `root` is written in the list.
@@ -99,7 +100,12 @@ pub fn all(root: &Path) -> List {
 
 pub fn folder(root: &Path, e: &Entry) -> PathBuf {
     let main = main_of(root);
-    if e.path.is_empty() { main } else { main.join(&e.path) }
+    if e.path.is_empty() { main } else { tidy(&main.join(&e.path)) }
+}
+
+/// The same path with one kind of slash: the list is written with `/`, Windows shows `\`.
+pub fn tidy(path: &Path) -> PathBuf {
+    path.components().collect()
 }
 
 /// What is wrong with a name for a project.
@@ -169,14 +175,14 @@ pub fn create(root: &Path, name: &str, copy: bool) -> Result<Entry, String> {
     let to = (1..).map(|n| dir.join(if n == 1 { safe.clone() } else { format!("{safe} {n}") })).find(|p| !p.exists()).unwrap_or_default();
     // under another name until it is complete
     let half = dir.join(format!("{}.new", to.file_name().unwrap_or_default().to_string_lossy()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.shown()))?;
     // left by a start that was cut off
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         if e.file_name().to_string_lossy().ends_with(".new") && e.path().join("mod").is_dir() && !is_linked(&e.path()) {
             remove(&e.path())?;
         }
     }
-    let made = fill(&main, &from, &half, copy).and_then(|()| std::fs::rename(&half, &to).map_err(|e| format!("{}: {e}", to.display())));
+    let made = fill(&main, &from, &half, copy).and_then(|()| std::fs::rename(&half, &to).map_err(|e| format!("{}: {e}", to.shown())));
     if let Err(e) = made {
         let _ = remove(&half);
         return Err(e);
@@ -207,10 +213,10 @@ pub fn delete(root: &Path, key: &str) -> Result<PathBuf, String> {
     let name = dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let bin = main.join("projects").join("deleted");
     let keep = (1..).map(|n| bin.join(if n == 1 { name.clone() } else { format!("{name} {n}") })).find(|p| !p.exists()).unwrap_or_default();
-    std::fs::create_dir_all(&keep).map_err(|e| format!("{}: {e}", keep.display()))?;
+    std::fs::create_dir_all(&keep).map_err(|e| format!("{}: {e}", keep.shown()))?;
     for d in ["mod", "editor_projects"] {
         if dir.join(d).is_dir() {
-            std::fs::rename(dir.join(d), keep.join(d)).map_err(|e| format!("{}: {e}. Is something in it still open?", dir.join(d).display()))?;
+            std::fs::rename(dir.join(d), keep.join(d)).map_err(|e| format!("{}: {e}. Is something in it still open?", dir.join(d).shown()))?;
         }
     }
     l.projects.retain(|p| p.path != key);
@@ -224,11 +230,11 @@ pub fn delete(root: &Path, key: &str) -> Result<PathBuf, String> {
 
 /// Deletes a project's folder. Links go as links; what they point to stays.
 fn remove(dir: &Path) -> Result<(), String> {
-    std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))
+    std::fs::remove_dir_all(dir).map_err(|e| format!("{}: {e}", dir.shown()))
 }
 
 fn fill(main: &Path, from: &Path, to: &Path, copy: bool) -> Result<(), String> {
-    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.shown());
     std::fs::create_dir_all(to.join("mod/romfs")).map_err(|e| bad(to, e))?;
     for d in ["editor_projects", "build", "out"] {
         std::fs::create_dir_all(to.join(d)).map_err(|e| bad(to, e))?;
@@ -284,7 +290,7 @@ fn mark(main: &Path, at: &Path) -> Result<(), String> {
         "game": crate::game_version::active(main),
         "since": since(main),
     });
-    std::fs::write(at.join(MARK), note.to_string() + "\n").map_err(|e| format!("{}: {e}", at.display()))
+    std::fs::write(at.join(MARK), note.to_string() + "\n").map_err(|e| format!("{}: {e}", at.shown()))
 }
 
 /// Changes whenever the game files are exchanged.
@@ -336,7 +342,7 @@ fn again(main: &Path, root: &Path, rel: &str, own: &BTreeSet<String>) -> Result<
                 again(main, root, &one, own)?;
             }
         } else if at.is_file() {
-            let bad = |x: std::io::Error| format!("{}: {x}", at.display());
+            let bad = |x: std::io::Error| format!("{}: {x}", at.shown());
             std::fs::remove_file(&at).map_err(bad)?;
             if std::fs::hard_link(e.path(), &at).is_err() {
                 std::fs::copy(e.path(), &at).map_err(bad)?;
@@ -368,14 +374,14 @@ impl Job {
             Job::Share(..) if std::fs::hard_link(from, to).is_ok() => return Ok(()),
             _ => {}
         }
-        std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", from.display()))
+        std::fs::copy(from, to).map(|_| ()).map_err(|e| format!("{}: {e}", from.shown()))
     }
 }
 
 /// Makes the project's own folders and lists what goes into them.
 fn mirror(from: &Path, to: &Path, rel: &str, skip: &BTreeSet<String>, copy: bool, jobs: &mut Vec<Job>) -> Result<(), String> {
     let (src, dst) = (from.join(rel), to.join(rel));
-    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.shown());
     std::fs::create_dir_all(&dst).map_err(|e| bad(&dst, e))?;
     for e in std::fs::read_dir(&src).map_err(|e| bad(&src, e))?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
@@ -404,7 +410,7 @@ fn mirror(from: &Path, to: &Path, rel: &str, skip: &BTreeSet<String>, copy: bool
 }
 
 fn copy_all(from: &Path, to: &Path) -> Result<(), String> {
-    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let bad = |p: &Path, e: std::io::Error| format!("{}: {e}", p.shown());
     std::fs::create_dir_all(to).map_err(|e| bad(to, e))?;
     for e in std::fs::read_dir(from).map_err(|e| bad(from, e))?.flatten() {
         let t = to.join(e.file_name());
@@ -425,7 +431,7 @@ pub fn junction(target: &Path, at: &Path) -> Result<(), String> {
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, OPEN_EXISTING};
     use windows_sys::Win32::System::IO::DeviceIoControl;
     use windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT;
-    let bad = |e: std::io::Error| format!("The folder {} could not be linked (the drive has to be formatted with NTFS): {e}", at.display());
+    let bad = |e: std::io::Error| format!("The folder {} could not be linked (the drive has to be formatted with NTFS): {e}", at.shown());
     // a link to the real folder, not to another link
     let real = std::fs::canonicalize(target).map_err(bad)?;
     let real = real.to_string_lossy();
@@ -467,12 +473,20 @@ pub fn junction(target: &Path, at: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn junction(target: &Path, at: &Path) -> Result<(), String> {
-    std::os::unix::fs::symlink(target, at).map_err(|e| format!("{}: {e}", at.display()))
+    std::os::unix::fs::symlink(target, at).map_err(|e| format!("{}: {e}", at.shown()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_project_folder_has_one_kind_of_slash() {
+        let e = Entry { name: "Mod".into(), path: "projects/60 FPS".into() };
+        assert!(!folder(Path::new("C:\\Data\\dqxi none"), &e).to_string_lossy().contains('/'));
+        assert_eq!(tidy(Path::new("C:/Data\\a/b")).to_string_lossy(), "C:\\Data\\a\\b");
+    }
 
     struct Tmp(PathBuf);
     impl Drop for Tmp {
@@ -668,7 +682,7 @@ mod tests {
         let t = std::time::Instant::now();
         let copy = std::env::var_os("DQXI_COPY").is_some();
         let e = create(&root, &format!("Timing {}", std::process::id()), copy).unwrap();
-        println!("made in {:?}: {}", t.elapsed(), folder(&root, &e).display());
+        println!("made in {:?}: {}", t.elapsed(), folder(&root, &e).shown());
         if copy {
             return;
         }

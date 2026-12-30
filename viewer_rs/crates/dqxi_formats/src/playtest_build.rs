@@ -1,5 +1,6 @@
 //! Test builds with playtest shortcuts: port of `tools/playtest_build.py`.
 
+use crate::paths::Shown;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ pub(crate) fn member_now(mod_dir: &Path, pack_rel: &str, member: &str, retail: &
             }
         }
     }
-    fs::read(retail).map_err(|e| format!("{}: {e}", retail.display()))
+    fs::read(retail).map_err(|e| format!("{}: {e}", retail.shown()))
 }
 
 pub(crate) fn stage(root: &Path, mod_dir: &Path, pack_rel: &str, member: &str, data: &[u8]) -> Result<(), String> {
@@ -389,7 +390,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> ToolOut {
             out.push_str(d);
             out.push('\n');
         }
-        out.push_str(&format!("test build in {}\n", out_abs.display()));
+        out.push_str(&format!("test build in {}\n", out_abs.shown()));
         Ok(out)
     })();
     match res {

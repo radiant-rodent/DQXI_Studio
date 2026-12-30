@@ -424,7 +424,7 @@ impl ViewerApp {
             }
             "output" => self.shell.show_output = !self.shell.show_output,
             "folder" => {
-                let _ = std::process::Command::new("explorer").arg(&root).spawn();
+                crate::ui::widgets::open_folder(&root);
             }
             "tour" => self.tour.start(),
             "setup" if dqxi_formats::projects::is_linked(&self.dirs.root) => self.status = "The setup belongs to the main project: open it with File > Projects".into(),
@@ -1952,7 +1952,7 @@ pub fn menu_bar(app: &mut ViewerApp, shell: &mut Shell, ui: &mut egui::Ui) {
             }
             ui.separator();
             if menu_item(ui, "Open project folder", "", true) {
-                let _ = std::process::Command::new("explorer").arg(&app.dirs.root).spawn();
+                crate::ui::widgets::open_folder(&app.dirs.root);
                 ui.close();
             }
         });

@@ -1,6 +1,7 @@
 //! `tools/face_expressions.py scan`: the face animation catalogue, with SpicaRef's `matanims` dump
 //! read natively (`h3d::material_anims`).
 
+use crate::paths::Shown;
 use crate::extract::{mkdirs, write_text};
 use crate::json::Py;
 use std::io;
@@ -189,18 +190,18 @@ fn cached_maps(root: &Path) -> std::sync::Arc<crate::bch::Maps> {
 /// `face_expressions.py bake`: one model's layered face composite for a pose (eye atlas translation u,v and
 /// mouth atlas translation u,v), written as PNG to `out`. Returns the composite's name.
 pub fn bake(root: &Path, bch: &Path, eyes: [f64; 2], mouth: [f64; 2], out: &Path) -> Result<String, String> {
-    let data = std::fs::read(bch).map_err(|e| format!("{}: {e}", bch.display()))?;
+    let data = std::fs::read(bch).map_err(|e| format!("{}: {e}", bch.shown()))?;
     let abs = std::path::absolute(bch).unwrap_or_else(|_| bch.to_path_buf());
     let key = abs.strip_prefix(std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())).ok().map(|p| p.to_string_lossy().replace('\\', "/"));
     let mut parser = crate::bch::BchParser::new(&data, key)?;
     parser.face_pose = Some([eyes, mouth]);
     let stem = bch.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let model = parser.parse_model(&stem, &cached_maps(root))?.ok_or_else(|| format!("{} has no meshes", bch.display()))?;
+    let model = parser.parse_model(&stem, &cached_maps(root))?.ok_or_else(|| format!("{} has no meshes", bch.shown()))?;
     let (name, img) = model
         .textures
         .iter()
         .find(|(n, _)| n.ends_with("_composite"))
-        .ok_or_else(|| format!("{} has no layered face material", bch.display()))?;
+        .ok_or_else(|| format!("{} has no layered face material", bch.shown()))?;
     if let Some(d) = out.parent() {
         mkdirs(d).map_err(|e| e.to_string())?;
     }
@@ -252,7 +253,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> crate::tools::ToolOut {
             let (Some(bch), Some(out)) = (bch, out) else { return fail("bake needs <bch> and --out".into()) };
             match bake(root, &bch, eyes, mouth, &out) {
                 Ok(name) => crate::tools::ToolOut {
-                    stdout: format!("wrote {} ({name}, eyes={eyes:?}, mouth={mouth:?})\n", out.display()),
+                    stdout: format!("wrote {} ({name}, eyes={eyes:?}, mouth={mouth:?})\n", out.shown()),
                     stderr: String::new(),
                     code: 0,
                 },

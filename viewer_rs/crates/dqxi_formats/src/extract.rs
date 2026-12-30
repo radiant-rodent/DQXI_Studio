@@ -1,6 +1,7 @@
 //! First-run extraction: the Rust versions of `tools/extract_rom.py`,
 //! `tools/extract_game_data.py` and `tools/extract_arcs.py`, writing the same files.
 
+use crate::paths::Shown;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
@@ -201,7 +202,7 @@ struct RomMeta {
 /// the reference dump).
 pub fn extract_rom(rom: &Path, out: &Path, log: &mut dyn FnMut(String)) -> io::Result<()> {
     let rom_size = fs::metadata(rom)?.len();
-    log(format!("Extracting ROM: {} (Size: {rom_size} bytes)", rom.display()));
+    log(format!("Extracting ROM: {} (Size: {rom_size} bytes)", rom.shown()));
     mkdirs(out)?;
     let img = Image::open(rom)?;
     let n = &img.ncch;
@@ -527,7 +528,7 @@ pub fn extract_game_data(root: &Path, opts: GameDataOptions, log: &(dyn Fn(Strin
     } else if opts.raw {
         mkdirs(&romfs_dir)?;
         precreate_dirs(romfs.files.iter().filter_map(|rf| join_parts(&romfs_dir, &safe_parts(&rf.path)).parent().map(Path::to_path_buf)))?;
-        log(format!("Extracting {} RomFS files to {} ...", romfs.files.len(), romfs_dir.display()));
+        log(format!("Extracting {} RomFS files to {} ...", romfs.files.len(), romfs_dir.shown()));
         let started = Instant::now();
         let done = AtomicUsize::new(0);
         let total = romfs.files.len();
@@ -551,7 +552,7 @@ pub fn extract_game_data(root: &Path, opts: GameDataOptions, log: &(dyn Fn(Strin
         mkdirs(&pack_dir)?;
         let packs: Vec<_> = romfs.files.iter().filter(|rf| rf.path.ends_with(".pack")).collect();
         precreate_dirs(packs.iter().filter_map(|rf| pack_target_parent(&rf.path)))?;
-        log(format!("Exploding {} PACK/PACA archives to {} ...", packs.len(), pack_dir.display()));
+        log(format!("Exploding {} PACK/PACA archives to {} ...", packs.len(), pack_dir.shown()));
         let started = Instant::now();
         let done = AtomicUsize::new(0);
         let total = packs.len();
@@ -628,8 +629,8 @@ pub fn extract_game_data(root: &Path, opts: GameDataOptions, log: &(dyn Fn(Strin
     };
     write_text(&manifest_path, &dumps_indent2(&manifest))?;
     write_game_data_readme(&data_dir, &manifest)?;
-    log(format!("\nWrote {}", manifest_path.display()));
-    log(format!("Wrote {}", data_dir.join("README.md").display()));
+    log(format!("\nWrote {}", manifest_path.shown()));
+    log(format!("Wrote {}", data_dir.join("README.md").shown()));
     Ok(())
 }
 
@@ -738,7 +739,7 @@ pub fn extract_arcs(root: &Path, source: &Path, out_dir: &Path, log: &(dyn Fn(St
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("arc")))
         .collect();
     arcs.sort_by_key(|p| path_key(p));
-    log(format!("Found {} SARC archives under {}", arcs.len(), source.display()));
+    log(format!("Found {} SARC archives under {}", arcs.len(), source.shown()));
     mkdirs(out_dir)?;
     let started = Instant::now();
     let done = AtomicUsize::new(0);

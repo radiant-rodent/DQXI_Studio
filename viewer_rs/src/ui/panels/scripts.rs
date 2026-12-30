@@ -7,6 +7,7 @@
 //! The right side lists the script's functions/events, the native engine calls
 //! it makes (name + summary), and who calls the selected function.
 
+use dqxi_formats::paths::Shown;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -271,13 +272,13 @@ fn start_job(app: &mut ViewerApp, kind: JobKind) {
     let root = app.dirs.root.clone();
     let edit_dir = root.join("build").join("script_edits").join(&area);
     if let Err(err) = std::fs::create_dir_all(&edit_dir) {
-        app.panels.scripts.status = format!("cannot create {}: {err}", edit_dir.display());
+        app.panels.scripts.status = format!("cannot create {}: {err}", edit_dir.shown());
         app.panels.scripts.status_bad = true;
         return;
     }
     let src = edit_dir.join("edit.nut");
     if let Err(err) = std::fs::write(&src, &text) {
-        app.panels.scripts.status = format!("cannot write {}: {err}", src.display());
+        app.panels.scripts.status = format!("cannot write {}: {err}", src.shown());
         app.panels.scripts.status_bad = true;
         return;
     }
@@ -957,13 +958,11 @@ fn toolbar(app: &mut ViewerApp, ui: &mut egui::Ui) {
             icons::icon_menu_button(ui, "script_more_menu", Icon::More, None, "More actions", |ui| {
                 if let Some(path) = &path_opt {
                     if widgets::menu_row(ui, "Copy file path", "", None, false, true) {
-                        ui.ctx().copy_text(path.display().to_string());
+                        ui.ctx().copy_text(path.shown());
                         ui.close();
                     }
-                    if let Some(parent) = path.parent()
-                        && widgets::menu_row(ui, "Reveal in Explorer", "", None, false, true)
-                    {
-                        let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                    if widgets::menu_row(ui, "Reveal in Explorer", "", None, false, true) {
+                        widgets::reveal_file(path);
                         ui.close();
                     }
                 }
@@ -1452,7 +1451,7 @@ fn editor(app: &mut ViewerApp, ui: &mut egui::Ui, area: &str) {
         Some(Target::Function(addr)) => {
             app.open_code(&format!("0x{addr:08X}"));
         }
-        Some(Target::FunctionLine(addr, _)) => {
+        Some(Target::FunctionLine(addr, _) | Target::FunctionCall(addr, _)) => {
             app.open_code(&format!("0x{addr:08X}"));
         }
         Some(Target::File { .. }) | Some(Target::Range(..)) | None => {}

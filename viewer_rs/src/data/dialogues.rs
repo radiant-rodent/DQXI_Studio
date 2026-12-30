@@ -3,6 +3,7 @@
 //! The database lives in the reference project; it is always opened
 //! `SQLITE_OPEN_READ_ONLY` so the translation project can never be modified.
 
+use dqxi_formats::paths::Shown;
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OpenFlags};
@@ -870,7 +871,7 @@ impl TextIndex {
         let Some(text) = std::fs::read_to_string(&index_file).ok() else {
             index.error = Some(format!(
                 "no {} - run `dqxi text export`",
-                index_file.display()
+                index_file.shown()
             ));
             return index;
         };
@@ -884,7 +885,7 @@ impl TextIndex {
                 index.loaded = true;
             }
             Err(err) => {
-                index.error = Some(format!("{}: {err}", index_file.display()));
+                index.error = Some(format!("{}: {err}", index_file.shown()));
             }
         }
         index

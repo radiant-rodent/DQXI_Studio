@@ -5,6 +5,7 @@
 //! `boot` reports exactly one outcome, with the same exit codes as the Python tool:
 //! title-screen reached 0, CRASH 1, HANG 2, ERROR 3. A JSON report is written next to the screenshot.
 
+use crate::paths::Shown;
 use std::fs;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
@@ -429,7 +430,7 @@ pub fn gpu_value(gpu: &str) -> Option<&'static str> {
 
 /// Writes `settings` into qt-config.ini: `key=value`, and `key\default=false` so Azahar keeps the value.
 pub fn configure(ini: &Path, settings: &[(String, String)]) -> Result<(), String> {
-    let text = fs::read_to_string(ini).map_err(|e| format!("{}: {e}", ini.display()))?;
+    let text = fs::read_to_string(ini).map_err(|e| format!("{}: {e}", ini.shown()))?;
     let mut lines: Vec<String> = text.replace("\r\n", "\n").split('\n').map(str::to_string).collect();
     for (k, v) in settings {
         let default = format!("{k}\\default=");
@@ -442,7 +443,7 @@ pub fn configure(ini: &Path, settings: &[(String, String)]) -> Result<(), String
             }
         }
     }
-    fs::write(ini, lines.join("\n")).map_err(|e| format!("{}: {e}", ini.display()))
+    fs::write(ini, lines.join("\n")).map_err(|e| format!("{}: {e}", ini.shown()))
 }
 
 /// The test profile plus overrides (later entries win; new keys are appended, like `dict(SETTINGS, **extra)`).
@@ -463,9 +464,9 @@ pub fn profile(extra: &[(String, String)]) -> Vec<(String, String)> {
 }
 
 pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
-    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.shown()))?;
     let (mut files, mut bytes) = (0usize, 0u64);
-    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.shown()))? {
         let entry = entry.map_err(|e| e.to_string())?;
         let to = dst.join(entry.file_name());
         if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
@@ -473,7 +474,7 @@ pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), Strin
             files += f;
             bytes += b;
         } else {
-            bytes += fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            bytes += fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", to.shown()))?;
             files += 1;
         }
     }
@@ -485,7 +486,7 @@ pub(crate) fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), Strin
 pub fn resolve_mod(mod_dir: &Path) -> Result<PathBuf, String> {
     let p = std::path::absolute(mod_dir).unwrap_or_else(|_| mod_dir.to_path_buf());
     if !p.is_dir() {
-        return Err(format!("mod folder not found: {}", p.display()));
+        return Err(format!("mod folder not found: {}", p.shown()));
     }
     if p.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("romfs")) {
         return Ok(p.parent().unwrap().to_path_buf());
@@ -500,9 +501,9 @@ pub fn resolve_mod(mod_dir: &Path) -> Result<PathBuf, String> {
         }
     }
     if p.join("titles").is_dir() {
-        return Err(format!("{}/titles does not contain title {TITLE_HEX}", p.display()));
+        return Err(format!("{}/titles does not contain title {TITLE_HEX}", p.shown()));
     }
-    Err(format!("cannot find romfs/ or titles/{TITLE_HEX}/ in {}", p.display()))
+    Err(format!("cannot find romfs/ or titles/{TITLE_HEX}/ in {}", p.shown()))
 }
 
 /// What `install_mod` did.
@@ -518,7 +519,7 @@ pub struct ModInstall {
 /// LayeredFS does not like an empty overlay (unmapped WriteBlock at boot).
 pub fn install_mod(paths: &Paths, mod_dir: Option<&Path>) -> Result<ModInstall, String> {
     if paths.mods.is_dir() {
-        fs::remove_dir_all(&paths.mods).map_err(|e| format!("{}: {e}", paths.mods.display()))?;
+        fs::remove_dir_all(&paths.mods).map_err(|e| format!("{}: {e}", paths.mods.shown()))?;
     }
     let Some(mod_dir) = mod_dir else { return Ok(ModInstall::default()) };
     let src = resolve_mod(mod_dir)?;
@@ -527,7 +528,7 @@ pub fn install_mod(paths: &Paths, mod_dir: Option<&Path>) -> Result<ModInstall, 
             return Err(format!(
                 "{} is a patch file; Azahar LayeredFS needs a decompressed exefs/code.bin (Luma applies {name} itself). \
                  Export/replace with a rebuilt code.bin instead.",
-                src.join(name).display()
+                src.join(name).shown()
             ));
         }
     }
@@ -571,7 +572,7 @@ pub(crate) fn keep_session(paths: &Paths) -> Result<(), String> {
     }
     let to = paths.saves.join(LAST_SESSION);
     if to.is_dir() {
-        fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        fs::remove_dir_all(&to).map_err(|e| format!("{}: {e}", to.shown()))?;
     }
     copy_dir_all(&paths.save_dir, &to).map(|_| ())
 }
@@ -584,12 +585,12 @@ pub fn install_save(paths: &Paths, name: Option<&str>) -> Result<(), String> {
         keep_session(paths)?;
     }
     if paths.save_dir.is_dir() {
-        fs::remove_dir_all(&paths.save_dir).map_err(|e| format!("{}: {e}", paths.save_dir.display()))?;
+        fs::remove_dir_all(&paths.save_dir).map_err(|e| format!("{}: {e}", paths.save_dir.shown()))?;
     }
     if let Some(name) = name.filter(|n| !n.is_empty()) {
         let src = paths.saves.join(name);
         if !src.is_dir() {
-            return Err(format!("no game save named '{name}' in {}", paths.saves.display()));
+            return Err(format!("no game save named '{name}' in {}", paths.saves.shown()));
         }
         copy_dir_all(&src, &paths.save_dir)?;
     }
@@ -679,7 +680,7 @@ impl Process {
                 s.to_string()
             }
         };
-        let mut line = quote(&exe.display().to_string());
+        let mut line = quote(&exe.shown());
         for a in args {
             line.push(' ');
             line.push_str(&quote(a));
@@ -712,7 +713,7 @@ impl Process {
                 &mut pi,
             );
             if ok == 0 {
-                return Err(format!("failed to start {}: {}", exe.display(), std::io::Error::last_os_error()));
+                return Err(format!("failed to start {}: {}", exe.shown(), std::io::Error::last_os_error()));
             }
             windows_sys::Win32::Foundation::CloseHandle(pi.hThread);
             Ok(Process { handle: pi.hProcess, pid: pi.dwProcessId })
@@ -728,7 +729,7 @@ impl Process {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|e| format!("failed to start {}: {e}", exe.display()))?;
+            .map_err(|e| format!("failed to start {}: {e}", exe.shown()))?;
         let pid = child.id();
         Ok(Process { child, pid })
     }
@@ -834,35 +835,35 @@ impl Emu {
         log: &dyn Fn(String),
     ) -> Result<Emu, String> {
         if !paths.exe.is_file() {
-            return Err(format!("portable Azahar is missing at {}; run the emulator setup first", paths.exe.display()));
+            return Err(format!("portable Azahar is missing at {}; run the emulator setup first", paths.exe.shown()));
         }
         if !rom.is_file() {
-            return Err(format!("ROM not found: {}", rom.display()));
+            return Err(format!("ROM not found: {}", rom.shown()));
         }
         if let Some(s) = save.filter(|s| !s.is_empty())
             && !paths.saves.join(s).is_dir()
         {
-            return Err(format!("no game save named '{s}' in {}", paths.saves.display()));
+            return Err(format!("no game save named '{s}' in {}", paths.saves.shown()));
         }
         // Azahar reads user/load/mods at process start, so install before launching.
         let m = install_mod(&paths, mod_dir)?;
         if m.skipped_empty {
             log("mod: empty (no files to overlay), booting retail".into());
         } else if m.files > 0 {
-            log(format!("mod: {} file(s), {:.1} MB -> {}", m.files, m.bytes as f64 / 1e6, paths.mods.display()));
+            log(format!("mod: {} file(s), {:.1} MB -> {}", m.files, m.bytes as f64 / 1e6, paths.mods.shown()));
         }
-        fs::create_dir_all(workdir).map_err(|e| format!("{}: {e}", workdir.display()))?;
+        fs::create_dir_all(workdir).map_err(|e| format!("{}: {e}", workdir.shown()))?;
         kill_test_emulators(&paths); // one instance only: the RPC port is fixed
         configure(&paths.ini, settings)?;
         install_save(&paths, save)?;
         let mut args = vec![];
         if let Some(movie) = movie {
             let mp = workdir.join("input.ctm");
-            fs::write(&mp, movie.bytes(3600.0)).map_err(|e| format!("{}: {e}", mp.display()))?;
+            fs::write(&mp, movie.bytes(3600.0)).map_err(|e| format!("{}: {e}", mp.shown()))?;
             args.push("-p".to_string());
-            args.push(mp.display().to_string());
+            args.push(mp.shown());
         }
-        args.push(rom.display().to_string());
+        args.push(rom.shown());
         let _ = fs::remove_file(&paths.log);
         let proc = Process::spawn(&paths.exe, &args, &paths.azahar)?;
         let rpc = Rpc::new(Duration::from_secs(2), 2)?;
@@ -1019,7 +1020,7 @@ impl Emu {
     pub fn shot(&mut self, path: &Path) -> Result<(), String> {
         for _ in 0..20 {
             match self.rpc.screenshot(false) {
-                Ok((_, _, png)) => return fs::write(path, png).map_err(|e| format!("{}: {e}", path.display())),
+                Ok((_, _, png)) => return fs::write(path, png).map_err(|e| format!("{}: {e}", path.shown())),
                 Err(e) if e.contains("Busy") => std::thread::sleep(Duration::from_millis(50)),
                 Err(e) => return Err(e),
             }
@@ -1097,15 +1098,15 @@ pub fn boot(root: &Path, o: &BootOptions, log: &dyn Fn(String)) -> BootResult {
     });
     let shot = std::path::absolute(&shot).unwrap_or(shot);
     let workdir = shot.parent().map(Path::to_path_buf).unwrap_or_else(|| paths.runs.join("boot"));
-    log(format!("ROM:    {}", rom.display()));
-    log(format!("mod:    {}", o.mod_dir.as_ref().map(|p| p.display().to_string()).unwrap_or("(none - retail boot)".into())));
-    log(format!("output: {}", shot.display()));
+    log(format!("ROM:    {}", rom.shown()));
+    log(format!("mod:    {}", o.mod_dir.as_ref().map(|p| p.shown()).unwrap_or("(none - retail boot)".into())));
+    log(format!("output: {}", shot.shown()));
     let error = |msg: String| {
         log(format!("ERROR: {msg}"));
         BootResult { code: 3, shot: shot.clone(), report: None }
     };
     if !rom.is_file() {
-        return error(format!("ROM not found: {}", rom.display()));
+        return error(format!("ROM not found: {}", rom.shown()));
     }
     let Some(api) = gpu_value(&o.gpu) else { return error(format!("unknown GPU backend {}", o.gpu)) };
     let mut extra = vec![("use_gdbstub".to_string(), "false".to_string()), ("graphics_api".to_string(), api.to_string())];
@@ -1224,14 +1225,14 @@ pub fn boot(root: &Path, o: &BootOptions, log: &dyn Fn(String)) -> BootResult {
         Value::Object(m)
     });
     let report = json!({
-        "rom": rom.display().to_string(),
-        "mod": o.mod_dir.as_ref().map(|p| p.display().to_string()),
+        "rom": rom.shown(),
+        "mod": o.mod_dir.as_ref().map(|p| p.shown()),
         "outcome": outcome,
         "detail": detail,
         "basis": basis,
         "game_seconds": (game_time * 100.0).round() / 100.0,
         "real_seconds": (elapsed() * 10.0).round() / 10.0,
-        "screenshot": shot_ok.then(|| shot.display().to_string()),
+        "screenshot": shot_ok.then(|| shot.shown()),
         "title_strings": title_strings,
         "screen": stats,
         "emulation_speed": perf.as_ref().and_then(|p| p.get("emulation_speed")).cloned(),
@@ -1256,7 +1257,7 @@ pub fn boot(root: &Path, o: &BootOptions, log: &dyn Fn(String)) -> BootResult {
             2
         }
     };
-    log(format!("screenshot: {}", shot.display()));
+    log(format!("screenshot: {}", shot.shown()));
     BootResult { code, shot, report: Some(report) }
 }
 
@@ -1267,13 +1268,13 @@ fn adopt_legacy_layout(root: &Path, paths: &Paths, log: &dyn Fn(String)) -> Resu
     let legacy = root.join("third_party").join("azahar");
     if legacy.is_dir() && !paths.azahar.is_dir() {
         fs::create_dir_all(&paths.data_root).map_err(|e| e.to_string())?;
-        fs::rename(&legacy, &paths.azahar).map_err(|e| format!("{}: {e}", legacy.display()))?;
-        log(format!("moved {} -> {}", legacy.display(), paths.azahar.display()));
+        fs::rename(&legacy, &paths.azahar).map_err(|e| format!("{}: {e}", legacy.shown()))?;
+        log(format!("moved {} -> {}", legacy.shown(), paths.azahar.shown()));
     }
     for (src, dst) in [(paths.azahar.join("saves"), &paths.saves), (paths.azahar.join("runs"), &paths.runs)] {
         if src.is_dir() && !dst.is_dir() {
-            fs::rename(&src, dst).map_err(|e| format!("{}: {e}", src.display()))?;
-            log(format!("moved {} -> {}", src.display(), dst.display()));
+            fs::rename(&src, dst).map_err(|e| format!("{}: {e}", src.shown()))?;
+            log(format!("moved {} -> {}", src.shown(), dst.shown()));
         }
     }
     Ok(())
@@ -1294,9 +1295,9 @@ pub fn find_azahar_source(root: &Path, explicit: Option<&Path>) -> Option<PathBu
 }
 
 fn copy_tree_skipping(src: &Path, dst: &Path, skip: &[&str]) -> Result<u64, String> {
-    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.shown()))?;
     let mut bytes = 0;
-    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))?.flatten() {
+    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.shown()))?.flatten() {
         let name = entry.file_name();
         if skip.iter().any(|s| name.to_string_lossy().eq_ignore_ascii_case(s)) {
             continue;
@@ -1305,7 +1306,7 @@ fn copy_tree_skipping(src: &Path, dst: &Path, skip: &[&str]) -> Result<u64, Stri
         if entry.file_type().map_err(|e| e.to_string())?.is_dir() {
             bytes += copy_tree_skipping(&entry.path(), &to, skip)?;
         } else {
-            bytes += fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+            bytes += fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", to.shown()))?;
         }
     }
     Ok(bytes)
@@ -1319,12 +1320,12 @@ pub fn setup(root: &Path, source: Option<&Path>, log: &dyn Fn(String)) -> Result
     let paths = Paths::new(root);
     adopt_legacy_layout(root, &paths, log)?;
     for d in [&paths.data_root, &paths.saves, &paths.runs, &paths.user.join("load").join("mods")] {
-        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.shown()))?;
     }
     if !paths.exe.is_file() {
         let src = find_azahar_source(root, source)
             .ok_or("no Azahar install found; choose the folder that contains azahar.exe")?;
-        log(format!("installing Azahar from {} -> {} (once, ~320 MB)", src.display(), paths.azahar.display()));
+        log(format!("installing Azahar from {} -> {} (once, ~320 MB)", src.shown(), paths.azahar.shown()));
         copy_tree_skipping(&src, &paths.azahar, &["user", "saves", "runs", "__pycache__"])?;
     }
     if !paths.ini.is_file() {
@@ -1339,31 +1340,31 @@ pub fn setup(root: &Path, source: Option<&Path>, log: &dyn Fn(String)) -> Result
         std::thread::sleep(Duration::from_secs(2));
         p.kill();
         if !paths.ini.is_file() {
-            return Err(format!("Azahar did not write {}", paths.ini.display()));
+            return Err(format!("Azahar did not write {}", paths.ini.shown()));
         }
     }
     configure(&paths.ini, &profile(&[]))?;
     let code = paths.data_root.join("code_jp.bin");
     let rom = std::env::var_os("DQ11_ROM").map(PathBuf::from).unwrap_or_else(|| crate::paths::boot_rom(root));
     if !code.is_file() && rom.is_file() {
-        let img = crate::ctr::Image::open(&rom).map_err(|e| format!("{}: {e}", rom.display()))?;
+        let img = crate::ctr::Image::open(&rom).map_err(|e| format!("{}: {e}", rom.shown()))?;
         let exefs = img.ncch.exefs().map_err(|e| e.to_string())?.ok_or("the ROM has no ExeFS")?;
         let mut c = exefs.read(".code").map_err(|e| e.to_string())?;
         if img.ncch.exheader().map_err(|e| e.to_string())?.get(0x0D).is_some_and(|f| f & 1 == 1) {
             c = crate::blz::decompress(&c).map_err(|e| e.to_string())?;
         }
-        fs::write(&code, c).map_err(|e| format!("{}: {e}", code.display()))?;
-        log(format!("extracted {}", code.display()));
+        fs::write(&code, c).map_err(|e| format!("{}: {e}", code.shown()))?;
+        log(format!("extracted {}", code.shown()));
     }
     fs::write(
         paths.user.join("DQXI_EMU_PROFILE.txt"),
         "DQXI_Disassemblr emulator data root\nemulator binary copied once by `dqxi setup emulator` (dqxi_formats::emu::setup)\n",
     )
     .map_err(|e| e.to_string())?;
-    log(format!("ready: {}", paths.exe.display()));
-    log(format!("user:  {}", paths.user.display()));
-    log(format!("saves: {}", paths.saves.display()));
-    log(format!("runs:  {}", paths.runs.display()));
+    log(format!("ready: {}", paths.exe.shown()));
+    log(format!("user:  {}", paths.user.shown()));
+    log(format!("saves: {}", paths.saves.shown()));
+    log(format!("runs:  {}", paths.runs.shown()));
     Ok(())
 }
 

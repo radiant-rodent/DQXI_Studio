@@ -14,6 +14,7 @@
 //! the level picture of `ui/map/<level>_{3d,2d}.pack` (level_map_image get), scaled to fit 256 px. 3D battle
 //! places are rendered by the editor itself. A picture is remade when its source file is newer than it.
 
+use crate::paths::Shown;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,7 +52,7 @@ fn map_levels(root: &Path, m: &Path, mode: &str) -> Vec<String> {
 }
 
 fn level_music(root: &Path, m: &Path, cmd: &str) -> Result<Value, String> {
-    let args = [cmd.to_string(), "--mod".into(), m.display().to_string()];
+    let args = [cmd.to_string(), "--mod".into(), m.shown()];
     let text = crate::level_tools::cmd_level_music(root, &args).map_err(|e| format!("level_music {cmd}: {e:?}"))?;
     serde_json::from_str(&text).map_err(|e| format!("level_music {cmd}: {e}"))
 }
@@ -72,7 +73,7 @@ fn listing(root: &Path, m: &Path, out: &Path) -> Result<Value, String> {
         }
     }
     Ok(json!({
-        "out": out.display().to_string(),
+        "out": out.shown(),
         "bg3d": bg3d,
         "bg2d": bg2d,
         "map3d": map_levels(root, m, "3d"),
@@ -157,7 +158,7 @@ fn make_map(root: &Path, m: &Path, out: &Path, level: &str, mode: &str, force: b
     }
     fs::create_dir_all(dst.parent()?).ok()?;
     let args: Vec<String> =
-        ["get", level, "--mod", &m.display().to_string(), "--png", &dst.display().to_string(), "--mode", mode].map(String::from).to_vec();
+        ["get", level, "--mod", &m.shown(), "--png", &dst.shown(), "--mode", mode].map(String::from).to_vec();
     // layouts without a level picture ("nomap") fail here: no preview for them
     crate::level_map_image::cmd(root, &args).ok()?;
     let (w, h, rgba) = read_png_rgba(&dst)?;
@@ -209,7 +210,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> ToolOut {
             let name = pos.get(1).cloned().unwrap_or_default();
             let wav = make_music(root, &m, &out, &name, force);
             let code = if wav.is_some() { 0 } else { 1 };
-            ToolOut { stdout: line(json!({"name": name, "wav": wav.map(|p| p.display().to_string())})), stderr: String::new(), code }
+            ToolOut { stdout: line(json!({"name": name, "wav": wav.map(|p| p.shown())})), stderr: String::new(), code }
         }
         Some(cmd @ ("list" | "make")) => {
             let lst = match listing(root, &m, &out) {

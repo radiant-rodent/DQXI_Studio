@@ -3,6 +3,7 @@
 //! ETC1 / ETC1A4 encoder: per half-block the quantised average colour and the best of the eight modifier tables).
 //! Output is byte-identical to the Python encoders.
 
+use crate::paths::Shown;
 use std::path::Path;
 
 use crate::bflim::{self, fmt_from_code};
@@ -339,8 +340,8 @@ pub fn mip_count(data: &[u8]) -> Result<usize, String> {
 
 /// RGBA8 pixels of a PNG, converted like Pillow's `convert("RGBA")` (palette + tRNS, grey, 16-bit high byte).
 pub fn read_png_rgba(path: &Path) -> Result<(usize, usize, Vec<u8>), String> {
-    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    read_png_rgba_bytes(&data, &path.display().to_string())
+    let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.shown()))?;
+    read_png_rgba_bytes(&data, &path.shown())
 }
 
 /// `read_png_rgba` of PNG bytes (`what` names the source in error messages).
@@ -371,8 +372,8 @@ pub fn read_png_rgba_bytes(data: &[u8], what: &str) -> Result<(usize, usize, Vec
 
 /// PNG dimensions only (Pillow `Image.open(...).size`).
 pub fn png_size(path: &Path) -> Result<(usize, usize), String> {
-    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().map_err(|e| format!("cannot identify image file {}: {e}", path.display()))?;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.shown()))?;
+    let reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().map_err(|e| format!("cannot identify image file {}: {e}", path.shown()))?;
     let i = reader.info();
     Ok((i.width as usize, i.height as usize))
 }

@@ -1,5 +1,6 @@
 //! Raw-file browser for the exact extracted RomFS tree.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 
 use crate::app::ViewerApp;
@@ -204,12 +205,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 ui.label(theme::heading(f.rel.clone()));
                 ui.label(theme::faint_label(format!("{} · {}", f.kind, human_size(f.size))));
                 if crate::ui::widgets::btn(ui, "Reveal").clicked() {
-                    let _ = std::process::Command::new("explorer")
-                        .arg(format!("/select,{}", f.path.display()))
-                        .spawn();
+                    crate::ui::widgets::reveal_file(&f.path);
                 }
                 if crate::ui::widgets::btn(ui, "Copy path").clicked() {
-                    ui.ctx().copy_text(f.path.display().to_string());
+                    ui.ctx().copy_text(f.path.shown());
                 }
             });
             ui.separator();

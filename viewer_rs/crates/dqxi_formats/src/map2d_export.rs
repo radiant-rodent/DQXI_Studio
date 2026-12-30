@@ -10,6 +10,7 @@
 //!
 //! JSON outputs are byte-identical to the Python tool's, images pixel-identical.
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -445,7 +446,7 @@ impl Canvas {
 
 fn sheets(p: &Paths, level: &str) -> R<HashMap<String, Sheet>> {
     let path = p.bg.join(level).join(format!("{level}.bch"));
-    let data = fs::read(&path).map_err(|e| format!("FileNotFoundError: {}: {e}", path.display()))?;
+    let data = fs::read(&path).map_err(|e| format!("FileNotFoundError: {}: {e}", path.shown()))?;
     let parser = crate::bch::BchParser::new(&data, None)?;
     Ok(parser.extract_textures()?.into_iter().map(|(n, im)| (n, Sheet { w: im.w, h: im.h, px: im.rgba })).collect())
 }
@@ -623,7 +624,7 @@ fn name_list(data: &[u8]) -> Vec<String> {
 
 fn sprite_names(p: &Paths) -> R<Vec<String>> {
     let path = p.data.join("gamecmn").join("res_model2d.bxon");
-    let raw = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let raw = fs::read(&path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let first = raw.windows(5).position(|w| w == b"p0001").map(|i| i as i64).unwrap_or(-1);
     Ok(name_list(&raw[(first - 4).max(0) as usize..]))
 }
@@ -689,7 +690,7 @@ fn sprite_frames(p: &Paths) -> R<Py> {
         if !png.is_file() {
             continue;
         }
-        let (w_, h_) = png_size(&png).ok_or_else(|| format!("cannot read {}", png.display()))?;
+        let (w_, h_) = png_size(&png).ok_or_else(|| format!("cannot read {}", png.shown()))?;
         let d = fs::read(p.models2d.join(&sheet).join(&f)).map_err(|e| e.to_string())?;
         let mut o = 0x40;
         while (o as i64) < d.len() as i64 - 24 {

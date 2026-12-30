@@ -5,6 +5,7 @@
 //! The asset sample is evenly spaced over the sorted files (Python drew it with `random.seed(1)`), so the
 //! files checked differ from the Python tool's; the checks themselves are the same.
 
+use crate::paths::Shown;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -124,8 +125,8 @@ fn check_gltf(path: &Path) -> Option<String> {
 }
 
 fn read_json(path: &Path) -> Result<Value, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.shown()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.shown()))
 }
 
 /// `verify_assets.py --sample N`: writes `audit/ASSET_VERIFICATION.json`.
@@ -179,7 +180,7 @@ pub fn assets(root: &Path, sample_size: usize) -> Result<Outcome, String> {
             if let Some(err) = check(p) {
                 bad += 1;
                 if errors.len() < 100 {
-                    errors.push(json!({"group": name, "file": p.display().to_string(), "error": err}));
+                    errors.push(json!({"group": name, "file": p.shown(), "error": err}));
                 }
             }
         }
@@ -200,7 +201,7 @@ pub fn assets(root: &Path, sample_size: usize) -> Result<Outcome, String> {
     let audit = root.join("audit");
     fs::create_dir_all(&audit).map_err(|e| e.to_string())?;
     let out = audit.join("ASSET_VERIFICATION.json");
-    fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", out.shown()))?;
     lines.push(format!("OK={}  ->  audit/ASSET_VERIFICATION.json", if ok { "True" } else { "False" }));
     Ok(Outcome { ok, lines })
 }
@@ -219,11 +220,11 @@ pub fn model_textures(root: &Path, max_report: usize) -> Result<Outcome, String>
     let models = root.join("game_assets").join("models");
     let map_file = models.join("material_map.json.gz");
     let mut text = String::new();
-    flate2::read::GzDecoder::new(fs::File::open(&map_file).map_err(|e| format!("missing {}: {e}", map_file.display()))?)
+    flate2::read::GzDecoder::new(fs::File::open(&map_file).map_err(|e| format!("missing {}: {e}", map_file.shown()))?)
         .read_to_string(&mut text)
-        .map_err(|e| format!("{}: {e}", map_file.display()))?;
-    let manifest: Map<String, Value> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", map_file.display()))?;
-    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).display().to_string();
+        .map_err(|e| format!("{}: {e}", map_file.shown()))?;
+    let manifest: Map<String, Value> = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", map_file.shown()))?;
+    let rel = |p: &Path| p.strip_prefix(root).unwrap_or(p).shown();
     let (mut total, mut bad, mut missing, mut no_source) = (0usize, vec![], vec![], vec![]);
     for mtl in rglob(&models, "mtl") {
         total += 1;
@@ -289,7 +290,7 @@ pub fn model_textures(root: &Path, max_report: usize) -> Result<Outcome, String>
     });
     let out = root.join("audit").join("MODEL_TEXTURE_VERIFICATION.json");
     fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
-    fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::write(&out, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", out.shown()))?;
     let mut lines = vec![format!(
         "models={total} manifest={} unexpected_models={} missing_files={} no_source={}",
         manifest.len(),
@@ -303,7 +304,7 @@ pub fn model_textures(root: &Path, max_report: usize) -> Result<Outcome, String>
     for p in missing.iter().take(max_report) {
         lines.push(format!("  MISSING {p}"));
     }
-    lines.push(format!("{} -> {}", if ok { "OK" } else { "FAIL" }, out.display()));
+    lines.push(format!("{} -> {}", if ok { "OK" } else { "FAIL" }, out.shown()));
     Ok(Outcome { ok, lines })
 }
 
@@ -314,15 +315,15 @@ pub fn packs(files: &[PathBuf]) -> Vec<String> {
         let data = match fs::read(f) {
             Ok(d) => d,
             Err(e) => {
-                problems.push(format!("{}: {e}", f.display()));
+                problems.push(format!("{}: {e}", f.shown()));
                 continue;
             }
         };
         match std::panic::catch_unwind(|| crate::pack::Pack::parse(&data)) {
-            Ok(Ok(p)) if p.entries.is_empty() => problems.push(format!("{}: PACK has no members", f.display())),
+            Ok(Ok(p)) if p.entries.is_empty() => problems.push(format!("{}: PACK has no members", f.shown())),
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => problems.push(format!("{}: {e}", f.display())),
-            Err(_) => problems.push(format!("{}: malformed PACK (offsets out of range)", f.display())),
+            Ok(Err(e)) => problems.push(format!("{}: {e}", f.shown())),
+            Err(_) => problems.push(format!("{}: malformed PACK (offsets out of range)", f.shown())),
         }
     }
     problems

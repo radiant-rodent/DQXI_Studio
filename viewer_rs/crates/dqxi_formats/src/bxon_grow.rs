@@ -1,6 +1,7 @@
 //! Add rows to a BXON parameter table: port of `tools/bxon_grow.py` (grow with pointer fixes and a full
 //! re-decode check, item-table growth helpers, placeholder claims, the CLI).
 
+use crate::paths::Shown;
 use crate::table::{Field, Schemas, Table, Val};
 use std::collections::HashSet;
 use std::path::Path;
@@ -408,7 +409,7 @@ pub struct GrowArgs {
 pub fn grow_cli(root: &Path, a: &GrowArgs) -> Result<Vec<String>, String> {
     let schemas = Schemas::load(root)?;
     let src = root.join("game_data").join("packs").join(Path::new(&a.table.replace('\\', "/")).with_extension("bxon"));
-    let table = Table::new(&schemas, &a.table, std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?)?;
+    let table = Table::new(&schemas, &a.table, std::fs::read(&src).map_err(|e| format!("{}: {e}", src.shown()))?)?;
     let (row_size, ptrs) = match &a.pointer_offsets {
         Some(p) => {
             let mut p = p.clone();
@@ -480,7 +481,7 @@ pub fn grow_cli(root: &Path, a: &GrowArgs) -> Result<Vec<String>, String> {
     if let Some(out) = &a.out {
         std::fs::create_dir_all(out.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
         std::fs::write(out, &grown).map_err(|e| e.to_string())?;
-        lines.push(format!("  wrote {}", out.display()));
+        lines.push(format!("  wrote {}", out.shown()));
     }
     if a.save_mod {
         let (pack, member) = crate::modfs::pack_of(&a.table);

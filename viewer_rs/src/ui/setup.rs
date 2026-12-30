@@ -5,6 +5,7 @@
 //! prints `@@` lines (status JSON and build progress), so the wizard and the command line can never
 //! disagree. This file only draws pages and streams the output.
 
+use dqxi_formats::paths::Shown;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -223,6 +224,8 @@ pub struct Setup {
     /// adding what an older setup left out of a finished project; the editor opens by itself afterwards
     repair: bool,
     pub tour: bool,
+    /// make the C of all functions when the editor opens; only when the user ticks it
+    pub prepare_c: bool,
 }
 
 /// A data build was started and has not come to its end.
@@ -271,6 +274,7 @@ impl Setup {
             reload: false,
             repair: false,
             tour: false,
+            prepare_c: false,
         };
         if open && incomplete_old(root) {
             s.repair = true;
@@ -320,7 +324,7 @@ impl Setup {
                 self.stream = Some(s);
             }
             Err(e) => {
-                self.tool_error = Some(format!("{} could not be started ({e}).", exe.display()));
+                self.tool_error = Some(format!("{} could not be started ({e}).", exe.shown()));
                 self.status = None;
             }
         }
@@ -985,6 +989,15 @@ impl Setup {
             } else {
                 Self::status_line(ui, self.page_done(*page), *title);
             }
+        }
+        if ready {
+            ui.add_space(10.0);
+            let e = dqxi_decomp::engine::typical(crate::ui::panels::code_prepare::free_memory());
+            ui.checkbox(&mut self.prepare_c, "Prepare the C of all functions of the game (optional)");
+            Self::body(ui, &format!(
+                "Only for searching the game's code. It takes {} on this computer while you work, and about {} on the disk. \
+                 Without it, each function is turned into C when you open it. You can also start it later in Engine Code.",
+                crate::ui::panels::code_prepare::about(e.time), crate::utils::human_size(e.bytes)));
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {

@@ -6,6 +6,7 @@
 //! through a small input hook in the copy's `code.bin` and the emulator's memory interface. The mod, the export and the
 //! player's saves are only read.
 
+use crate::paths::Shown;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -129,7 +130,7 @@ pub fn with_arrival(raw: &[u8], donor: &[u8], spot: &Spot) -> R<Vec<u8>> {
 
 fn retail_member(root: &Path, pack: &str, member: &str) -> R<Vec<u8>> {
     let path = root.join("game_data/romfs").join(pack);
-    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let raw = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let p = Pack::parse(&raw)?;
     let e = p.entries.iter().find(|e| e.name == member).ok_or_else(|| format!("{pack} has no {member}"))?;
     Ok(p.data(e).to_vec())
@@ -224,7 +225,7 @@ pub fn save_at(slot: &[u8], map: u16, flat: bool) -> R<Vec<u8>> {
 
 /// Writes the test save: every slot is the chosen one, so it does not matter which the game offers first.
 fn write_save(root: &Path, from: &Slot, map: u16, flat: bool) -> R<()> {
-    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.shown());
     // before the last test save is replaced: otherwise it would look like the player's own
     emu::keep_session(&Paths::new(root))?;
     let to = Paths::new(root).saves.join(NAME);
@@ -394,9 +395,9 @@ pub struct Ready {
 pub fn prepare(root: &Path, export: Option<&Path>, spot: &Spot, save: &Slot) -> R<Ready> {
     let dir = root.join("build").join(NAME);
     if dir.is_dir() {
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.shown()))?;
     }
-    std::fs::create_dir_all(dir.join("romfs")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir.join("romfs")).map_err(|e| format!("{}: {e}", dir.shown()))?;
     if let Some(e) = export {
         emu::copy_dir_all(&emu::resolve_mod(e)?, &dir)?;
     }
@@ -410,7 +411,7 @@ pub fn prepare(root: &Path, export: Option<&Path>, spot: &Spot, save: &Slot) -> 
     write_save(root, save, map, spot.flat)?;
     let at = [dir.join("code.bin"), dir.join("exefs/code.bin")].into_iter().find(|p| p.is_file());
     let from = at.clone().unwrap_or_else(|| crate::game_version::code_path(root, None));
-    let code = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.display())).and_then(|c| with_keys(&c));
+    let code = std::fs::read(&from).map_err(|e| format!("{}: {e}", from.shown())).and_then(|c| with_keys(&c));
     let no_keys = match code {
         Ok(code) => std::fs::write(at.unwrap_or_else(|| dir.join("code.bin")), code).err().map(|e| e.to_string()),
         Err(e) => Some(e),
@@ -450,7 +451,7 @@ pub fn ensure_test_save(root: &Path) -> R<()> {
         std::fs::write(part.join("00000001.metadata"), meta)?;
         std::fs::rename(&part, &to)
     };
-    write().map_err(|e: std::io::Error| format!("{}: {e}", to.display()))
+    write().map_err(|e: std::io::Error| format!("{}: {e}", to.shown()))
 }
 
 /// The save a run starts with: the chosen one, else the test save, else the longest played.

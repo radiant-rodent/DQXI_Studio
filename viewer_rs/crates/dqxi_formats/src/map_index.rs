@@ -8,6 +8,7 @@
 //!
 //! Each output is byte-identical to the Python tool's.
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -112,7 +113,7 @@ fn level_map_names(lm: &[u8], rows: usize) -> Vec<(String, usize)> {
 
 fn read_level_map(root: &Path) -> Result<Vec<u8>, String> {
     let p = packs(root).join("syscmn").join("level_map.bxon");
-    fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+    fs::read(&p).map_err(|e| format!("{}: {e}", p.shown()))
 }
 
 // ------------------------------------------------------------------------------------------- free flags
@@ -285,7 +286,7 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
 
 pub fn encounters(root: &Path) -> Result<String, String> {
     let src = packs(root).join("gamecmn").join("encount_table.bxon");
-    let raw = fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let raw = fs::read(&src).map_err(|e| format!("{}: {e}", src.shown()))?;
     let count = u32_at(&raw, 0x20) as usize;
     let mut rows: Vec<Py> = Vec::new();
     let mut ids: Vec<i64> = Vec::new();
@@ -355,7 +356,7 @@ pub fn encounters(root: &Path) -> Result<String, String> {
         files_under(&packs(root).join(sub), &mut files);
         files.retain(|f| f.file_name().is_none_or(|n| n != "encount_table.bxon"));
         let found = crate::extract::par_in_order(&files, |f| -> Result<HashSet<u32>, String> {
-            let data = fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            let data = fs::read(f).map_err(|e| format!("{}: {e}", f.shown()))?;
             Ok(data.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).filter(|v| big.contains(v)).collect())
         });
         for f in found {
@@ -417,7 +418,7 @@ fn model_names_in(data: &[u8]) -> Vec<String> {
 
 fn model_name_list(root: &Path) -> Result<Vec<String>, String> {
     let p = packs(root).join("gamecmn").join("res_model3d.bxon");
-    let raw = fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let raw = fs::read(&p).map_err(|e| format!("{}: {e}", p.shown()))?;
     let first = raw.windows(8).position(|w| w == b"cha01100").map(|i| i as i64).unwrap_or(-1);
     // raw[first - 4:] with Python's negative-index slicing
     let start = first - 4;
@@ -482,7 +483,7 @@ pub fn entity_models(root: &Path) -> Result<String, String> {
     let name_of = |k: &str| names.get(k).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())).cloned();
     let schemas = Schemas::load(root)?;
     let src = packs(root).join("gamecmn").join("enemy_base.bxon");
-    let table = Table::new(&schemas, "gamecmn/enemy_base.json", fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?)?;
+    let table = Table::new(&schemas, "gamecmn/enemy_base.json", fs::read(&src).map_err(|e| format!("{}: {e}", src.shown()))?)?;
     let f_model = table.field("model")?.clone();
     let f_name = table.field("name")?.clone();
     let text = |v: Val| match v {
@@ -508,7 +509,7 @@ pub fn entity_models(root: &Path) -> Result<String, String> {
     let maps_list: Vec<Py> = level_map_names(&lm, (lm.len().saturating_sub(0x2C)) / 28).into_iter().map(|(n, _)| Py::Str(n)).collect();
     let (regions, tables) = npc_tables(root, &lm)?;
     let fd = packs(root).join("fieldcmn").join("fixed_drop_param.bxon");
-    let raw = fs::read(&fd).map_err(|e| format!("{}: {e}", fd.display()))?;
+    let raw = fs::read(&fd).map_err(|e| format!("{}: {e}", fd.shown()))?;
     let drops: Vec<Py> = (0..(raw.len().saturating_sub(0x2C)) / 8)
         .map(|i| Py::from(vec![u16_at(&raw, 0x2C + 8 * i), u16_at(&raw, 0x2E + 8 * i)]))
         .collect();

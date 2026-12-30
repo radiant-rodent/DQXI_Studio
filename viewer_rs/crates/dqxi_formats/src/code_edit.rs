@@ -37,7 +37,7 @@ fn current_code(root: &Path) -> Result<Vec<u8>, String> {
     }
 }
 
-fn catalogue(root: &Path) -> Vec<Map<String, Value>> {
+pub fn catalogue(root: &Path) -> Vec<Map<String, Value>> {
     let funcs = gv::functions(root);
     let ch = gv::code_changes(root, None);
     let mut patched: BTreeMap<u32, &Value> = BTreeMap::new();
@@ -56,6 +56,9 @@ fn catalogue(root: &Path) -> Vec<Map<String, Value>> {
         m.insert("name".into(), Value::String(f.name));
         m.insert("mode".into(), Value::String(f.mode));
         m.insert("file".into(), Value::String(f.file));
+        if f.place {
+            m.insert("place".into(), Value::Bool(true));
+        }
         if let Some(p) = patched.get(&f.address) {
             if let Some(k) = p.get("kind") {
                 m.insert("patch_kind".into(), k.clone());

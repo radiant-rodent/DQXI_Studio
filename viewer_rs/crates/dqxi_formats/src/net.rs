@@ -1,6 +1,7 @@
 //! The two things the project fetches from the internet: GitHub release lists and release files.
 //! Every download is checked against the SHA-256 GitHub publishes for it before it is used.
 
+use crate::paths::Shown;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
@@ -119,7 +120,7 @@ pub fn download(asset: &Asset, dst: &Path, progress: &dyn Fn(u64, u64)) -> Resul
     let res = (|| -> Result<(), String> {
         let mut resp = agent(Duration::from_secs(1800)).get(&asset.url).call().map_err(explain)?;
         let mut body = resp.body_mut().as_reader();
-        let mut f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+        let mut f = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.shown()))?;
         let (mut h, mut buf, mut done) = (Sha256::new(), vec![0u8; 1 << 16], 0u64);
         loop {
             let n = body.read(&mut buf).map_err(|e| format!("the download stopped: {e}"))?;
@@ -142,7 +143,7 @@ pub fn download(asset: &Asset, dst: &Path, progress: &dyn Fn(u64, u64)) -> Resul
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
-    std::fs::rename(&part, dst).map_err(|e| format!("{}: {e}", dst.display()))
+    std::fs::rename(&part, dst).map_err(|e| format!("{}: {e}", dst.shown()))
 }
 
 /// The numbers of a version or tag: "v1.10.2" -> [1, 10, 2].

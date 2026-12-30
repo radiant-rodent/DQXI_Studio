@@ -159,3 +159,41 @@ fn my_changes_names_the_level() {
     assert_eq!(r.app.changes.error, "");
     assert!(r.app.changes.cards.is_empty() && !r.root().join(format!("mod/romfs/level3d/{A}.pack")).exists());
 }
+
+#[test]
+fn changed_code_is_shown_line_by_line() {
+    use crate::ui::change_words::{self, STORY};
+    use crate::ui::code_changes::Of;
+    use dqxi_formats::{codebin::BASE, game_version, mod_diff::{Mark, Row}};
+    let Some(mut r) = Run::new("code_changes") else { return };
+    let root = r.root();
+    // a small program: "Second" is changed
+    std::fs::create_dir_all(root.join("decomp/ghidra")).unwrap();
+    let f = |at: u32, name: &str| format!("{{\"address\": \"0x{at:08X}\", \"size\": 32, \"name\": \"{name}\", \"mode\": \"arm\"}}\n");
+    std::fs::write(root.join("decomp/ghidra/functions_merged.jsonl"), f(BASE, "First") + &f(BASE + 32, "Second")).unwrap();
+    let was = 0xE1A00000u32.to_le_bytes().repeat(16);
+    let mut now = was.clone();
+    now[48..52].copy_from_slice(&0xE12FFF1Eu32.to_le_bytes());
+    for (p, d) in [(game_version::code_path(&root, None), &was), (root.join("mod/code/code.bin"), &now)] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, d).unwrap();
+    }
+    r.app.show_changes();
+    r.work();
+    let card = r.app.changes.cards.iter().find(|c| c.group == STORY).unwrap_or_else(|| panic!("{:?} {}", r.app.changes.cards, r.app.changes.error));
+    assert_eq!(card.lines.iter().map(|l| (l.what.as_str(), l.code.clone())).collect::<Vec<_>>(), [("Function Second", Some(Of::Program(Some(BASE + 48))))]);
+    assert_eq!(change_words::counted(&r.app.changes.cards), "1 text or script");
+
+    let of = card.lines[0].code.clone().unwrap();
+    r.app.changes.code.show(&root, of);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while r.app.changes.code.busy() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        r.frame(vec![]);
+    }
+    let (d, rows) = r.app.changes.code.seen().expect("the diff");
+    assert_eq!((d.name.as_str(), d.gone, d.new), ("Second", 1, 1));
+    assert_eq!((rows[0], *rows.last().unwrap()), (Row::Gap(1), Row::Line(8)));
+    let new = d.lines.iter().find(|l| l.mark == Mark::New).unwrap();
+    assert!(new.at == format!("{:08X}", BASE + 48) && new.text.ends_with("bx lr"), "{new:?}");
+}

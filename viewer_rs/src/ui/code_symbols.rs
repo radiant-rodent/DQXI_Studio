@@ -25,7 +25,7 @@ pub fn function_hover(code: &CodeIndex, index: usize, at: Option<u32>) -> Hover 
     // the title already shows the signature; drop the duplicate line and the source pointer
     doc = doc
         .lines()
-        .filter(|l| !l.starts_with("Signature:") && !l.starts_with("Source:"))
+        .filter(|l| !l.starts_with("Signature:") && !l.starts_with("Source:") && !l.starts_with("Address:"))
         .collect::<Vec<_>>()
         .join("\n")
         .trim()
@@ -38,7 +38,7 @@ pub fn function_hover(code: &CodeIndex, index: usize, at: Option<u32>) -> Hover 
     if let Some(p) = &f.patch {
         location.push_str(&format!("  \u{b7}  patched ({p})"));
     }
-    if let Some(n) = code.usages.count(&f.name) {
+    if let Some(n) = code.count_usages(&f.name) {
         location.push_str(&format!("  \u{b7}  {n} usage(s), Alt+F7"));
     }
     Hover {
@@ -192,15 +192,19 @@ impl Symbols for CSymbols<'_> {
         if !self.code.usages.ready() {
             return None;
         }
-        let list = self.code.usages.get(&name).unwrap_or(&[]);
+        // where a variable is used is only known from the C
+        if self.code.c.as_ref().is_some_and(|c| !(c.has_everything() && c.reading().get().is_some())) && !self.code.by_name.contains_key(&name) {
+            return None;
+        }
+        let list = self.code.usages_of(&name).unwrap_or(&[]);
         Some(
             list.iter()
                 .filter_map(|u| {
                     let f = self.code.functions.get(u.caller)?;
                     Some(UsageItem {
-                        label: format!("{}:{}", f.name, u.line),
+                        label: if u.line > 0 { format!("{}:{}", f.name, u.line) } else { f.name.clone() },
                         snippet: u.snippet.clone(),
-                        target: Target::FunctionLine(f.address, u.line as usize),
+                        target: if u.line > 0 { Target::FunctionLine(f.address, u.line as usize) } else { Target::FunctionCall(f.address, name.clone()) },
                     })
                 })
                 .collect(),

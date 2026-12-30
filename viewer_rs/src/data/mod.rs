@@ -4,6 +4,7 @@ pub mod reload_cell;
 pub mod areas;
 pub mod audio;
 pub mod code;
+pub mod code_c;
 pub mod code_usages;
 pub mod collision;
 pub mod dialogues;

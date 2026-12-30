@@ -252,10 +252,9 @@ size, because the ExHeader code-set sizes are not rewritten. That is what `tools
 - `3ds` BLZ-compresses it, rewrites the ExeFS header and entry hashes, the NCCH ExeFS superblock
   hash, and the image is re-parsed and checked: the decompressed executable inside the output must
   have the SHA-256 of your `mod/code/code.bin`.
-- If the recompressed stream no longer fits the retail ExeFS region, `repack_rom.py` stops with a
-  clear error instead of writing a cartridge whose RomFS starts in the wrong place. In practice an
-  edited `code.bin` keeps the same compressed size (the ExeFS is 0x200-aligned and BLZ lands on the
-  same boundary); if it does not, use the `luma` target, which has no layout constraint.
+- If the recompressed code no longer fits the retail ExeFS region, the region grows and the RomFS behind it moves on
+  in steps of 0x1000 (NCCH fields 0x1A4 and 0x1B0; the partitions behind it move too). Until 0.3.0 the export stopped
+  instead, which made `.3ds` and CIA impossible with World Tree Translation. Tested in Azahar: both start.
 
 The code path is verified as far as a cartridge image can be without hardware: the image's
 containers re-parse, every hash matches, and the executable round-trips through BLZ. It has **not**
@@ -307,7 +306,7 @@ it rebuilds and validates `out/3ds/romfs.bin` without writing the 4 GiB image.
 |---|---|
 | `LayeredFS can only replace RomFS paths …` | The mod adds a file but the `luma` target cannot mount new paths. Use `--target 3ds` or `cia`. |
 | `mod/code/code.bin is N bytes; … must keep the retail decompressed size` | Rebuild with `tools/build.py`; do not add or remove sections. |
-| `rebuilt ExeFS is N bytes but the retail region is M` | The recompressed code changed the layout. Use `--target luma`. |
+| `rebuilt ExeFS is N bytes but the retail region is M` | DQXI Studio 0.3.0 and older. Update it, or use `--target luma`. |
 | `original/romfs.bin hash … is not the retail baseline` | `original/` was modified; re-run `python -m tools.extract_rom` from your own dump. |
 | `--no-rom cannot be combined with the CIA target` | Drop `--no-rom`; a CIA is built from the full `.3ds`. |
 | `is not a decrypted image (NCCH flags …)` | The CIA builder stores unencrypted contents; decrypt your dump first (Godmode9). |

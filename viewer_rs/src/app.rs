@@ -1013,6 +1013,12 @@ impl ViewerApp {
         self.set_section(Section::Code);
     }
 
+    /// The function at this address with the instructions the mod gives it.
+    pub fn open_code_as_changed(&mut self, address: u32) {
+        self.open_code(&format!("0x{address:08X}"));
+        self.panels.code.show_assembly();
+    }
+
     pub fn open_dialogues(&mut self, query: &str, file: Option<&str>) {
         self.panels.dialogues.request(query, file);
         self.set_section(Section::Dialogues);
@@ -1049,6 +1055,9 @@ impl ViewerApp {
     pub fn status_bar_ui(&mut self, ui: &mut egui::Ui, shell: &mut crate::ui::shell::Shell) {
         ui.horizontal(|ui| {
             ui.label(theme::dim_label(self.status.clone()));
+            if let Some(s) = self.panels.code.prepare.status() {
+                ui.label(theme::accent(s));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let unsaved = self.unsaved();
                 if !unsaved.is_empty() {
@@ -1180,6 +1189,9 @@ impl eframe::App for ViewerApp {
                 if std::mem::take(&mut self.setup.reload) {
                     self.reload_all();
                 }
+                if std::mem::take(&mut self.setup.prepare_c) {
+                    self.panels.code.prepare.wanted = true;
+                }
                 if std::mem::take(&mut self.setup.tour) {
                     self.tour.start();
                 }
@@ -1280,6 +1292,7 @@ impl eframe::App for ViewerApp {
             }
         }
         self.tour.show(&ctx, &mut self.section);
+        panels::code_prepare::tick(self, &ctx);
 
         if let Some(renderer) = self.renderer().lock().ok().and_then(|r| r.error.clone()) {
             self.renderer_error = Some(renderer);

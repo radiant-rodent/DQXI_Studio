@@ -5,6 +5,7 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use dqxi_formats::paths::Shown;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -231,7 +232,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                     let mod_dir = args.value("--mod").map(PathBuf::from);
                     let table = args.positional().ok_or("give the table, e.g. syscmn/item.json")?;
                     args.finish()?;
-                    let data = std::fs::read(&patched).map_err(|_| format!("missing patched table {}", patched.display()))?;
+                    let data = std::fs::read(&patched).map_err(|_| format!("missing patched table {}", patched.shown()))?;
                     let line = dqxi_formats::modfs::save_mod(&root, &table, &data, mod_dir.as_deref())?;
                     println!("{line}");
                     println!("export it with: dqxi tool export_mod --target luma   (see docs/reference/REBUILD.md)");
@@ -882,7 +883,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
                     }
                     std::fs::write(&out, &b).map_err(|e| e.to_string())?;
-                    println!("Rebuilt binary saved to {} ({} bytes)", out.display(), b.len());
+                    println!("Rebuilt binary saved to {} ({} bytes)", out.shown(), b.len());
                 }
                 "add-pane" => {
                     let copy = args.value("--copy").ok_or("--copy PANE is required")?;
@@ -891,7 +892,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                     let base = args.value("--base").map(PathBuf::from);
                     let input = PathBuf::from(args.positional().ok_or("give the .bflyt or .layout.json")?);
                     args.finish()?;
-                    let raw = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.display()))?;
+                    let raw = std::fs::read(&input).map_err(|e| format!("{}: {e}", input.shown()))?;
                     let mut d = if raw.starts_with(b"FLYT") { layout::parse_bflyt(&raw)? } else { dqxi_formats::json::loads(&String::from_utf8_lossy(&raw))? };
                     if !d.contains("raw_sections") {
                         let base = base.ok_or("this JSON has no raw sections; pass --base <original .bflyt>")?;
@@ -907,7 +908,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                         std::fs::write(&out, layout::build_bflyt(&mut d)?.0).map_err(|e| e.to_string())?;
                     }
                     let r = dqxi_formats::bxon_grow::py_repr_str;
-                    println!("added pane {} (copy of {}) -> {}", r(&name), r(&copy), out.display());
+                    println!("added pane {} (copy of {}) -> {}", r(&name), r(&copy), out.shown());
                 }
                 "verify" => {
                     let limit = args.value("--limit").map(|v| v.parse::<usize>().map_err(|_| "--limit: not a number")).transpose()?;
@@ -962,7 +963,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
                     }
                     std::fs::write(&out, &b).map_err(|e| e.to_string())?;
-                    println!("Rebuilt BFLIM saved to {} ({} bytes)", out.display(), b.len());
+                    println!("Rebuilt BFLIM saved to {} ({} bytes)", out.shown(), b.len());
                 }
                 "verify" => {
                     let limit = args.value("--limit").map(|v| v.parse::<usize>().map_err(|_| "--limit: not a number")).transpose()?;
@@ -1015,7 +1016,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
             let ch: usize = args.value("--char").ok_or("--char N is required")?.parse().map_err(|_| "--char: not a number")?;
             args.finish()?;
             let p = root.join("game_data").join("packs").join("param").join("region").join(format!("r{region:03}")).join("npc_ie.bxon");
-            let d = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let d = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.shown()))?;
             println!("{}", dqxi_formats::json::dumps_compact(&dqxi_formats::text::dump_char(&d, ch)?, false));
         }
         "help" | "--help" | "-h" => print!("{USAGE}"),
@@ -1061,8 +1062,8 @@ fn layout_verify(root: &std::path::Path, limit: Option<usize>, log: &dyn Fn(Stri
             };
             match rebuilt {
                 Ok(b) if b == raw => None,
-                Ok(b) => Some(format!("  [MISMATCH] {}: len {} vs {}", p.display(), b.len(), raw.len())),
-                Err(e) => Some(format!("  [ERROR] {}: {e}", p.display())),
+                Ok(b) => Some(format!("  [MISMATCH] {}: len {} vs {}", p.shown(), b.len(), raw.len())),
+                Err(e) => Some(format!("  [ERROR] {}: {e}", p.shown())),
             }
         })
         .collect();
@@ -1097,8 +1098,8 @@ fn texture_verify(root: &std::path::Path, limit: Option<usize>, log: &dyn Fn(Str
             let r = bflim::decode(d).and_then(|(rgba, i)| tw::encode_bflim(&rgba, i.width as usize, i.height as usize, &tw::TexInfo::from(&i), Some(d)));
             match r {
                 Ok(b) if &b == d => None,
-                Ok(b) => Some(format!("  [MISMATCH] {}: len {} vs {}", p.display(), b.len(), d.len())),
-                Err(e) => Some(format!("  [ERROR] {}: {e}", p.display())),
+                Ok(b) => Some(format!("  [MISMATCH] {}: len {} vs {}", p.shown(), b.len(), d.len())),
+                Err(e) => Some(format!("  [ERROR] {}: {e}", p.shown())),
             }
         })
         .collect();

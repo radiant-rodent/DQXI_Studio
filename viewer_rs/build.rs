@@ -14,6 +14,11 @@ const DATA: &[&str] = &[
     "tools/assets/custom_room",
     "symbols.json",
     "decomp/ghidra/functions_merged.jsonl",
+    // names of the readable C
+    "orchestration/types/merged/fields.json",
+    "orchestration/types/merged/functions.json",
+    "orchestration/types/merged/globals.json",
+    "orchestration/types/merged/c_locals.json",
     "orchestration/naming/out",
     "include",
     "src",

@@ -1,6 +1,8 @@
 //! Game versions: work on the retail game or on a patched one (the English translation).
 //! Port of `tools/game_version.py`.
 
+use crate::paths::Shown;
+use crate::program;
 use crate::merge::Clash;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -387,11 +389,17 @@ pub struct FuncEntry {
     pub name: String,
     pub mode: String,
     pub file: String,
+    /// a named place, not a function
+    #[serde(default)]
+    pub place: bool,
 }
 
+/// The project's list of functions, with those it misses (`program::complete`) and with sizes that end where the next
+/// one starts.
 pub fn functions(root: &Path) -> Vec<FuncEntry> {
     let path = root.join("decomp").join("ghidra").join("functions_merged.jsonl");
     let mut out = Vec::new();
+
     if let Ok(text) = fs::read_to_string(&path) {
         for line in text.lines() {
             let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -406,8 +414,22 @@ pub fn functions(root: &Path) -> Vec<FuncEntry> {
                 .unwrap_or_else(|| format!("func_{addr_s}"));
             let mode = v.get("mode").and_then(|x| x.as_str()).unwrap_or("arm").to_string();
             let file = v.get("file").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            out.push(FuncEntry { address: addr, size, name, mode, file });
+            let place = v.get("symbol_type").is_some_and(|t| t == "label" || t == "data");
+            out.push(FuncEntry { address: addr, size, name, mode, file, place });
         }
+    }
+    if let Ok(code) = fs::read(retail_code_path(root)) {
+        let list: Vec<program::Func> = out.iter().filter(|f| !f.place).map(|f| program::Func { address: f.address, size: f.size, thumb: f.mode == "thumb" }).collect();
+        let (all, found) = program::complete(&code, &list, program::TEXT_END);
+        let at = |a: u32| all.binary_search_by_key(&a, |f| f.address).ok().map(|i| all[i]);
+        let mut known = std::collections::HashSet::new();
+        for f in &mut out {
+            known.insert(f.address);
+            if let Some(n) = at(f.address) {
+                (f.size, f.place) = (n.size, false);
+            }
+        }
+        out.extend(found.iter().filter(|a| !known.contains(a)).filter_map(|a| at(*a)).map(|f| FuncEntry { address: f.address, size: f.size, name: program::no_name(f.address), mode: if f.thumb { "thumb" } else { "arm" }.into(), file: String::new(), place: false }));
     }
     out.sort_by_key(|f| f.address);
     out
@@ -869,7 +891,7 @@ fn read_dq11patch(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>
     let mut raw = Vec::new();
     gz.read_to_end(&mut raw).map_err(|e| e.to_string())?;
     if raw.len() < 12 || &raw[..8] != b"DQ11PTCH" {
-        return Err(format!("{} is not a .dq11patch", path.display()));
+        return Err(format!("{} is not a .dq11patch", path.shown()));
     }
     let hl = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
     if 12 + hl > raw.len() {
@@ -1078,7 +1100,7 @@ fn read_layeredfs(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>
     }
     let names: Vec<String> = entries.iter().map(|(n, _)| n.clone()).collect();
     let prefix = find_layeredfs_prefix(&names)
-        .ok_or_else(|| format!("{}: no luma/titles/<title id>/ folder", path.display()))?;
+        .ok_or_else(|| format!("{}: no luma/titles/<title id>/ folder", path.shown()))?;
     let mut files = BTreeMap::new();
     let mut code = None;
     for (n, data) in entries {
@@ -1125,7 +1147,7 @@ fn read_3ds(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, Opti
 
 fn read_source(root: &Path, path: &Path) -> Result<(BTreeMap<String, Vec<u8>>, Option<Vec<u8>>, Map<String, Value>), String> {
     if !path.exists() {
-        return Err(format!("patch source not found: {}", path.display()));
+        return Err(format!("patch source not found: {}", path.shown()));
     }
     let low = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     let (files, mut code, mut info) = if low.ends_with(".dq11patch") {

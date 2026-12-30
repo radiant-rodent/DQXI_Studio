@@ -2,6 +2,7 @@
 //! `tools/table_titles.py` (byte-identical output). Each table gets a `title`, a `group` and the game's own `kind`
 //! (the type name in the JSON header); tables with a hand-written schema keep the schema's title.
 
+use crate::paths::Shown;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -225,7 +226,7 @@ pub fn build(root: &Path) -> Result<String, String> {
     let mut doc = Py::dict();
     doc.set("format", 1).set("tables", Py::Dict(out));
     let path = root.join("game_assets").join("tables").join("table_titles.json");
-    write_text(&path, &dumps_utf8_with_indent(&doc, 1)).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_text(&path, &dumps_utf8_with_indent(&doc, 1)).map_err(|e| format!("{}: {e}", path.shown()))?;
     let mut g: Vec<(String, usize)> = groups.into_iter().collect();
     g.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     Ok(format!(

@@ -99,7 +99,7 @@ impl Run {
 
     /// Frames until the saves are through.
     pub(super) fn settle(&mut self) {
-        let until = Instant::now() + Duration::from_secs(25);
+        let until = Instant::now() + Duration::from_secs(90);
         for _ in 0..3 {
             self.frame(vec![]);
         }

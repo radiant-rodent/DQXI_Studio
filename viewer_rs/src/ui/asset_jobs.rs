@@ -4,6 +4,7 @@
 //! run in-process through `dqxi_formats::asset_replace` (no Python required).
 //! Unknown families fall back to `tools/asset_replace.py` if present.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
@@ -219,7 +220,7 @@ impl AssetTools {
         } else if let Some(error) = &self.job.error {
             ui.colored_label(crate::theme::ERR, format!("Error: {error}"));
         } else if !self.job.message.is_empty() && self.job.message != "running…" {
-            ui.label(crate::theme::dim_label(self.job.message.replace(root.to_string_lossy().as_ref(), "")));
+            ui.label(crate::theme::dim_label(self.job.message.replace(&root.shown(), "")));
         }
         for warning in &self.job.warnings {
             ui.label(egui::RichText::new(format!("Warning: {warning}")).color(crate::theme::WARN).size(11.5));

@@ -1,6 +1,7 @@
 //! Texture library browser with framed thumbnail cards, category chip filters,
 //! zoomable backdrop-aware preview, and BFLIM export/replace workflow.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::app::ViewerApp;
@@ -231,7 +232,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             panel.tools.message = panel.tools.job.message.clone();
             panel.tools.error = panel.tools.job.error.clone();
             if let Some(path) = panel.tools.preview_path(&root) {
-                let tag = format!("texture::{}::{}", selected_rel.as_deref().unwrap_or(""), path.display());
+                let tag = format!("texture::{}::{}", selected_rel.as_deref().unwrap_or(""), path.shown());
                 panel.preview_tag = tag.clone();
                 let version = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -522,7 +523,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if icons::icon_button(ui, Icon::Copy, false, true, "Copy full file path").clicked() {
-                ui.ctx().copy_text(tex.path.to_string_lossy().into_owned());
+                ui.ctx().copy_text(tex.path.shown());
                 app.status = "copied texture path".into();
             }
             if icons::icon_button(ui, Icon::External, false, true, "Open PNG with default app").clicked() {
@@ -599,7 +600,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     .show(ui, |ui| {
                         if crate::ui::external_editor::row(ui, &root, "image", "image editor") {
                             let copy = prepare_working_copy(&root, &tex);
-                            app.panels.textures.tools.import_path = copy.display().to_string();
+                            app.panels.textures.tools.import_path = copy.shown();
                             app.panels.textures.right_tab = RightTab::Replace;
                             app.status = match crate::ui::external_editor::launch(&root, "image", &copy) {
                                 Ok(()) => "opened working copy in editor - save, then press Replace".into(),
@@ -631,7 +632,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 let panel = &mut app.panels.textures;
                 if crate::ui::external_editor::row(ui, &root, "image", "image editor") {
                     let copy = prepare_working_copy(&root, &tex);
-                    panel.tools.import_path = copy.display().to_string();
+                    panel.tools.import_path = copy.shown();
                     app.status = match crate::ui::external_editor::launch(&root, "image", &copy) {
                         Ok(()) => "opened working copy in editor - save, then press Replace".into(),
                         Err(e) => e,

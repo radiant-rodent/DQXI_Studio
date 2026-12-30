@@ -10,6 +10,7 @@
 //! Alternate meshes of a part (L_Hand02_MS..) carry extras.dqxi_hidden like the model export's glTF; *_Outline shells
 //! (expanded in the game's shader, so they would cover the model) are left out unless asked for.
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -333,8 +334,8 @@ pub fn build(model_bch: &[u8], stem: &str, clips: &[ClipRequest], outlines: bool
     let mut animations = vec![];
     for rq in clips {
         if !cache.contains_key(&rq.bch) {
-            let data = std::fs::read(&rq.bch).map_err(|e| format!("{}: {e}", rq.bch.display()))?;
-            let (ag, aroot) = crate::spica::open(&data).map_err(|e| format!("{}: {e}", rq.bch.display()))?;
+            let data = std::fs::read(&rq.bch).map_err(|e| format!("{}: {e}", rq.bch.shown()))?;
+            let (ag, aroot) = crate::spica::open(&data).map_err(|e| format!("{}: {e}", rq.bch.shown()))?;
             cache.insert(&rq.bch, rig::clips(&ag, aroot));
         }
         for clip in cache[&rq.bch].iter().filter(|c| rq.only.as_ref().is_none_or(|n| *n == c.name)) {

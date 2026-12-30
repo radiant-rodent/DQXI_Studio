@@ -4,6 +4,7 @@
 //! Each picture becomes `game_assets/textures/<group>/<file>.png` (`<group>/<file>/<texture>.png` when the file
 //! holds several), with its size and source in a `.meta.json` beside it.
 
+use crate::paths::Shown;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -55,7 +56,7 @@ pub fn export(bytes: &[u8], rel: &str, assets: &Path) -> Result<usize, String> {
 /// The BCH files `convert` wrote as models, lower case, relative to `game_data`.
 fn models(root: &Path) -> Result<HashSet<String>, String> {
     let p = root.join("game_assets/models_manifest.jsonl");
-    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.shown()))?;
     Ok(text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok()?["source"].as_str().map(|s| s.replace('\\', "/").to_lowercase()))

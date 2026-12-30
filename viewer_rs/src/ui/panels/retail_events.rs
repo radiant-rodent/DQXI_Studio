@@ -3,6 +3,7 @@
 //! `build/script_edits/<area>/edit.nut`), `game_assets/maps/script_links.json`,
 //! and `game_assets/maps/npc_talks.json`.
 
+use dqxi_formats::paths::Shown;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
@@ -108,7 +109,7 @@ pub fn invalidate() {
 
 /// Load (and cache) all real in-game script events for `level`.
 pub fn for_level(root: &Path, level: &str, scene_actors: &[i64]) -> LevelRetailEvents {
-    let cache_key = format!("{}|{}|{}", root.display(), level, scene_actors.len());
+    let cache_key = format!("{}|{}|{}", root.shown(), level, scene_actors.len());
     if let Ok(g) = LEVEL_CACHE.lock()
         && let Some((k, cached)) = g.as_ref()
         && *k == cache_key

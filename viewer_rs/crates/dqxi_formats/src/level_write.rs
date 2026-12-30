@@ -2,6 +2,7 @@
 //! translate / drop / add mesh / add box, `collision_gen.base_rcb`), encounter groups (`encounters.apply_overrides`)
 //! and the 2D writers of `tools/map2d.py` (`apply_level2d`, `apply_dmap`, `add_chips`, `apply_chp`).
 
+use crate::paths::Shown;
 use std::path::Path;
 
 use crate::bxon::py_int16;
@@ -127,7 +128,7 @@ pub fn base_rcb(root: &Path, bg: &str, kind: &str) -> R<Vec<u8>> {
         return std::fs::read(&g).map_err(|e| e.to_string());
     }
     let p = root.join("game_data").join("packs").join("3d").join("bg").join(bg).join(format!("{bg}_{kind}.rcb"));
-    std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
+    std::fs::read(&p).map_err(|e| format!("{}: {e}", p.shown()))
 }
 
 /// (header offset, vertex count) of shape `index` (`sections(d)[index]`).

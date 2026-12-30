@@ -8,6 +8,7 @@
 //! movie and reports title / crash / hang with a screenshot, as `docs/agents/TESTING_EMULATOR.md` documents.
 //! This panel is the driver, the pre-flight check and the human-readable log.
 
+use dqxi_formats::paths::Shown;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -116,7 +117,7 @@ impl Settings {
 
     fn out_path(&self, root: &Path) -> PathBuf {
         let p = PathBuf::from(self.out_dir.trim());
-        if p.is_absolute() { p } else { root.join(p) }
+        dqxi_formats::projects::tidy(&if p.is_absolute() { p } else { root.join(p) })
     }
 }
 
@@ -200,6 +201,8 @@ enum Action {
     CopyToSd,
     StopEmulator,
     StopAndRescan,
+    /// show what is different in this file
+    Look(usize),
     Revert(usize),
 }
 
@@ -514,7 +517,7 @@ impl PlaytestPanel {
                 self.summary_bad = false;
             }
             Err(err) => {
-                self.log.push(format!("ERROR: could not revert {}: {err}", path.display()));
+                self.log.push(format!("ERROR: could not revert {}: {err}", path.shown()));
                 self.summary = format!("Could not revert {rel}: {err}");
                 self.summary_bad = true;
             }
@@ -555,16 +558,16 @@ impl PlaytestPanel {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if crate::ui::widgets::btn_secondary(ui, "Mod folder", Some(crate::ui::icons::Icon::Folder), true)
-                    .on_hover_text(root.join("mod").display().to_string())
+                    .on_hover_text(root.join("mod").shown())
                     .clicked()
                 {
-                    let _ = std::process::Command::new("explorer").arg(root.join("mod")).spawn();
+                    crate::ui::widgets::open_folder(&root.join("mod"));
                 }
                 if crate::ui::widgets::btn_secondary(ui, "Output folder", Some(crate::ui::icons::Icon::Folder), true)
-                    .on_hover_text(self.settings.out_path(root).display().to_string())
+                    .on_hover_text(self.settings.out_path(root).shown())
                     .clicked()
                 {
-                    let _ = std::process::Command::new("explorer").arg(self.settings.out_path(root)).spawn();
+                    crate::ui::widgets::open_folder(&self.settings.out_path(root));
                 }
             });
         });
@@ -738,7 +741,7 @@ impl PlaytestPanel {
                 "cia" => "Installable package (~2.7 GB) for 3DS custom firmware via FBI.",
                 _ => "Only what you changed. For a 3DS or 2DS with Luma3DS: set its SD card in Settings, then Copy to SD.",
             }))
-            .on_hover_text(format!("Writes to {}", self.settings.out_path(root).display()));
+            .on_hover_text(format!("Writes to {}", self.settings.out_path(root).shown()));
             if self.settings.target == "3ds" {
                 ui.add_space(2.0);
                 crate::ui::widgets::toggle_switch(ui, "Build romfs.bin only (skip full 4 GB image)", &mut self.settings.no_rom, true);
@@ -953,6 +956,7 @@ impl PlaytestPanel {
         let pending = self.pending_revert;
         let mut revert_clicked: Option<usize> = None;
         let mut cancel_clicked = false;
+        let mut look = None;
         let row_count = visible.len();
 
         egui::Frame::new()
@@ -972,7 +976,7 @@ impl PlaytestPanel {
                     .column(Column::remainder().at_least(260.0).clip(true))
                     .column(Column::exact(84.0))
                     .column(Column::exact(84.0))
-                    .column(Column::exact(180.0))
+                    .column(Column::exact(200.0))
                     .header(26.0, |mut header| {
                         for title in ["STATE", "FILE", "SIZE", "RETAIL", "ACTION"] {
                             header.col(|ui| {
@@ -1014,7 +1018,7 @@ impl PlaytestPanel {
                                     .color(theme::TEXT_FAINT),
                                 );
                                 if let Some(original) = &item.original {
-                                    retail.on_hover_text(original.display().to_string());
+                                    retail.on_hover_text(original.shown());
                                 }
                             });
                             row.col(|ui| {
@@ -1049,20 +1053,25 @@ impl PlaytestPanel {
                                     {
                                         cancel_clicked = true;
                                     }
-                                } else if crate::ui::widgets::button(
-                                    ui,
-                                    crate::ui::widgets::BtnKind::Secondary,
-                                    "Revert",
-                                    None,
-                                    None,
-                                    false,
-                                    true,
-                                    true,
-                                )
-                                .on_hover_text("Delete this override from mod/ so the retail file applies again")
-                                .clicked()
-                                {
-                                    revert_clicked = Some(index);
+                                } else {
+                                    if crate::ui::widgets::btn_small(ui, "Show changes").on_hover_text("What is different from the game").clicked() {
+                                        look = Some(index);
+                                    }
+                                    if crate::ui::widgets::button(
+                                        ui,
+                                        crate::ui::widgets::BtnKind::Secondary,
+                                        "Revert",
+                                        None,
+                                        None,
+                                        false,
+                                        true,
+                                        true,
+                                    )
+                                    .on_hover_text("Delete this override from mod/ so the retail file applies again")
+                                    .clicked()
+                                    {
+                                        revert_clicked = Some(index);
+                                    }
                                 }
                             });
                         });
@@ -1070,6 +1079,9 @@ impl PlaytestPanel {
             });
         if cancel_clicked {
             self.pending_revert = None;
+        }
+        if let Some(index) = look {
+            *action = Some(Action::Look(index));
         }
         if let Some(index) = revert_clicked {
             if pending == Some(index) {
@@ -1154,9 +1166,7 @@ impl PlaytestPanel {
                         280.0,
                     );
                     if crate::ui::widgets::btn_secondary(ui, "Open", None, !self.settings.sd_card.trim().is_empty()).clicked() {
-                        let _ = std::process::Command::new("explorer")
-                            .arg(self.settings.sd_card.trim())
-                            .spawn();
+                        crate::ui::widgets::open_folder(self.settings.sd_card.trim().as_ref());
                     }
                     if crate::ui::widgets::btn_primary(ui, "Copy to SD", None, None, !self.running && !self.settings.sd_card.trim().is_empty())
                         .on_hover_text("Copy out/luma/titles/<TitleID> to <SD>/luma/titles/<TitleID>")
@@ -1167,9 +1177,9 @@ impl PlaytestPanel {
                 });
                 let sd = self.settings.sd_card.trim();
                 if !sd.is_empty() {
-                    let dest = PathBuf::from(sd).join("luma/titles").join(title_id(root));
+                    let dest = PathBuf::from(sd).join("luma").join("titles").join(title_id(root));
                     ui.add_space(2.0);
-                    ui.label(theme::faint_label(format!("Target: {}", dest.display())));
+                    ui.label(theme::faint_label(format!("Target: {}", dest.shown())));
                     if !Path::new(sd).is_dir() {
                         ui.label(egui::RichText::new("That folder is not currently mounted.").color(theme::WARN).size(11.5));
                     }
@@ -1270,6 +1280,16 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
             app.panels.playtest.changes_scanned = true;
             app.panels.playtest.pending_revert = None;
         }
+        Some(Action::Look(index)) => {
+            if let Some((kind, rel)) = app.panels.playtest.changes.get(index).map(|r| (r.kind, r.rel.clone())) {
+                if kind == ChangeKind::Code {
+                    app.changes.code.show(&root, crate::ui::code_changes::Of::Program(None));
+                } else {
+                    app.show_changes();
+                    app.changes.search = rel.trim_start_matches("romfs/").to_string();
+                }
+            }
+        }
         Some(Action::Revert(index)) => app.panels.playtest.revert(&root, index),
         None => {}
     }
@@ -1283,7 +1303,7 @@ fn draw_screenshot(app: &mut ViewerApp, ui: &mut egui::Ui) {
     let Some(path) = app.panels.playtest.screenshot.clone() else { return };
     ui.add_space(6.0);
     ui.label(theme::heading("Title-screen screenshot"));
-    ui.label(theme::faint_label(path.display().to_string()));
+    ui.label(theme::faint_label(path.shown()));
     if !path.is_file() {
         ui.label(
             egui::RichText::new("The run did not produce a screenshot (see the log above).")
@@ -1316,9 +1336,9 @@ fn draw_screenshot(app: &mut ViewerApp, ui: &mut egui::Ui) {
 /// What an export left, and what to do with it.
 fn exported(target: &str, out: &Path) -> String {
     match target {
-        "3ds" => format!("Your mod is ready: a full game image in {}", out.join("3ds").display()),
-        "cia" => format!("Your mod is ready: an installable package in {}", out.join("cia").display()),
-        _ => format!("Your mod is ready: {}. For a console, put it on the SD card with Copy to SD.", out.join("luma").display()),
+        "3ds" => format!("Your mod is ready: a full game image in {}", out.join("3ds").shown()),
+        "cia" => format!("Your mod is ready: an installable package in {}", out.join("cia").shown()),
+        _ => format!("Your mod is ready: {}. For a console, put it on the SD card with Copy to SD.", out.join("luma").shown()),
     }
 }
 
@@ -1345,8 +1365,8 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
     let allow_new = play_after;
     let _ = tx.send(JobMsg::Line(format!(
         "Exporting {} -> {} (target={target}, code={code_mode}{})",
-        mod_dir.strip_prefix(&root).unwrap_or(&mod_dir).display(),
-        out.display(),
+        mod_dir.strip_prefix(&root).unwrap_or(&mod_dir).shown(),
+        out.shown(),
         if no_rom { ", --no-rom" } else { "" }
     )));
     let export_res = dqxi_formats::export_mod::export(
@@ -1382,7 +1402,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
         } else {
             format!(
                 "Export failed (exit {export_code}). The log above and {} say why; nothing else was changed.",
-                out.join("EXPORT_REPORT.json").display()
+                out.join("EXPORT_REPORT.json").shown()
             )
         };
         let _ = tx.send(JobMsg::Finished { ok, summary });
@@ -1407,7 +1427,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
             ok: false,
             summary: format!(
                 "Play stopped: the game file is not there: {}. Press Play again to choose it.",
-                rom.display()
+                rom.shown()
             ),
         });
         return;
@@ -1489,7 +1509,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
     } else {
         let _ = tx.send(JobMsg::Line(format!(
             "no screenshot at {} (the emulator stopped before it could take one)",
-            shot.display()
+            shot.shown()
         )));
     }
 
@@ -1542,7 +1562,7 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
     if !sd_root.is_dir() {
         let _ = tx.send(JobMsg::Finished {
             ok: false,
-            summary: format!("SD path {} does not exist.", sd_root.display()),
+            summary: format!("SD path {} does not exist.", sd_root.shown()),
         });
         return;
     }
@@ -1559,13 +1579,13 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
     if !src.is_dir() {
         let _ = tx.send(JobMsg::Finished {
             ok: false,
-            summary: format!("{} does not exist. Run Export (Luma) first.", src.display()),
+            summary: format!("{} does not exist. Run Export (Luma) first.", src.shown()),
         });
         return;
     }
     let dest = sd_root.join("luma").join("titles").join(&title);
-    let _ = tx.send(JobMsg::Line(format!("source:      {}", src.display())));
-    let _ = tx.send(JobMsg::Line(format!("destination: {}", dest.display())));
+    let _ = tx.send(JobMsg::Line(format!("source:      {}", src.shown())));
+    let _ = tx.send(JobMsg::Line(format!("destination: {}", dest.shown())));
     if dest.exists() {
         let _ = tx.send(JobMsg::Line(
             "removing the previous copy so no stale override survives".into(),
@@ -1573,7 +1593,7 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
         if let Err(err) = std::fs::remove_dir_all(&dest) {
             let _ = tx.send(JobMsg::Finished {
                 ok: false,
-                summary: format!("could not clear {}: {err}", dest.display()),
+                summary: format!("could not clear {}: {err}", dest.shown()),
             });
             return;
         }
@@ -1589,7 +1609,7 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
             && let Err(err) = std::fs::create_dir_all(parent) {
                 let _ = tx.send(JobMsg::Finished {
                     ok: false,
-                    summary: format!("could not create {}: {err}", parent.display()),
+                    summary: format!("could not create {}: {err}", parent.shown()),
                 });
                 return;
             }
@@ -1608,7 +1628,7 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
             Err(err) => {
                 let _ = tx.send(JobMsg::Finished {
                     ok: false,
-                    summary: format!("copy failed at {}: {err}", path.display()),
+                    summary: format!("copy failed at {}: {err}", path.shown()),
                 });
                 return;
             }
@@ -1619,7 +1639,7 @@ fn copy_to_sd_job(root: PathBuf, settings: Settings, sd: String, tx: Sender<JobM
         summary: format!(
             "Copied {copied} file(s), {} to {}. Enable \u{201c}Enable game patching\u{201d} in Luma3DS.",
             human_size(bytes),
-            dest.display()
+            dest.shown()
         ),
     });
 }
@@ -1653,7 +1673,7 @@ fn validate_workspace_dir(root: &Path, mod_dir: &Path, settings: &Settings, tx: 
         add(
             CheckLevel::Warn,
             "mod workspace",
-            format!("{} is missing; an export reproduces the retail cartridge", mod_dir.display()),
+            format!("{} is missing; an export reproduces the retail cartridge", mod_dir.shown()),
         );
         return rows;
     }
@@ -2229,7 +2249,7 @@ mod tests {
 
         let settings = Settings::default();
         let (tx, rx) = channel();
-        copy_to_sd_job(root.clone(), settings, sd.display().to_string(), tx);
+        copy_to_sd_job(root.clone(), settings, sd.shown(), tx);
         let mut ok = false;
         while let Ok(message) = rx.try_recv() {
             if let JobMsg::Finished { ok: finished, .. } = message {

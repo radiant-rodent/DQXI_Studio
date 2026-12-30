@@ -1,10 +1,11 @@
 //! PNG writing with tEXt chunks (what Pillow's `PngInfo.add_text` produces).
 
+use crate::paths::Shown;
 use std::io::BufWriter;
 use std::path::Path;
 
 pub fn write_rgba(path: &Path, w: u32, h: u32, rgba: &[u8], texts: &[(&str, String)]) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let mut enc = png::Encoder::new(BufWriter::new(file), w, h);
     enc.set_color(png::ColorType::Rgba);
     enc.set_depth(png::BitDepth::Eight);

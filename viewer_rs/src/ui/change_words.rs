@@ -9,6 +9,7 @@ use dqxi_formats::change_rows::{self, Names, Row, Value};
 use dqxi_formats::edits::{self, Edit, Loaded};
 use dqxi_formats::table::Schemas;
 
+use crate::ui::code_changes::Of;
 use crate::ui::panels::level_kind::readable_level;
 
 /// Kinds of things, in the order they are listed.
@@ -30,7 +31,7 @@ const ITEMS: usize = 3;
 const PEOPLE: usize = 4;
 const FINDS: usize = 5;
 const LISTS: usize = 6;
-const STORY: usize = 7;
+pub const STORY: usize = 7;
 const FILES: usize = 8;
 
 /// (index of the record, index of its edit or the whole record)
@@ -43,6 +44,8 @@ pub struct Line {
     pub now: Option<String>,
     /// what has to be taken back to undo only this line
     pub undo: Vec<Source>,
+    /// it can be shown line by line
+    pub code: Option<Of>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -347,7 +350,7 @@ impl Deck<'_> {
                 _ => short(t),
             })
         };
-        Line { what, was: show(&v.was), now: show(&v.now), undo }
+        Line { what, was: show(&v.was), now: show(&v.now), undo, ..Default::default() }
     }
 
     /// The name and, behind a tab, the number, as several people can have one name.
@@ -397,7 +400,7 @@ impl Deck<'_> {
         let r = &self.list[i].record;
         let title = self.title(i).unwrap_or_else(|| words(r.inner.as_deref().or(r.part.as_deref()).unwrap_or(&r.file)));
         if let Some(t) = e.now.as_ref().and_then(|v| v.as_str()).filter(|_| e.place.is_some()) {
-            let line = Line { what: "Text".into(), was: e.was.as_ref().and_then(|v| v.as_str()).map(short), now: Some(short(t)), undo: vec![(i, Some(k))] };
+            let line = Line { what: "Text".into(), was: e.was.as_ref().and_then(|v| v.as_str()).map(short), now: Some(short(t)), undo: vec![(i, Some(k))], ..Default::default() };
             return self.put(STORY, &title, &[(i, Some(k))], line);
         }
         self.put(LISTS, &title, &[(i, Some(k))], Line { what: "Details".into(), ..Default::default() });
@@ -415,7 +418,7 @@ impl Deck<'_> {
                         let mut c = w.chars();
                         let what: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
                         let show = |v: &Option<serde_json::Value>| v.as_ref().map(|v| v.as_f64().map_or_else(|| v.to_string(), |f| ((f * 100.0).round() / 100.0).to_string()));
-                        self.put(LEVELS, &name, &[(i, None)], Line { what, was: show(&e.was), now: show(&e.now), undo: vec![(i, Some(k))] });
+                        self.put(LEVELS, &name, &[(i, None)], Line { what, was: show(&e.was), now: show(&e.now), undo: vec![(i, Some(k))], ..Default::default() });
                     }
                     None => other = true,
                 }
@@ -466,6 +469,10 @@ impl Deck<'_> {
         }
         if let Some(area) = file.strip_prefix("script/") {
             let area = area.trim_end_matches(".pack");
+            if let Some(part) = r.part.clone().filter(|p| p.ends_with(".cnut")) {
+                let what = if part == "script.cnut" { "What happens there".into() } else { format!("Script {}", part.trim_end_matches(".cnut")) };
+                return self.put(STORY, &format!("Script of {}", self.w.area(area)), &[(i, None)], Line { what, undo: vec![(i, None)], code: Some(Of::Script(file, part)), ..Default::default() });
+            }
             return self.say(STORY, &format!("Script of {}", self.w.area(area)), i, "What happens there");
         }
         if r.part.as_deref() == Some("ui_map_param.bxon") {
@@ -517,7 +524,7 @@ impl Deck<'_> {
             for (i, _) in &sources {
                 self.card(LISTS, name, *i);
             }
-            let lines = if lines.is_empty() { vec![Line { what: "Details".into(), ..Default::default() }] } else { lines.into_iter().map(|(what, was, now)| Line { what, was: Some(was), now: Some(now), undo: vec![] }).collect() };
+            let lines = if lines.is_empty() { vec![Line { what: "Details".into(), ..Default::default() }] } else { lines.into_iter().map(|(what, was, now)| Line { what, was: Some(was), now: Some(now), undo: vec![], ..Default::default() }).collect() };
             for l in lines {
                 self.put(LISTS, name, &sources, l);
             }
@@ -534,7 +541,7 @@ impl Deck<'_> {
                 };
                 let undo = vec![(i, Some(k))];
                 let line = match of {
-                    Some((what, was, now)) => Line { what, was: Some(was), now: Some(now), undo: undo.clone() },
+                    Some((what, was, now)) => Line { what, was: Some(was), now: Some(now), undo: undo.clone(), ..Default::default() },
                     None => Line { what: "Details".into(), undo: undo.clone(), ..Default::default() },
                 };
                 self.put(LISTS, card, &undo, line);
@@ -570,10 +577,11 @@ impl Deck<'_> {
                 continue;
             }
             let what = e.what.as_deref().map_or("Data of the program".to_string(), |w| w.replacen("function ", "Function ", 1));
-            self.put(STORY, "Game code", &[(i, Some(k))], Line { what, ..Default::default() });
+            let code = Some(Of::Program(e.range().map(|r| r.start as u32 + dqxi_formats::codebin::BASE)));
+            self.put(STORY, "Game code", &[(i, Some(k))], Line { what, code, ..Default::default() });
         }
         if list[i].record.edits.is_empty() {
-            self.say(STORY, "Game code", i, "The whole program");
+            self.put(STORY, "Game code", &[(i, None)], Line { what: "The whole program".into(), code: Some(Of::Program(None)), ..Default::default() });
         }
     }
 }

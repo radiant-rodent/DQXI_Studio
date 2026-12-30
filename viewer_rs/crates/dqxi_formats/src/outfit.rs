@@ -5,6 +5,7 @@
 //! model that came from a .glb, its BCH files. [`build`] makes the game files in `mod/romfs` and the preview in
 //! `build/outfits` from those. The game takes any letter whose files exist (`%s%s_h.pack`, 0x6363D0).
 
+use crate::paths::Shown;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -49,7 +50,7 @@ fn files(root: &Path, base: &str) -> Vec<&'static str> {
 }
 
 fn io<T>(p: &Path, r: std::io::Result<T>) -> R<T> {
-    r.map_err(|e| format!("{}: {e}", p.display()))
+    r.map_err(|e| format!("{}: {e}", p.shown()))
 }
 
 fn put(p: &Path, data: &[u8]) -> R<()> {
@@ -151,7 +152,7 @@ fn bare(root: &Path, base: &str, suffix: &str, code: Option<&str>) -> R<Vec<u8>>
     let p = root.join("game_data/romfs").join(game_dir(base)).join(format!("{base}{suffix}.pack"));
     let pack = Pack::parse(&io(&p, std::fs::read(&p))?)?;
     let name = format!("{base}{suffix}.bch");
-    pack.entries.iter().find(|e| e.name == name).map(|e| pack.data(e).to_vec()).ok_or(format!("{} has no {name}", p.display()))
+    pack.entries.iter().find(|e| e.name == name).map(|e| pack.data(e).to_vec()).ok_or(format!("{} has no {name}", p.shown()))
 }
 
 fn decode(bch: &[u8]) -> R<Vec<(String, Img)>> {

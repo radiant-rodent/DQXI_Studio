@@ -3,6 +3,7 @@
 //! descriptor re-aimed, the copied elements' own pointers recomputed (a duplicate deep-copies its child arrays), and
 //! the result is decoded again and compared with the old tree plus exactly the intended change.
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -591,7 +592,7 @@ fn set_new_transform(root: &Path, level: &Level, raw: &[u8], op: &Py) -> R<Vec<u
 /// A 3D level file of the game with one layer and nothing in it.
 fn bare_layer(root: &Path) -> R<Vec<u8>> {
     let path = root.join("game_data/packs/level3d/x004_001a/level3d.bxon");
-    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.shown()))
 }
 
 /// `apply_ops`: duplicate / delete / import operations in order (offsets of the original file). Returns the new bytes

@@ -6,6 +6,7 @@
 //! which rewrites that one character's tree at the end of the region's `npc_ie` bank (nothing else moves) and stages
 //! the pack. The models of a region live in `build/npc_structure/param_region_rNNN_npc_ie.json`.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 use serde_json::{json, Value};
 
@@ -54,7 +55,7 @@ pub(super) fn new_talk() -> Value {
 pub fn start(app: &mut ViewerApp, region1: i32, id: i64, character: &Value) -> Result<(), String> {
     // in-process port of `tools/npc_ie_edit.py dump` (dqxi_formats::text::dump_char)
     let bank = app.dirs.root.join("game_data").join("packs").join("param").join("region").join(format!("r{region1:03}")).join("npc_ie.bxon");
-    let data = std::fs::read(&bank).map_err(|e| format!("{}: {e}", bank.display()))?;
+    let data = std::fs::read(&bank).map_err(|e| format!("{}: {e}", bank.shown()))?;
     let id_u = usize::try_from(id).map_err(|_| format!("character {id} is not in this bank"))?;
     let dumped = dqxi_formats::text::dump_char(&data, id_u)?;
     let mut model: Value = serde_json::to_value(&dumped).map_err(|e| format!("bad dump: {e}"))?;
@@ -87,7 +88,7 @@ pub(super) fn saved_models(app: &ViewerApp, region1: i32) -> serde_json::Map<Str
 pub(super) fn write_models(root: &std::path::Path, region1: i32, models: serde_json::Map<String, Value>) -> Result<(), String> {
     let file = root.join("build").join(format!("npc_structure_edits_r{region1:03}.json"));
     let _ = std::fs::create_dir_all(root.join("build"));
-    std::fs::write(&file, serde_json::to_vec(&Value::Object(models)).unwrap_or_default()).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::write(&file, serde_json::to_vec(&Value::Object(models)).unwrap_or_default()).map_err(|e| format!("{}: {e}", file.shown()))?;
     let args = ["set-structure".into(), "--region".into(), region1.to_string(), "--json".into(), file.to_string_lossy().into_owned()];
     let out = dqxi_formats::tools::run(root, "tools.npc_talk", &args, None);
     if out.code == 0 { Ok(()) } else { Err(format!("The talk could not be written: {}", out.stderr.lines().last().unwrap_or("").trim())) }

@@ -2,6 +2,7 @@
 //! and RomFS index reading: port of `tools/romfs_hash.py`, `tools/romfs_build.py`,
 //! and `write_romfs_file` from `tools/patch_asset.py`.
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -317,7 +318,7 @@ impl RomFsIndex {
         f.read_exact(&mut hdr).map_err(|e| e.to_string())?;
         let hdr_size = u32le(&hdr, 0);
         if hdr_size != 0x28 {
-            return Err(format!("{}: unexpected RomFS header size {hdr_size:#x}", path.display()));
+            return Err(format!("{}: unexpected RomFS header size {hdr_size:#x}", path.shown()));
         }
         let dir_meta_off = u32le(&hdr, 12) as u64;
         let dir_meta_len = u32le(&hdr, 16) as usize;
@@ -334,7 +335,7 @@ impl RomFsIndex {
         f.read_exact(&mut files_buf).map_err(|e| e.to_string())?;
 
         if dirs.is_empty() || files_buf.is_empty() {
-            return Err(format!("{}: empty RomFS metadata tables", path.display()));
+            return Err(format!("{}: empty RomFS metadata tables", path.shown()));
         }
 
         let mut files = BTreeMap::new();
@@ -378,7 +379,7 @@ impl RomFsIndex {
         }
         walk(&dirs, &files_buf, file_meta_off, 0, "", &mut files)?;
         if files.is_empty() {
-            return Err(format!("{}: RomFS file table is empty", path.display()));
+            return Err(format!("{}: RomFS file table is empty", path.shown()));
         }
         Ok(Self {
             path: path.to_path_buf(),

@@ -1,5 +1,6 @@
 //! Help menu windows: "Search for updates" and "About and credits".
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 
 use crate::app::ViewerApp;
@@ -78,6 +79,9 @@ fn updates_window(app: &mut ViewerApp, ctx: &egui::Context) {
                     ui.label(theme::dim_label("or update your clone with git pull"));
                 }
                 later = widgets::btn(ui, "Later").on_hover_text("Not shown again for this version. Help \u{2192} Search for updates brings it back").clicked();
+                if widgets::btn(ui, "Changelog on GitHub").on_hover_text("What changed in every version, in your browser").clicked() {
+                    widgets::open_in_browser(&updates::changelog_url());
+                }
             });
         }
         if !patches.is_empty() && new.is_none() {
@@ -219,7 +223,7 @@ fn report_window(app: &mut ViewerApp, ctx: &egui::Context) {
             done = ui.add(theme::filled_button("OK", theme::ACCENT)).clicked();
             for (dir, label) in [(&r.backup, "Open the files from before"), (&r.aside, "Open the files changed by hand")] {
                 if !dir.is_empty() && widgets::btn(ui, label).clicked() {
-                    widgets::open_in_browser(&root.join(dir).to_string_lossy().replace('/', "\\"));
+                    widgets::open_folder(&root.join(dir));
                 }
             }
         });
@@ -284,7 +288,7 @@ fn about_window(app: &mut ViewerApp, ctx: &egui::Context) {
         ui.label(egui::RichText::new(format!("DQXI Studio {}", updates::VERSION)).color(theme::TEXT).size(18.0).strong());
         ui.label(theme::dim_label("By radiant-rodent. A fan project, not affiliated with Square Enix or Nintendo. No game data is included."));
         link(ui, "Project page and guides", updates::PAGE);
-        ui.label(theme::faint_label(format!("Project folder: {}", app.dirs.root.display())));
+        ui.label(theme::faint_label(format!("Project folder: {}", app.dirs.root.shown())));
 
         head(ui, "World Tree Translation  \u{00B7}  human-made English translation");
         ui.label(theme::dim_label(format!(
@@ -304,6 +308,11 @@ fn about_window(app: &mut ViewerApp, ctx: &egui::Context) {
         link(ui, "LayerPatches (the World Tree patch format)", "https://github.com/World-Tree-Translation/LayerPatches");
         link(ui, "Azahar (the emulator used for playtests)", "https://github.com/azahar-emu/azahar");
         link(ui, "egui (the user interface)", "https://github.com/emilk/egui");
+        link(ui, "Ghidra's decompiler (turns the game's code into C)", "https://github.com/NationalSecurityAgency/ghidra");
+        ui.collapsing("Licence of the decompiler", |ui| {
+            ui.label(theme::faint_label("The decompiler core of Ghidra 12.2 is used unchanged under the Apache License 2.0. It contains zlib 1.3.1 by Jean-loup Gailly and Mark Adler."));
+            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| ui.label(theme::mono(concat!(include_str!("../../crates/dqxi_decomp/ghidra/NOTICE"), "\n\n", include_str!("../../crates/dqxi_decomp/ghidra/LICENSE"))).size(10.0)));
+        });
     });
     app.about_open = open;
 }

@@ -5,6 +5,7 @@ pub mod asset_chrome;
 pub mod audio;
 pub mod character_import;
 pub mod code;
+pub mod code_prepare;
 pub mod npc_walk;
 pub mod dialogue_names;
 pub mod dialogues;

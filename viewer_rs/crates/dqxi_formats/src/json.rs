@@ -2,6 +2,7 @@
 //! (2-space indent, `": "`, ASCII-only with `\uXXXX` escapes), and an insertion-ordered map
 //! for dicts whose key order is part of the output.
 
+use crate::paths::Shown;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
 /// A dict that keeps insertion order when serialised.
@@ -583,7 +584,7 @@ pub fn loads(text: &str) -> Result<Py, String> {
 
 /// `json.loads(path.read_text("utf-8"))` (a UTF-8 BOM is an error in Python too, so none is skipped).
 pub fn load_file(path: &std::path::Path) -> Result<Py, String> {
-    loads(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?)
+    loads(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.shown()))?)
 }
 
 /// Reads many files on all cores, in order. Only a few are in memory at a time: a level is some megabytes.

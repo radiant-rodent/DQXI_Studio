@@ -5,6 +5,7 @@
 //! numpy matmul / norm / dot are fused multiply-add chains (OpenBLAS), `x ** y` is the C runtime `pow`,
 //! the face composite is float32 like the numpy arrays.
 
+use crate::paths::Shown;
 use crate::pica_tex::{decode_tiled, tiled_size, Fmt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -163,8 +164,8 @@ impl Maps {
             let f = std::fs::File::open(p).map_err(|e| e.to_string())?;
             // inflate first: serde_json on a byte slice is several times faster than on a reader
             let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(std::io::BufReader::new(f)).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", p.display()))?;
-            match serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", p.display()))? {
+            flate2::read::GzDecoder::new(std::io::BufReader::new(f)).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", p.shown()))?;
+            match serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", p.shown()))? {
                 Value::Object(m) => Ok(m),
                 _ => Ok(Default::default()),
             }

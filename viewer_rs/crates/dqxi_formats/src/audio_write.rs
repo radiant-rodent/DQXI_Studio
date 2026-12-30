@@ -4,6 +4,7 @@
 //! to even, `np.linspace(..., endpoint=False)` is `i * (1 / n)`, `np.interp` is `slope * (x - xp[j]) + fp[j]` with
 //! the slope from the two neighbours, and `astype(int16)` truncates).
 
+use crate::paths::Shown;
 use crate::audio::{self, BcstmInfo};
 
 pub const SAMPLES_PER_FRAME: usize = 14;
@@ -387,13 +388,13 @@ pub fn build_bcstm_dsp(template: &[u8], pcm: &Pcm, rate: u32, channels: usize) -
 
 /// `python tools/bcstm_encode.py --template T --wav W --out O [--codec dspadpcm|pcm16]`: the printed line.
 pub fn cmd_encode(template: &std::path::Path, wav: &std::path::Path, out: &std::path::Path, codec: &str) -> Result<String, String> {
-    let (pcm, rate, channels) = wav_to_pcm16(&std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.display()))?)?;
-    let t = std::fs::read(template).map_err(|e| format!("{}: {e}", template.display()))?;
+    let (pcm, rate, channels) = wav_to_pcm16(&std::fs::read(wav).map_err(|e| format!("{}: {e}", wav.shown()))?)?;
+    let t = std::fs::read(template).map_err(|e| format!("{}: {e}", template.shown()))?;
     let data = if codec == "dspadpcm" { build_bcstm_dsp(&t, &pcm, rate, channels)? } else { build_bcstm(&t, &pcm, rate, channels)? };
     if let Some(p) = out.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    std::fs::write(out, &data).map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(out, &data).map_err(|e| format!("{}: {e}", out.shown()))?;
     Ok(format!(
         "wrote {} ({} bytes, {} samples, {rate} Hz, {channels} ch, {codec})",
         crate::level_tools::pstr(out),

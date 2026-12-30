@@ -34,6 +34,8 @@ pub enum Target {
     Function(u32),
     /// a function's readable source at a 1-based line (a usage)
     FunctionLine(u32, usize),
+    /// the first place in a function's readable source where the named one is called
+    FunctionCall(u32, String),
     /// a byte range in the open document (local variable declaration or use)
     Range(usize, usize),
     Script { area: String, line: usize },

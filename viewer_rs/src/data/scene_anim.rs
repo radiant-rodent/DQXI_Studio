@@ -6,6 +6,7 @@
 //! under `build/scene_anim_cache/`. Embedded skeletal animations reuse the rig files
 //! (`data/rig.rs` + `build/rig_cache/`).
 
+use dqxi_formats::paths::Shown;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -545,7 +546,7 @@ pub fn load_scene_anim(root: &Path, bch: &Path) -> Result<SceneAnim, String> {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let tmp = out.with_extension("tmp");
-        let data = std::fs::read(bch).map_err(|e| format!("{}: {e}", bch.display()))?;
+        let data = std::fs::read(bch).map_err(|e| format!("{}: {e}", bch.shown()))?;
         std::fs::write(&tmp, dqxi_formats::rig::scene_anim(&data)?.to_string()).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     }

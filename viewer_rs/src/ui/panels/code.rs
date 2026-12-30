@@ -1,8 +1,12 @@
 //! Decompiled code browser: function catalogue + source trees.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 
+use dqxi_decomp::project::Text;
+
 use crate::app::ViewerApp;
+use crate::data::code_usages::Usage;
 use crate::theme;
 use crate::ui::code_symbols::CSymbols;
 use crate::ui::code_view::{self, CodeView, CodeViewOutput, Nav, NoSymbols, Target};
@@ -73,7 +77,36 @@ pub struct CodePanel {
     /// Find Usages panel: the symbol shown, and whether only calls are listed
     usages_for: Option<String>,
     usages_calls_only: bool,
+    find: Find,
+    pub prepare: super::code_prepare::Prepare,
+    /// name whose first call is to be shown once the text is there
+    pending_call: Option<String>,
+    /// when the mod's code was last looked at
+    looked: Option<std::time::Instant>,
 }
+
+/// Search in the text of the C.
+#[derive(Default)]
+struct Find {
+    text: String,
+    /// asked for and not begun: the texts have to be read first
+    want: Option<String>,
+    /// the texts for it are being read
+    begun: bool,
+    job: Option<std::sync::mpsc::Receiver<Found>>,
+    found: Option<Found>,
+}
+
+struct Found {
+    query: String,
+    lines: Vec<Usage>,
+    functions: usize,
+    /// functions that were looked through
+    of: usize,
+}
+
+/// More lines than that are not listed.
+const MOST_LINES: usize = 5000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -117,6 +150,10 @@ impl Default for CodePanel {
             caret: None,
             usages_for: None,
             usages_calls_only: false,
+            find: Find::default(),
+            prepare: Default::default(),
+            pending_call: None,
+            looked: None,
         }
     }
 }
@@ -125,6 +162,25 @@ impl CodePanel {
     pub fn request(&mut self, query: &str) {
         self.request = Some(query.to_string());
         self.dirty = true;
+    }
+
+    pub fn finding(&self) -> bool {
+        self.find.want.is_some() || self.find.job.is_some()
+    }
+
+    /// For the pictures: what a click or typing would do.
+    pub fn shot(&mut self, step: &str, text: &str) {
+        match step.split('=').next() {
+            Some("usages") => (self.usages_for, self.find.found) = (Some(text.into()), None),
+            Some("find") => (self.find.want, self.find.text) = (Some(text.into()), text.into()),
+            _ => self.prepare.ask(),
+        }
+    }
+
+    /// The instructions as they are now, read again.
+    pub fn show_assembly(&mut self) {
+        self.view = View::Assembly;
+        self.asm_for = None;
     }
 
     pub fn reset(&mut self) {
@@ -217,11 +273,14 @@ fn handle(app: &mut ViewerApp, out: CodeViewOutput) {
             panel.raw = false;
             panel.pending_line = Some(line);
         }
+        Target::FunctionCall(addr, name) => {
+            let Some(index) = app.data.as_deref().and_then(|d| d.code.find_addr(addr)) else { return };
+            open_call(app, index, name);
+        }
         Target::Function(addr) => {
             let Some((index, start, has_c)) = app.data.as_deref().and_then(|d| {
                 let i = d.code.find_addr(addr)?;
-                let f = &d.code.functions[i];
-                Some((i, f.address, !f.file.as_os_str().is_empty()))
+                Some((i, d.code.functions[i].address, d.code.has_c(i)))
             }) else {
                 app.status = format!("no function contains 0x{addr:08X}");
                 return;
@@ -273,16 +332,83 @@ fn find_usages(app: &mut ViewerApp, word: &str) {
             u32::from_str_radix(hex, 16).ok().and_then(|a| code.find_addr(a)).map(|i| code.functions[i].name.clone())
         });
     match name {
-        Some(name) => app.panels.code.usages_for = Some(name),
+        Some(name) => {
+            app.panels.code.usages_for = Some(name);
+            app.panels.code.find.found = None;
+        }
         None => app.status = format!("{word} is not a function or global the code index knows"),
     }
 }
 
-/// Bottom panel listing where `usages_for` is named; click a row to open it at that line.
+fn open_call(app: &mut ViewerApp, index: usize, name: String) {
+    let panel = &mut app.panels.code;
+    panel.remember();
+    panel.go(Loc::Func(index));
+    panel.view = View::Source;
+    panel.raw = false;
+    panel.pending_call = Some(name);
+}
+
+/// Searches when the texts are there, and reads them before that.
+fn find_step(app: &mut ViewerApp, ctx: &egui::Context) {
+    let find = &mut app.panels.code.find;
+    if let Some(f) = find.job.as_ref().and_then(|j| j.try_recv().ok()) {
+        find.job = None;
+        find.found = Some(f);
+    }
+    let waits = find.want.is_some() || find.job.is_some();
+    if let (Some(query), Some(d)) = (find.want.clone(), app.data.as_deref_mut()) {
+        // once for each search: while all functions are being prepared there are always newer texts
+        if !std::mem::replace(&mut find.begun, true) && let Some(c) = d.code.c.as_mut().filter(|c| c.is_behind()) {
+            c.forget();
+        }
+        d.code.read_all();
+        let reading = d.code.c.as_ref().map(|c| c.reading().clone());
+        if let Some(r) = reading.filter(|r| r.get().is_some()) {
+            (find.want, find.begun) = (None, false);
+            let (tx, rx) = std::sync::mpsc::channel();
+            find.job = Some(rx);
+            std::thread::spawn(move || {
+                let Some(whole) = r.get() else { return };
+                let (lines, functions) = crate::data::code_c::search(whole, &query, MOST_LINES);
+                _ = tx.send(Found { query, lines, functions, of: whole.texts.len() });
+            });
+        }
+    }
+    if waits {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+fn wait_for_texts(ui: &mut egui::Ui, code: &crate::data::code::CodeIndex) {
+    use std::sync::atomic::Ordering::Relaxed;
+    ui.spinner();
+    let n = code.c.as_ref().map(|c| c.reading()).map_or((0, 0), |r| (r.done.load(Relaxed), r.total.load(Relaxed)));
+    ui.label(theme::faint_label(format!("reading the C\u{2026} {} of {}", human_count(n.0), human_count(n.1))));
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+}
+
+/// Bottom panel listing where `usages_for` is named, or what a search found; click a row to open it at that line.
 fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
+    let find = &app.panels.code.find;
+    let searching = find.want.is_some() || find.job.is_some();
+    if searching || find.found.is_some() {
+        found_panel(app, ui, searching);
+        return;
+    }
     let Some(name) = app.panels.code.usages_for.clone() else { return };
     let mut close = false;
     let mut open: Option<(usize, u32)> = None;
+    let mut why = "";
+    if let Some(code) = app.data.as_deref().map(|d| &d.code) && let Some(c) = &code.c {
+        if c.has_everything() {
+            code.read_all();
+        } else if code.by_name.contains_key(&name) {
+            why = "These are the calls in the machine code. The C of all functions also shows other uses, and the lines.";
+        } else {
+            why = "Where a variable is used can only be seen in the C of the whole game.";
+        }
+    }
     egui::Panel::bottom(egui::Id::unique("code_usages_panel"))
         .resizable(true)
         .default_size(220.0)
@@ -292,7 +418,9 @@ fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
             let Some(data) = app.data.as_deref() else { return };
             let code = &data.code;
             let calls_only = &mut app.panels.code.usages_calls_only;
-            let list = code.usages.get(&name);
+            let reading = code.c.as_ref().is_some_and(|c| c.reading().busy());
+            let global = !code.by_name.contains_key(&name);
+            let list = code.usages_of(&name).filter(|_| !(global && (reading || !why.is_empty())));
             ui.horizontal(|ui| {
                 ui.label(theme::accent(format!("Usages of {name}")));
                 match list {
@@ -305,14 +433,19 @@ fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             callers.len()
                         )));
                     }
-                    None if code.usages.ready() => {
+                    None if global && !why.is_empty() => {}
+                    None if !reading && code.usages.ready() => {
                         ui.label(theme::faint_label("no usages in the decompiled sources"));
                     }
+                    None if reading => {}
                     None => {
                         ui.spinner();
                         ui.label(theme::faint_label("indexing the decompiled sources\u{2026}"));
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                     }
+                }
+                if reading {
+                    wait_for_texts(ui, code);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::Close, true, "Close").clicked() {
@@ -323,9 +456,80 @@ fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 });
             });
             ui.separator();
-            let Some(list) = list else { return };
-            let rows: Vec<&crate::data::code_usages::Usage> =
-                list.iter().filter(|u| u.call || !*calls_only).collect();
+            let calls_only = *calls_only;
+            if !why.is_empty() {
+                super::code_prepare::needed(app, ui, why);
+            }
+            let Some(code) = app.data.as_deref().map(|d| &d.code) else { return };
+            let Some(list) = code.usages_of(&name).filter(|_| !(global && (reading || !why.is_empty()))) else { return };
+            let rows: Vec<&Usage> = list.iter().filter(|u| u.call || !calls_only).collect();
+            open = usage_rows(ui, code, &rows, true);
+        });
+    if close {
+        app.panels.code.usages_for = None;
+    }
+    match open {
+        Some((caller, 0)) => open_call(app, caller, name),
+        Some((caller, line)) => open_line(app, caller, line),
+        None => {}
+    }
+}
+
+fn open_line(app: &mut ViewerApp, caller: usize, line: u32) {
+    let panel = &mut app.panels.code;
+    panel.remember();
+    panel.go(Loc::Func(caller));
+    panel.view = View::Source;
+    panel.raw = false;
+    panel.pending_line = Some(line as usize);
+}
+
+fn found_panel(app: &mut ViewerApp, ui: &mut egui::Ui, searching: bool) {
+    let (mut close, mut open) = (false, None);
+    egui::Panel::bottom(egui::Id::unique("code_usages_panel"))
+        .resizable(true)
+        .default_size(220.0)
+        .size_range(90.0..=600.0)
+        .frame(egui::Frame::new().fill(theme::BG_RAISED).inner_margin(egui::Margin::same(6)))
+        .show(ui, |ui| {
+            let found = app.panels.code.find.found.take();
+            let Some(code) = app.data.as_deref().map(|d| &d.code) else { return };
+            let all = code.c.as_ref().map_or(0, |c| c.engine.prepared().1);
+            ui.horizontal(|ui| {
+                if searching {
+                    wait_for_texts(ui, code);
+                } else if let Some(f) = &found {
+                    ui.label(theme::accent(format!("\u{201c}{}\u{201d} in the C", f.query)));
+                    let more = if f.lines.len() == MOST_LINES { "the first " } else { "" };
+                    ui.label(theme::faint_label(format!("{more}{} lines in {} functions", human_count(f.lines.len()), human_count(f.functions))));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = crate::ui::icons::small_icon_button(ui, crate::ui::icons::Icon::Close, true, "Close").clicked();
+                });
+            });
+            ui.separator();
+            let Some(f) = found.filter(|_| !searching) else { return };
+            if f.of < all && code.c.as_ref().is_some_and(|c| !c.has_everything()) {
+                let why = format!("Only the {} functions that were turned into C so far were searched, of {}.", human_count(f.of), human_count(all));
+                super::code_prepare::needed(app, ui, &why);
+            }
+            if let Some(code) = app.data.as_deref().map(|d| &d.code) {
+                let rows: Vec<&Usage> = f.lines.iter().collect();
+                open = usage_rows(ui, code, &rows, false);
+            }
+            app.panels.code.find.found = Some(f);
+        });
+    if close {
+        app.panels.code.find = Find { text: std::mem::take(&mut app.panels.code.find.text), ..Default::default() };
+    }
+    if let Some((caller, line)) = open {
+        open_line(app, caller, line);
+    }
+}
+
+/// The function and line of the row that was clicked.
+fn usage_rows(ui: &mut egui::Ui, code: &crate::data::code::CodeIndex, rows: &[&Usage], kind: bool) -> Option<(usize, u32)> {
+    let mut open = None;
             egui::ScrollArea::vertical()
                 .id_salt("code_usages_rows")
                 .auto_shrink([false, false])
@@ -342,12 +546,14 @@ fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     egui::FontId::proportional(12.0),
                                     theme::COL_FUNC,
                                 );
-                                ui.label(theme::faint_label(format!("{:>4}", u.line)));
+                                ui.label(theme::faint_label(if u.line > 0 { format!("{:>4}", u.line) } else { String::new() }));
+                                if kind {
                                 ui.label(
                                     egui::RichText::new(if u.call { "call" } else { "ref " })
                                         .size(10.0)
                                         .color(if u.call { theme::OK } else { theme::TEXT_FAINT }),
                                 );
+                                }
                                 ui.label(theme::mono(u.snippet.clone()).size(11.5).color(theme::TEXT_DIM));
                             })
                             .response
@@ -360,18 +566,7 @@ fn usages_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         }
                     }
                 });
-        });
-    if close {
-        app.panels.code.usages_for = None;
-    }
-    if let Some((caller, line)) = open {
-        let panel = &mut app.panels.code;
-        panel.remember();
-        panel.go(Loc::Func(caller));
-        panel.view = View::Source;
-        panel.raw = false;
-        panel.pending_line = Some(line as usize);
-    }
+    open
 }
 
 /// "Ln 3, Col 7 · C" status strip at the bottom of a code view.
@@ -435,6 +630,8 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
         && !data.code.ready {
             data.code.ensure(&app.dirs);
         }
+    renew(app);
+    find_step(app, ui.ctx());
     // keep the request: the search below selects its first match and records history
     if let Some(query) = app.panels.code.request.clone() {
         app.panels.code.remember();
@@ -468,15 +665,18 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
     top_bar(ui, |ui| {
         ui.label(theme::heading("Engine Code"));
-        let (functions, discovered, lifted) = app
+        let (functions, discovered, lifted, c) = app
             .data
             .as_deref()
-            .map(|d| (d.code.functions.len(), d.code.total_discovered, d.code.decompiled_count))
-            .unwrap_or((0, 0, 0));
+            .map(|d| (d.code.functions.len(), d.code.total_discovered, d.code.decompiled_count, d.code.c.as_ref().map(|c| c.engine.prepared().0)))
+            .unwrap_or((0, 0, 0, None));
         ui.label(theme::faint_label(format!(
-            "3DS binary (code.bin)  \u{b7}  {} functions  \u{b7}  {} lifted",
+            "3DS binary (code.bin)  \u{b7}  {} functions  \u{b7}  {}",
             human_count(functions),
-            human_count(lifted)
+            match c {
+                Some(n) => format!("{} as C so far", human_count(n)),
+                None => format!("{} lifted", human_count(lifted)),
+            }
         )))
         .on_hover_text(format!("{} total discovered functions in the 3DS ARM executable (for reverse-engineering engine behavior; game events live in Scripts)", human_count(discovered)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -484,6 +684,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 if ui.selectable_label(app.panels.code.tab == tab, label).clicked() {
                     app.panels.code.tab = tab;
                 }
+            }
+            ui.separator();
+            if c.is_some() && crate::ui::widgets::btn_small(ui, "Prepare all\u{2026}").on_hover_text("The C of the whole game at once: to search in it, and to see where variables are used").clicked() {
+                app.panels.code.prepare.ask();
             }
             ui.separator();
             let (fwd, back) = (!app.panels.code.forward.is_empty(), !app.panels.code.back.is_empty());
@@ -502,7 +706,33 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Takes over a program that was saved meanwhile, and keeps the reader's places.
+fn renew(app: &mut ViewerApp) {
+    let panel = &mut app.panels.code;
+    if panel.looked.is_some_and(|t| t.elapsed().as_millis() < 1000) {
+        return;
+    }
+    panel.looked = Some(std::time::Instant::now());
+    let Some(code) = app.data.as_mut().map(|d| &mut d.code) else { return };
+    let before: Vec<u32> = code.functions.iter().map(|f| f.address).collect();
+    if !code.renew(&app.dirs) {
+        return;
+    }
+    let now = |i: usize| code.find_addr(*before.get(i)?);
+    panel.selected = panel.selected.and_then(now);
+    for list in [&mut panel.back, &mut panel.forward] {
+        *list = std::mem::take(list).into_iter().filter_map(|l| match l {
+            Loc::Func(i) => now(i).map(Loc::Func),
+            file => Some(file),
+        }).collect();
+    }
+    panel.text = TextState::default();
+    panel.find.found = None;
+    panel.dirty = true;
+}
+
 fn functions_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
+    super::code_prepare::strip(app, ui);
     top_bar(ui, |ui| {
         if ui
             .add(
@@ -543,6 +773,14 @@ fn functions_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
             "{} matches",
             human_count(app.panels.code.list.len())
         )));
+        if app.data.as_deref().is_some_and(|d| d.code.c.is_some()) {
+            let find = &mut app.panels.code.find;
+            let r = ui.add(egui::TextEdit::singleline(&mut find.text).hint_text("Find in the C, then Enter").desired_width(210.0))
+                .on_hover_text("Lists every line of the C that has this text. Capital letters count when you type some.");
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !find.text.trim().is_empty() {
+                find.want = Some(find.text.trim().to_string());
+            }
+        }
         if crate::ui::widgets::btn(ui, "Copy address").clicked()
             && let Some(index) = app.panels.code.selected
                 && let Some(func) = app.data.as_deref().and_then(|d| d.code.functions.get(index)) {
@@ -623,13 +861,8 @@ fn functions_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 }
                 app.panels.code.selected = Some(index);
                 app.panels.code.text = TextState::default();
-                let is_cave = app
-                    .data
-                    .as_deref()
-                    .and_then(|d| d.code.functions.get(index))
-                    .map(|f| f.file.as_os_str().is_empty())
-                    .unwrap_or(false);
-                if is_cave && app.panels.code.view == View::Source {
+                let only_assembly = app.data.as_deref().is_some_and(|d| !d.code.has_c(index));
+                if only_assembly && app.panels.code.view == View::Source {
                     app.panels.code.view = View::Assembly;
                 }
             }
@@ -660,7 +893,8 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
     };
     let patch = app.data.as_deref().and_then(|d| d.code.patch_of(index)).cloned();
     let version = app.data.as_deref().map(|d| d.code.version_label.clone()).unwrap_or_default();
-    let has_c = !func.file.as_os_str().is_empty();
+    let has_c = app.data.as_deref().is_some_and(|d| d.code.has_c(index));
+    let made = app.data.as_deref().is_some_and(|d| d.code.c.is_some());
     poll_job(app, func.address);
 
     ui.horizontal(|ui| {
@@ -691,7 +925,7 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
                 for note in p.notes.iter().take(6) {
                     ui.label(theme::faint_label(note.clone()));
                 }
-                if has_c {
+                if has_c && !made {
                     ui.label(theme::faint_label(
                         "The C views show the retail code (decompiled before the patch); Assembly, Patch diff and Edit show the patched bytes.",
                     ));
@@ -703,12 +937,12 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
         let pick = |ui: &mut egui::Ui, on: bool, enabled: bool, label: &str, tip: &str| -> bool {
             ui.add_enabled(enabled, egui::Button::selectable(on, label)).on_hover_text(tip).clicked()
         };
-        if pick(ui, panel.view == View::Source && !panel.raw, has_c, "Readable", "Names, self->fields, plain types (tools/readable_c.py)") {
+        if pick(ui, panel.view == View::Source && !panel.raw, has_c, "Readable", "C with the names of functions, fields and variables, as the mod has the function now") {
             panel.view = View::Source;
             panel.raw = false;
             panel.text = TextState::default();
         }
-        if pick(ui, panel.view == View::Source && panel.raw, has_c, "Raw Ghidra", "Ghidra's output exactly as generated") {
+        if pick(ui, panel.view == View::Source && panel.raw, has_c, "Raw Ghidra", "The decompiler's text without any names") {
             panel.view = View::Source;
             panel.raw = true;
             panel.text = TextState::default();
@@ -720,17 +954,22 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
         if pick(ui, panel.view == View::Diff, diff, "Patch diff", "Retail instructions next to the patched ones") {
             panel.view = View::Diff;
         }
+        let in_function = |r: std::ops::Range<usize>| (func.address..func.address + func.size as u32).contains(&(r.start as u32 + dqxi_formats::codebin::BASE));
+        let mine = app.changes.list.iter().any(|l| l.record.file == "code.bin" && l.record.edits.iter().any(|e| e.range().is_some_and(in_function)));
+        if mine && pick(ui, false, true, "My changes", "What your mod changes in this function, line by line") {
+            app.changes.code.show(&app.dirs.root, crate::ui::code_changes::Of::Program(Some(func.address)));
+        }
         if pick(ui, panel.view == View::Edit, true, "Edit assembly", "Change this function; saved into mod/code/code.bin") {
             panel.view = View::Edit;
         }
-        let count = app.data.as_deref().and_then(|d| d.code.usages.count(&func.name));
+        let count = app.data.as_deref().and_then(|d| d.code.count_usages(&func.name));
         let label = match count {
             Some(n) => format!("Usages ({n})"),
             None => "Usages\u{2026}".to_string(),
         };
         if ui
             .selectable_label(app.panels.code.usages_for.as_deref() == Some(func.name.as_str()), label)
-            .on_hover_text("Where this function is called or referenced in the decompiled C (Alt+F7 on any name)")
+            .on_hover_text("Where this function is called (Alt+F7 on any name)")
             .clicked()
         {
             app.panels.code.usages_for = if app.panels.code.usages_for.as_deref() == Some(func.name.as_str()) {
@@ -739,14 +978,18 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
                 Some(func.name.clone())
             };
         }
-        if has_c {
-            ui.label(theme::faint_label(func.file.to_string_lossy()));
+        if func.status == "found" {
+            ui.label(theme::faint_label("found by its calls; nobody has named it yet"));
         }
     });
     ui.separator();
     match app.panels.code.view {
         View::Source if has_c => {
-            if app.panels.code.text.lines.is_empty() {
+            if app.panels.code.text.lines.is_empty() && made {
+                if !c_text(app, ui, index, func.address) {
+                    return;
+                }
+            } else if app.panels.code.text.lines.is_empty() {
                 let readable = readable_path(&app.dirs, &func.file, &func.readable_name()).filter(|_| !app.panels.code.raw);
                 let text = match readable.and_then(|p| crate::utils::read_text(&p).ok()) {
                     Some(text) => text,
@@ -757,7 +1000,12 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
                 app.panels.code.text = state;
             }
             let state = std::mem::take(&mut app.panels.code.text);
-            if let Some(line) = app.panels.code.pending_line.take() {
+            let call = app.panels.code.pending_call.take().and_then(|name| {
+                let body = state.text.find("\n{")?;
+                let at = body + state.text[body..].find(&format!("{name}(")).or_else(|| state.text[body..].find(&name))?;
+                Some(state.text[..at].lines().count())
+            });
+            if let Some(line) = app.panels.code.pending_line.take().or(call) {
                 code_view::reveal_line(ui.ctx(), view_id("c"), &state.text, line);
             }
             let out = symbol_view(app, ui, "c", &state.text, Lang::C);
@@ -788,6 +1036,48 @@ fn detail(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize) {
         View::Diff => diff_view(ui, patch.as_ref()),
         View::Edit => edit_view(app, ui, &func, &version),
     }
+}
+
+/// Puts the function's C into the view, or says why it is not there (yet).
+fn c_text(app: &mut ViewerApp, ui: &mut egui::Ui, index: usize, at: u32) -> bool {
+    let Some(c) = app.data.as_deref().and_then(|d| d.code.c.as_ref()) else { return false };
+    match c.text(at, app.panels.code.raw) {
+        Text::Ready(t) => {
+            c.soon(at);
+            let mut state = TextState::default();
+            state.set(&t, Lang::C);
+            app.panels.code.text = state;
+            return !app.panels.code.text.lines.is_empty();
+        }
+        Text::Working(since) => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(15));
+            // most take less than the eye notices
+            if since.elapsed().as_millis() > 250 {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(theme::dim_label(format!("Turning this function into C\u{2026} {} s", since.elapsed().as_secs())));
+                    if crate::ui::widgets::btn_small(ui, "Stop").clicked() {
+                        c.engine.stop(at);
+                    }
+                });
+                if since.elapsed().as_secs() >= 5 {
+                    ui.label(theme::faint_label("A few very long functions take a minute. It is only done once."));
+                }
+            }
+        }
+        Text::Failed(e) => {
+            ui.label(format!("There is no C of {}: {e}.", app.data.as_deref().map_or("", |d| &d.code.functions[index].name)));
+            ui.horizontal(|ui| {
+                if crate::ui::widgets::btn(ui, "Try again").clicked() {
+                    c.engine.again(at);
+                }
+                if crate::ui::widgets::btn(ui, "Show the assembly").clicked() {
+                    app.panels.code.view = View::Assembly;
+                }
+            });
+        }
+    }
+    false
 }
 
 fn start_job(app: &mut ViewerApp, kind: &str, args: Vec<String>, stdin: Option<String>) {
@@ -1010,7 +1300,7 @@ fn sources_tab(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     human_size(size)
                 )));
                 if crate::ui::widgets::btn(ui, "Copy path").clicked() {
-                    ui.ctx().copy_text(path.to_string_lossy().into_owned());
+                    ui.ctx().copy_text(path.shown());
                 }
             });
             ui.separator();

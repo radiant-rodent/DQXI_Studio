@@ -6,6 +6,7 @@
 //! `{CR}`, `{PAGE}`, ...). Raw strings are handled as code points (`Vec<u32>`) so lone surrogates survive like
 //! Python's `surrogatepass`.
 
+use crate::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -612,7 +613,7 @@ impl Retail {
     pub fn base(&self, rel: &str, data: &[u8]) -> Result<Option<Vec<u8>>, String> {
         let Some(digest) = self.files.get(rel).filter(|d| !d.is_empty()) else { return Ok(None) };
         let p = self.root.join("versions/_store").join(&digest[..2.min(digest.len())]).join(digest);
-        let base = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let base = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.shown()))?;
         Ok((base != data).then_some(base))
     }
 }
@@ -642,7 +643,7 @@ impl Bank {
     }
 
     pub fn load(&mut self, retail: &Retail) -> Result<(), String> {
-        self.data = std::fs::read(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        self.data = std::fs::read(&self.path).map_err(|e| format!("{}: {e}", self.path.shown()))?;
         let rel = format!("game_data/packs/{}", self.rel_file());
         let base = retail.base(&rel, &self.data)?;
         self.entries = extract_entries(&self.data, &self.kind, base.as_deref())?;
@@ -904,11 +905,11 @@ fn py_str(v: &Py) -> Option<String> {
 
 /// `read_bank_json`.
 pub fn read_bank_json(path: &Path) -> Result<Py, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let text = text.strip_prefix('\u{FEFF}').map(String::from).unwrap_or(text);
     let doc = json::loads(&text)?;
     if !matches!(doc, Py::Dict(_)) || doc.get("entries").is_none() {
-        return Err(format!("{}: not a text bank file (no 'entries')", path.display()));
+        return Err(format!("{}: not a text bank file (no 'entries')", path.shown()));
     }
     Ok(doc)
 }
@@ -1254,7 +1255,7 @@ fn group(n: usize) -> String {
 
 fn mkparent(p: &Path) -> Result<(), String> {
     if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.shown()))?;
     }
     Ok(())
 }
@@ -1337,9 +1338,9 @@ pub fn cmd_export(root: &Path, only: Option<&[String]>, no_csv: bool, text_dir: 
     for b in &banks {
         *families.entry(b.category()).or_default() += 1;
     }
-    let rel_text = text_dir.strip_prefix(root).unwrap_or(&text_dir).display().to_string();
+    let rel_text = text_dir.strip_prefix(root).unwrap_or(&text_dir).shown();
     if only.is_some() {
-        log(format!("exported {} bank(s) / {} strings to {} (index.json and text.csv left alone)", banks.len(), group(total), banks_dir.strip_prefix(root).unwrap_or(&banks_dir).display()));
+        log(format!("exported {} bank(s) / {} strings to {} (index.json and text.csv left alone)", banks.len(), group(total), banks_dir.strip_prefix(root).unwrap_or(&banks_dir).shown()));
         return Ok(());
     }
     let wanted: HashSet<String> = banks.iter().map(|b| format!("banks/{}.json", b.key)).collect();
@@ -1447,7 +1448,7 @@ pub fn cmd_import(root: &Path, key: &str, json_path: &Path, out: Option<&Path>) 
             changed += 1;
         }
     }
-    Ok(format!("{}: {} strings, {changed} changed, {} -> {} bytes -> {}", bank.key, texts.len(), group(bank.data.len()), group(built.len()), out.display()))
+    Ok(format!("{}: {} strings, {changed} changed, {} -> {} bytes -> {}", bank.key, texts.len(), group(bank.data.len()), group(built.len()), out.shown()))
 }
 
 /// The texts the mod changes in one bank: offset in the game's own file -> text.
@@ -1515,7 +1516,7 @@ fn save_bank(root: &Path, bank: Bank, texts: Vec<(usize, String)>, mod_dir: Opti
     lines.push(format!("{}: {} strings, {} -> {} bytes", bank.key, texts.len(), group(bank.data.len()), group(built.len())));
     lines.push(format!("staged {} into {}: {} bytes (retail {})", bank.member, bank.pack, group(info.size), group(info.original_size as usize)));
     let shown: PathBuf = info.mod_file.strip_prefix(root).unwrap_or(&info.mod_file).components().collect();
-    lines.push(format!("  -> {}", shown.display()));
+    lines.push(format!("  -> {}", shown.shown()));
     lines.push("export it with: python tools/export_mod.py --target luma".into());
     Ok(lines)
 }

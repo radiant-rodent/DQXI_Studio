@@ -1,6 +1,7 @@
 //! Play needs the game file and the emulator. When one is not there, it is asked for before anything is exported, and
 //! the run goes on once it is.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 
 use dqxi_formats::{emu, paths};
@@ -95,7 +96,7 @@ pub fn show(app: &mut ViewerApp, ctx: &egui::Context) {
         match (needs.what, &needs.was) {
             (Missing::GameFile, Some(was)) => {
                 text(ui, "To play, DQXI Studio needs your Dragon Quest XI game file (.3ds). It is not where it was before:", theme::TEXT);
-                text(ui, &was.display().to_string(), theme::TEXT_DIM);
+                text(ui, &was.shown(), theme::TEXT_DIM);
                 text(ui, "If you moved it, choose it again. If you deleted it, copy it back to your PC first.", theme::TEXT);
             }
             (Missing::GameFile, None) => {

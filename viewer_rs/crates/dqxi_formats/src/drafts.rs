@@ -1,6 +1,7 @@
 //! The drafts in `editor_projects` next to the mod: which ones the mod does not have yet, and the first start with a
 //! project of an older version, which wrote drafts without the mod and sometimes the mod without its draft.
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -66,7 +67,7 @@ pub fn check(root: &Path) -> Result<Drafts, String> {
             let backup = edits::new_backup(root);
             for f in &files {
                 let to = backup.join(f.strip_prefix(root).unwrap_or(f));
-                std::fs::create_dir_all(to.parent().unwrap_or(root)).and_then(|()| std::fs::copy(f, &to)).map_err(|e| format!("{}: {e}", f.display()))?;
+                std::fs::create_dir_all(to.parent().unwrap_or(root)).and_then(|()| std::fs::copy(f, &to)).map_err(|e| format!("{}: {e}", f.shown()))?;
             }
             out.backup = backup.strip_prefix(root).unwrap_or(&backup).to_string_lossy().replace('\\', "/");
             edits::refresh(root)?;

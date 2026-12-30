@@ -11,6 +11,7 @@
 //! "skeletons": [{"models": [...], "bones": [...], "sets": {"<set>": "*" | ["<anim>", ...]}}]}`; a set is a motion
 //! folder under 3d/motion or "cs/<path>" for other animation BCH, "*" = every animation in it works.
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -503,7 +504,7 @@ pub fn build(root: &Path, log: &(dyn Fn(String) + Sync)) -> Result<(), String> {
     let out = root.join("game_assets").join("animations").join("compat.json");
     fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = dumps_tight(&doc, true);
-    fs::write(&out, text.as_bytes()).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::write(&out, text.as_bytes()).map_err(|e| format!("{}: {e}", out.shown()))?;
     log(format!("{note} -> game_assets/animations/compat.json ({} KB)", text.len() / 1024));
     Ok(())
 }

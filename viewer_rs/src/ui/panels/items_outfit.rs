@@ -285,7 +285,7 @@ impl Outfits {
                     }
                 }
                 if widgets::btn_small(ui, "Open the folder").on_hover_text("All pictures of this outfit").clicked() {
-                    widgets::open_file(&outfit::folder(root, &first));
+                    widgets::open_folder(&outfit::folder(root, &first));
                 }
                 let (label, tip) = if own { ("Use the game's look again", "Your outfit stays in the list of looks") } else { ("Back to original", "Removes your changes. Your pictures are kept in editor_projects/archive.") };
                 if widgets::button(ui, widgets::BtnKind::Destructive, label, None, None, false, idle, true).on_hover_text(tip).clicked() {

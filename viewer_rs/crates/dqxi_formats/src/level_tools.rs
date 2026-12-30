@@ -3,6 +3,7 @@
 //! list of the Python `main` and returns what it prints; `Exit` stands for `SystemExit`, argparse errors and
 //! uncaught exceptions (see `tools.rs`).
 
+use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -44,7 +45,7 @@ impl From<String> for Exit {
 /// Path text like Python's `str(WindowsPath)` (separators normalised).
 pub fn pstr(p: &Path) -> String {
     let n: PathBuf = p.components().collect();
-    n.display().to_string()
+    n.shown()
 }
 
 /// `str(OSError)` of a failed open: `[Errno 2] No such file or directory: 'C:\\...'`.

@@ -14,6 +14,7 @@
 //! the bank, and warns about missing glyphs, overflowing lines and messages
 //! longer than the message-window buffer.
 
+use dqxi_formats::paths::Shown;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -2027,14 +2028,14 @@ impl DialoguesPanel {
             .join(format!("{}.json", meta.key));
         if let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_err() {
-                self.status_text = format!("cannot create {}", parent.display());
+                self.status_text = format!("cannot create {}", parent.shown());
                 self.status_text_bad = true;
                 return;
             }
         match std::fs::write(&path, serde_json::to_vec_pretty(&doc).unwrap_or_default()) {
             Ok(()) => {}
             Err(err) => {
-                self.status_text = format!("cannot write {}: {err}", path.display());
+                self.status_text = format!("cannot write {}: {err}", path.shown());
                 self.status_text_bad = true;
                 return;
             }
@@ -2045,7 +2046,7 @@ impl DialoguesPanel {
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
         self.save_entries = Some((bank, entries));
-        self.status_text = format!("wrote {} - rebuilding the pack\u{2026}", path.display());
+        self.status_text = format!("wrote {} - rebuilding the pack\u{2026}", path.shown());
         self.status_text_bad = false;
         std::thread::spawn(move || {
             // in-process port of `tools/text_tool.py save-mod` (dqxi_formats::text)
@@ -2054,7 +2055,7 @@ impl DialoguesPanel {
                 Err(err) => Err(format!(
                     "text rebuild failed: {err}. The edited JSON is at {}; retry with \
                      dqxi text save-mod --bank {key} --json <file>",
-                    path.display()
+                    path.shown()
                 )),
             };
             let _ = tx.send(message);

@@ -2,6 +2,7 @@
 //! run a Python tool (collision from a model, level settings, slot picker, model import). A child module of `editor`, so it
 //! reads the panel's collision state directly.
 
+use dqxi_formats::paths::Shown;
 use std::sync::Arc;
 
 use eframe::egui;
@@ -374,8 +375,8 @@ pub(super) fn map_3d_section(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Sce
                             }
                         }
                     if let Some(dir) = active_obj.as_ref().and_then(|p| p.parent())
-                        && crate::ui::widgets::btn(ui, "Open folder").on_hover_text(dir.to_string_lossy().as_ref()).clicked() {
-                            let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                        && crate::ui::widgets::btn(ui, "Open folder").on_hover_text(dir.shown()).clicked() {
+                            crate::ui::widgets::open_folder(dir);
                         }
                 });
 
@@ -561,8 +562,8 @@ pub(super) fn map_3d_section(app: &mut ViewerApp, ui: &mut egui::Ui, scene: &Sce
                                         crate::ui::file_pick::Pick::File(crate::ui::file_pick::PICTURES),
                                     );
                                 }
-                                if crate::ui::widgets::btn(ui, "Open PNG").on_hover_text(p.to_string_lossy().as_ref()).clicked() {
-                                    let _ = std::process::Command::new("explorer").arg(&p).spawn();
+                                if crate::ui::widgets::btn(ui, "Open PNG").on_hover_text(p.shown()).clicked() {
+                                    crate::ui::widgets::open_file(&p);
                                 }
                             });
                         });

@@ -1,6 +1,7 @@
 //! Install mods into the user's Azahar / AzaharPlus / Citra (`tools/azahar_install.py`)
 //! and launch the project's portable Azahar directly from Rust (RP4b, no Python needed).
 
+use crate::paths::Shown;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -139,7 +140,7 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(usize, u64), String> {
 fn install_to_profile(profile: &Path, src: &Path, log: &mut String) -> Result<PathBuf, String> {
     let title = src.join("luma").join("titles").join(TITLE);
     if !title.join("romfs").is_dir() {
-        return Err(format!("no Luma export in {}", title.display()));
+        return Err(format!("no Luma export in {}", title.shown()));
     }
     let t = target_dir(profile);
     let (y, mo, d, h, m, s) = timestamp_parts();
@@ -165,7 +166,7 @@ fn remove_from_profile(profile: &Path) -> Result<String, String> {
     let t = target_dir(profile);
     if t.is_dir() {
         if !t.join(MARKER).is_file() {
-            return Err(format!("{} was not installed by the editor; leaving it alone", t.display()));
+            return Err(format!("{} was not installed by the editor; leaving it alone", t.shown()));
         }
         fs::remove_dir_all(&t).map_err(|e| e.to_string())?;
     }
@@ -221,7 +222,7 @@ pub fn run_install_cli(root: &Path, args: &[String]) -> ToolOut {
                 export_mod::export(root, &mod_dir, &export_dir, "luma", "bin", false, true, &|_| {})?;
             }
             let t = install_to_profile(&profile, &export_dir, &mut out)?;
-            out.push_str(&format!("installed into {pname}: {}\n", t.display()));
+            out.push_str(&format!("installed into {pname}: {}\n", t.shown()));
         } else if cmd == "remove" {
             let msg = remove_from_profile(&profile)?;
             out.push_str(&format!("{pname}: {msg}\n"));
@@ -263,22 +264,22 @@ pub fn start_project_azahar(
 ) -> Result<std::process::Child, String> {
     let paths = crate::emu::Paths::new(root);
     if !paths.exe.is_file() {
-        return Err(format!("Azahar is not installed at {} — run the Emulator setup first.", paths.exe.display()));
+        return Err(format!("Azahar is not installed at {} — run the Emulator setup first.", paths.exe.shown()));
     }
     if !rom.is_file() {
-        return Err(format!("ROM not found: {}", rom.display()));
+        return Err(format!("ROM not found: {}", rom.shown()));
     }
     let m = crate::emu::install_mod(&paths, mod_dir)?;
     if m.skipped_empty {
         log("Mod is empty (no files to overlay): starting the retail game".into());
     } else if m.files > 0 {
-        log(format!("Installed LayeredFS mod ({} file(s), {:.1} MB) -> {}", m.files, m.bytes as f64 / 1e6, paths.mods.display()));
+        log(format!("Installed LayeredFS mod ({} file(s), {:.1} MB) -> {}", m.files, m.bytes as f64 / 1e6, paths.mods.shown()));
     }
     // A named save snapshot, or none (the game starts fresh, as the boot harness does).
     let save = save_name.filter(|s| !s.is_empty());
     crate::emu::install_save(&paths, save)?;
     if let Some(save) = save {
-        log(format!("Installed save '{save}' -> {}", paths.save_dir.display()));
+        log(format!("Installed save '{save}' -> {}", paths.save_dir.shown()));
     }
     if paths.ini.is_file() {
         let mut set = vec![("enable_rpc_server".to_string(), "true".to_string())];
@@ -290,7 +291,7 @@ pub fn start_project_azahar(
         crate::emu::configure(&paths.ini, &set)?;
     }
 
-    log(format!("Launching {} {}", paths.exe.display(), rom.display()));
+    log(format!("Launching {} {}", paths.exe.shown(), rom.shown()));
     let mut cmd = Command::new(&paths.exe);
     cmd.arg(rom)
         .current_dir(&paths.azahar)
@@ -302,5 +303,5 @@ pub fn start_project_azahar(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     }
-    cmd.spawn().map_err(|e| format!("failed to launch {}: {e}", paths.exe.display()))
+    cmd.spawn().map_err(|e| format!("failed to launch {}: {e}", paths.exe.shown()))
 }

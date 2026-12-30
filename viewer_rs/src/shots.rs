@@ -1,7 +1,8 @@
 //! Debug builds only: pictures of the app without showing it. `DQXI_SHOTS=<folder>` starts the window off the screen and
-//! without focus, goes through `DQXI_SHOT_STEPS` (`now;close;changes;share;add=<mod>;save;open=<level>;select=<n>;2d;page=<name>;shop=<row>/<act>;keeper;keeper=go;lines;item=<row>;sell=<item>;own;board=<who>/<tile|levels>;skillpick;skilltest;skillfight;skillmoment;levels=<who>;newrecipe[=book];newmonster[=delete];importmodel=<file>;backdrops=<filter>;newquest;newtitle;newitem;newlevel[=over];menu=<id>;play;tap=<x>/<y>;type=<text>;wheel=<x>/<y>/<dy>`; the last three are real mouse and keyboard events, `tap=<x>/<y>/now` does not wait for the work to end, and what stands behind a `|` is for the app the folder window starts), saves a picture after each and
+//! without focus, goes through `DQXI_SHOT_STEPS` (`now;close;changes;code[=<address>];script=<pack>/<part>;share;add=<mod>;save;open=<level>;select=<n>;2d;page=<name>;shop=<row>/<act>;keeper;keeper=go;lines;item=<row>;sell=<item>;own;board=<who>/<tile|levels>;skillpick;skilltest;skillfight;skillmoment;levels=<who>;newrecipe[=book];newmonster[=delete];importmodel=<file>;backdrops=<filter>;newquest;newtitle;newitem;newlevel[=over];menu=<id>;play;tap=<x>/<y>;type=<text>;wheel=<x>/<y>/<dy>`; the last three are real mouse and keyboard events, `tap=<x>/<y>/now` does not wait for the work to end, and what stands behind a `|` is for the app the folder window starts), saves a picture after each and
 //! quits.
 
+use dqxi_formats::paths::Shown;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -52,7 +53,7 @@ impl Shots {
             let path = self.dir.join(format!("{:02}.png", self.at));
             let _ = std::fs::create_dir_all(&self.dir);
             if let Err(e) = image::save_buffer(&path, p.as_raw(), p.width() as u32, p.height() as u32, image::ColorType::Rgba8) {
-                eprintln!("{}: {e}", path.display());
+                eprintln!("{}: {e}", path.shown());
             }
             (self.at, self.begun, self.calm, self.since) = (self.at + 1, false, 0, None);
         }
@@ -118,14 +119,30 @@ pub fn hand_on(cmd: &mut std::process::Command) {
 
 pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
     let Some(mut s) = app.shots.take() else { return };
-    let busy = if app.setup.open { app.setup.busy() } else { !app.booted() || app.changes.busy() || app.saving() || app.projects.making() || app.panels.editor.opening() || app.making_shopkeeper() || app.panels.playtest.running() };
+    let busy = if app.setup.open { app.setup.busy() } else { !app.booted() || app.changes.busy() || app.changes.code.busy() || app.changes.code.making_c() || app.panels.code.finding() || app.panels.code.prepare.running() || app.saving() || app.projects.making() || app.panels.editor.opening() || app.making_shopkeeper() || app.panels.playtest.running() };
     if let Some(step) = s.advance(ctx, busy) {
-        app.changes.close_windows(step != "now");
+        let real_input = ["tap=", "type=", "wheel="].iter().any(|s| step.starts_with(s));
+        app.changes.close_windows(step != "now" && !real_input);
         match step.split_once('=').unwrap_or((&step, "")) {
             ("changes", search) => {
                 app.show_changes();
                 app.changes.search = search.to_string();
             }
+            // "code", or "code=0x00102EF8"; "script=script/x.pack/y.cnut"
+            ("code", at) => {
+                let root = app.dirs.root.clone();
+                let at = u32::from_str_radix(at.trim_start_matches("0x"), 16).ok();
+                app.changes.code.show(&root, crate::ui::code_changes::Of::Program(at));
+            }
+            ("script", at) => {
+                let root = app.dirs.root.clone();
+                let (file, part) = at.rsplit_once('/').unwrap_or((at, ""));
+                app.changes.code.show(&root, crate::ui::code_changes::Of::Script(file.into(), part.into()));
+            }
+            // "engine=0x00104DC0", then "usages=name", "find=text" in the C, or "prepare"
+            ("engine", at) => app.open_code(at),
+            ("usages" | "find" | "prepare", text) => app.panels.code.shot(&step, text),
+            ("begin", _) => crate::ui::panels::code_prepare::begin(app),
             ("share", _) => app.share_mod(),
             ("projects", name) => {
                 app.show_projects();

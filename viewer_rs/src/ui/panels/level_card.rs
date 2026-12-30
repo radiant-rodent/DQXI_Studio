@@ -4,6 +4,7 @@
 //! Each line is a short summary that opens in place. Changes are drafts (a dot on the line and on the toolbar's save
 //! button) until **Save to mod**, which writes them together with the level file, one tool after another.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 
 use super::level_map::MapDraft;
@@ -850,9 +851,9 @@ fn map_body_inner(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 )));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(p) = lm.shown_png.clone()
-                        && ui.add(egui::Button::new(theme::faint_label("Open PNG \u{2192}")).frame(false)).on_hover_text(&p).clicked()
+                        && ui.add(egui::Button::new(theme::faint_label("Open PNG \u{2192}")).frame(false)).on_hover_text(std::path::Path::new(&p).shown()).clicked()
                     {
-                        let _ = std::process::Command::new("explorer").arg(p.replace('/', "\\")).spawn();
+                        crate::ui::widgets::open_file(p.as_ref());
                     }
                     if lm.draft.is_some() {
                         if crate::ui::widgets::btn_small(ui, "Undo").clicked() {
@@ -1606,7 +1607,7 @@ fn preview_tex(g: &mut Gallery, ctx: &egui::Context, root: &std::path::Path, rel
             Some(ctx.load_texture(format!("gallery/{rel}/{:?}", mtime(&path)), img, egui::TextureOptions::NEAREST))
         }
         Err(e) => {
-            let why = if path.is_file() { format!("could not read {}: {e}", path.display()) } else { format!("not made yet: {}", path.display()) };
+            let why = if path.is_file() { format!("could not read {}: {e}", path.shown()) } else { format!("not made yet: {}", path.shown()) };
             g.failed.insert(rel.to_string(), why);
             g.failed_at.insert(rel.to_string(), std::time::Instant::now());
             None
@@ -1675,7 +1676,7 @@ fn lightbox_window(app: &mut ViewerApp, ctx: &egui::Context) {
                 if needs_load {
                     lb.tex = crate::utils::decode_image(&path, None)
                         .ok()
-                        .map(|img| (path.clone(), ctx.load_texture(format!("lightbox/{}/{:?}", path.display(), mtime(&path)), img, egui::TextureOptions::NEAREST)));
+                        .map(|img| (path.clone(), ctx.load_texture(format!("lightbox/{}/{:?}", path.shown(), mtime(&path)), img, egui::TextureOptions::NEAREST)));
                 }
                 lb.tex.as_ref().map(|(_, t)| t.clone())
             } else {

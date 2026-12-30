@@ -12,6 +12,7 @@
 //! - Live 60fps 3D viewport preview, persistence in `editor_projects/<level>.json`,
 //!   and same-size in-place BCH export on Save to mod (`dqxi_formats::level_extras::patch_materials`).
 
+use dqxi_formats::paths::Shown;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -252,7 +253,7 @@ impl MatState {
             let size = [rgba.width() as usize, rgba.height() as usize];
             let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
             ctx.load_texture(
-                format!("uv_tex:{}", path.display()),
+                format!("uv_tex:{}", path.shown()),
                 color_img,
                 egui::TextureOptions {
                     magnification: egui::TextureFilter::Linear,

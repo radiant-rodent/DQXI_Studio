@@ -1,6 +1,7 @@
 //! Small catalogues the editor reads: ports of `tools/audio_catalog.py`, `tools/font_tool.py export`
 //! (BFFNT glyph sheets, reader from the toolkit's `dq11tool/bffnt.py`) and `tools/build_model_names.py`.
 
+use crate::paths::Shown;
 use crate::extract::{mkdirs, write_text};
 use crate::json::{dumps_compact, dumps_indent2, dumps_indent2_utf8, Py};
 use serde_json::Value;
@@ -201,7 +202,7 @@ pub fn audio_catalog(root: &Path, log: &dyn Fn(String)) -> io::Result<()> {
     }
     lines.extend(me.iter().map(row));
     write_text(&audio.join("AUDIO_CATALOG.md"), &(lines.join("\n") + "\n"))?;
-    log(format!("Wrote {}: {} BGM, {} jingles", audio.join("AUDIO_CATALOG.md").display(), bgm.len(), me.len()));
+    log(format!("Wrote {}: {} BGM, {} jingles", audio.join("AUDIO_CATALOG.md").shown(), bgm.len(), me.len()));
     Ok(())
 }
 
@@ -397,7 +398,7 @@ pub fn export_fonts(root: &Path, font: Option<&str>, out: Option<&Path>, log: &d
         paths.retain(|p| p.file_stem().unwrap_or_default().to_string_lossy().eq_ignore_ascii_case(f));
     }
     if paths.is_empty() {
-        return Err(err(format!("no fonts found in {}", src.display())));
+        return Err(err(format!("no fonts found in {}", src.shown())));
     }
     for p in &paths {
         let m = export_font(p, &out).map_err(err)?;
@@ -590,7 +591,7 @@ pub fn build_model_names(root: &Path, log: &dyn Fn(String)) -> io::Result<()> {
         obj.set(k, v.as_str());
     }
     write_text(&out, &dumps_indent2_utf8(&obj))?;
-    log(format!("wrote {}: {} names ({enemies} monsters, {items} item models)", out.display(), names.len()));
+    log(format!("wrote {}: {} names ({enemies} monsters, {items} item models)", out.shown(), names.len()));
 
     // areas
     let mut areas: BTreeMap<String, String> = BTreeMap::new();
@@ -613,7 +614,7 @@ pub fn build_model_names(root: &Path, log: &dyn Fn(String)) -> io::Result<()> {
         obj.set(k, v.as_str());
     }
     write_text(&area_out, &dumps_indent2_utf8(&obj))?;
-    log(format!("wrote {}: {} area names", area_out.display(), areas.len()));
+    log(format!("wrote {}: {} area names", area_out.shown(), areas.len()));
     Ok(())
 }
 

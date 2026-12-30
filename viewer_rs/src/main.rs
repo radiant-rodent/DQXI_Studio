@@ -16,10 +16,14 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+use dqxi_formats::paths::Shown;
 use eframe::egui;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--decompiler") {
+        std::process::exit(dqxi_decomp::worker::main());
+    }
     if let Some(code) = updates::replace_mode() {
         std::process::exit(code);
     }
@@ -35,7 +39,7 @@ fn main() {
         return;
     };
     if let Err(e) = workspace::prepare(&root) {
-        fatal(&format!("The project folder {} could not be prepared.\n\n{e}", root.display()));
+        fatal(&format!("The project folder {} could not be prepared.\n\n{e}", root.shown()));
         return;
     }
     if let Err(e) = dqxi_formats::projects::renew(&root) {
@@ -99,7 +103,7 @@ fn report_crashes() {
         let log = std::env::temp_dir().join("DQXI-Studio-crash.txt");
         let _ = std::fs::write(&log, text);
         if !cfg!(debug_assertions) && std::thread::current().name() == Some("main") {
-            fatal(&format!("DQXI Studio ran into a problem and has to close.\n\nDetails: {}", log.display()));
+            fatal(&format!("DQXI Studio ran into a problem and has to close.\n\nDetails: {}", log.shown()));
         }
     }));
 }

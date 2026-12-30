@@ -1,6 +1,7 @@
 //! `dqxi convert`: the Rust version of `tools/convert_assets.py`. Families are added one by one
 //! as each is parity-proven (docs/agents/RUST_PORT_PLAN.md, RP1a-f).
 
+use crate::paths::Shown;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -444,7 +445,7 @@ pub fn refresh_models(root: &Path) -> Result<usize, String> {
     changed.extend(files.into_par_iter().map(|(src, _)| src).filter(moved).collect::<Vec<_>>());
     changed.sort();
     changed.dedup();
-    let failed: Vec<String> = changed.par_iter().filter_map(|src| convert_model(root, &data, &assets, src, &maps).err().map(|e| format!("{}: {e}", src.display()))).collect();
+    let failed: Vec<String> = changed.par_iter().filter_map(|src| convert_model(root, &data, &assets, src, &maps).err().map(|e| format!("{}: {e}", src.shown()))).collect();
     if let Some(first) = failed.first() {
         return Err(format!("{} of {} models failed, first {first}", failed.len(), changed.len()));
     }
@@ -477,7 +478,7 @@ pub(crate) fn convert_model(root: &Path, data: &Path, assets: &Path, src: &Path,
     crate::model_export::write_model(&model, &target, &stem)?;
     PROF_PARSE.fetch_add((t1 - t0).as_micros() as u64, Ordering::Relaxed);
     if std::env::var_os("DQXI_PROFILE").is_some() && (t1 - t0).as_secs_f64() > 1.0 {
-        eprintln!("  slow parse {:.1}s {}", (t1 - t0).as_secs_f64(), rel.display());
+        eprintln!("  slow parse {:.1}s {}", (t1 - t0).as_secs_f64(), rel.shown());
     }
     PROF_WRITE.fetch_add(t1.elapsed().as_micros() as u64, Ordering::Relaxed);
     let mut row = Row::default();

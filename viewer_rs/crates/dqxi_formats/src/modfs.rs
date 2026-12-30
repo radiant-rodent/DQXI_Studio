@@ -1,6 +1,7 @@
 //! The mod workspace (`mod/romfs/<pack>`, LayeredFS layout): port of `tools/export_mod.stage_member`,
 //! `_refuse_shrinking_grown_table`, `mirror_grown_tables` and `table_edit.py save-mod`.
 
+use crate::paths::Shown;
 use crate::pack::{self, Pack};
 use std::path::{Path, PathBuf};
 
@@ -137,7 +138,7 @@ pub fn renew_tables(root: &Path, pack_rel: &str) -> Result<(), String> {
     if known.peek().is_some() && known.all(|e| e["size"].as_i64() == Some(size) && e["mtime_ns"].as_i64() == Some(time)) {
         return Ok(());
     }
-    let data = std::fs::read(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    let data = std::fs::read(&target).map_err(|e| format!("{}: {e}", target.shown()))?;
     mirror_mod_tables(root, pack_rel, &changed_members(root, pack_rel, &data)?, &data, &target)
 }
 
@@ -154,7 +155,7 @@ pub fn put_pack(root: &Path, pack_rel: &str, data: &[u8]) -> Result<(), String> 
     let _files = MOD_FILES.lock().unwrap_or_else(|e| e.into_inner());
     let target = root.join("mod").join("romfs").join(pack_rel);
     std::fs::create_dir_all(target.parent().unwrap_or(root)).map_err(|e| e.to_string())?;
-    std::fs::write(&target, data).map_err(|e| format!("{}: {e}", target.display()))?;
+    std::fs::write(&target, data).map_err(|e| format!("{}: {e}", target.shown()))?;
     if !Pack::is_pack(data) {
         return Ok(());
     }
@@ -211,7 +212,7 @@ fn stage_member_inner(root: &Path, pack_rel: &str, member: &str, make: impl FnOn
         refuse_shrinking(pack_rel, member, replacement, &target)?;
     }
     let built = pack::rebuild(&std::fs::read(&base).map_err(|e| e.to_string())?, member, replacement)
-        .map_err(|e| if e.starts_with("pack has no member") { format!("{} has no member {member:?}", base.display()) } else { e })?;
+        .map_err(|e| if e.starts_with("pack has no member") { format!("{} has no member {member:?}", base.shown()) } else { e })?;
     std::fs::create_dir_all(built_out.parent().unwrap()).map_err(|e| e.to_string())?;
     std::fs::write(&built_out, &built).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
@@ -261,7 +262,7 @@ pub fn save_mod(root: &Path, table: &str, patched: &[u8], mod_dir: Option<&Path>
 pub fn save_mod_with(root: &Path, table: &str, mod_dir: Option<&Path>, make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, String>) -> Result<String, String> {
     let (pack_name, member) = pack_of(table);
     if !root.join("game_data").join("romfs").join(&pack_name).is_file() {
-        return Err(format!("missing RomFS pack {}", root.join("game_data").join("romfs").join(&pack_name).display()));
+        return Err(format!("missing RomFS pack {}", root.join("game_data").join("romfs").join(&pack_name).shown()));
     }
     let mod_dir = mod_dir.map(Path::to_path_buf).unwrap_or_else(|| root.join("mod"));
     let info = stage_member_inner(root, &pack_name, &member, make, &mod_dir, Some(&root.join("build").join("staged")), false)?;

@@ -1,6 +1,7 @@
 //! New ids by table growth: port of `tools/table_extend.py` (id spaces, row growth with pointer re-aiming,
 //! code.bin count sites, the kill-counter guard, add map / item / monster / chest, the editor's registry).
 
+use crate::paths::Shown;
 use crate::codebin::{self, ModCode, BASE};
 use crate::json::{dumps_utf8_with_indent, load_file, Py};
 use crate::pack::{self, Pack};
@@ -596,13 +597,13 @@ impl Ctx {
     fn member(&self, pack_rel: &str, m: &str) -> Result<Vec<u8>, String> {
         let mod_pack = self.mod_dir.join("romfs").join(pack_rel);
         let src = if mod_pack.is_file() { mod_pack } else { self.root.join("game_data").join("romfs").join(pack_rel) };
-        let p = Pack::parse(&std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?)?;
+        let p = Pack::parse(&std::fs::read(&src).map_err(|e| format!("{}: {e}", src.shown()))?)?;
         p.entries.iter().find(|e| e.name == m).map(|e| p.data(e).to_vec()).ok_or_else(|| format!("{pack_rel} has no {m}"))
     }
 
     fn retail_member(&self, pack_rel: &str, m: &str) -> Result<Vec<u8>, String> {
         let src = self.root.join("game_data").join("romfs").join(pack_rel);
-        let p = Pack::parse(&std::fs::read(&src).map_err(|e| format!("{}: {e}", src.display()))?)?;
+        let p = Pack::parse(&std::fs::read(&src).map_err(|e| format!("{}: {e}", src.shown()))?)?;
         p.entries.iter().find(|e| e.name == m).map(|e| p.data(e).to_vec()).ok_or_else(|| format!("{pack_rel} has no {m}"))
     }
 

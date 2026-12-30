@@ -6,6 +6,7 @@
 //!   importing it into its own level.
 //! * `game_assets/maps/script_links.json` (`tools/script_links.py`): which script code a level and its nodes run.
 
+use crate::paths::Shown;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -162,8 +163,8 @@ pub fn donors3d(root: &Path) -> Result<String, String> {
     let mut doc = Py::dict();
     doc.set("format", "DQXI_DONORS").set("donors", Py::List(out));
     let path = maps.join("donors.json");
-    fs::write(&path, json::dumps_compact(&doc, false)).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!("{n} kinds of object -> {}: {}", path.display(), summary.join(", ")))
+    fs::write(&path, json::dumps_compact(&doc, false)).map_err(|e| format!("{}: {e}", path.shown()))?;
+    Ok(format!("{n} kinds of object -> {}: {}", path.shown(), summary.join(", ")))
 }
 
 // --------------------------------------------------------------------------------------------- donors 2D
@@ -243,8 +244,8 @@ pub fn donors2d(root: &Path) -> Result<String, String> {
     doc.set("format", 1i64).set("donors", Py::List(donors)).set("effects", Py::List(effects));
     let path = maps.join("donors2d.json");
     // Path.write_text: newline translation, so CRLF on Windows
-    crate::extract::write_text(&path, &json::dumps_utf8_with_indent(&doc, 1)).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!("{n} of {} kinds, {n_effects} effect types -> {}", KINDS_2D.len(), path.display()))
+    crate::extract::write_text(&path, &json::dumps_utf8_with_indent(&doc, 1)).map_err(|e| format!("{}: {e}", path.shown()))?;
+    Ok(format!("{n} of {} kinds, {n_effects} effect types -> {}", KINDS_2D.len(), path.shown()))
 }
 
 /// `map2d.effect_donors`: one importable effect record per sprite sheet and time of day, for the Light & effects list.
@@ -442,7 +443,7 @@ struct Script {
 }
 
 fn parse_script(path: &Path) -> Result<Script, String> {
-    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.shown()))?;
     let lines = splitlines(&String::from_utf8_lossy(&bytes));
     let mut functions: Vec<(String, usize)> = vec![];
     for (n, line) in lines.iter().enumerate() {
@@ -715,7 +716,7 @@ pub fn script_links(root: &Path) -> Result<String, String> {
     let mut doc = Py::dict();
     doc.set("format", "DQXI_SCRIPT_LINKS").set("areas", areas).set("rcommand", rcmd).set("levels", levels);
     let out = maps.join("script_links.json");
-    fs::write(&out, json::dumps_tight(&doc, true)).map_err(|e| format!("{}: {e}", out.display()))?;
+    fs::write(&out, json::dumps_tight(&doc, true)).map_err(|e| format!("{}: {e}", out.shown()))?;
     Ok(format!(
         "game_assets/maps/script_links.json: {n_areas} script packs, {n_rcmd} RCommand types, {n_levels} levels, {n_g} gimmicks linked"
     ))

@@ -11,7 +11,8 @@ use eframe::egui;
 // project layout
 // ---------------------------------------------------------------------------
 pub fn project_root() -> PathBuf {
-    crate::workspace::find().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
+    let root = crate::workspace::find().or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."));
+    dqxi_formats::projects::tidy(&root)
 }
 
 #[derive(Clone)]

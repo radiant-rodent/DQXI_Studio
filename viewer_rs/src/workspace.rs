@@ -1,6 +1,7 @@
 //! Where the project lives: the clone the exe was built in, or, for the downloaded exe, a folder the
 //! user chose once. The downloaded exe carries the repository's data files and writes them there.
 
+use dqxi_formats::paths::Shown;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -73,14 +74,14 @@ pub fn check(p: &Path) -> Result<(), String> {
 /// Makes `p` the project folder: creates it, writes the data files, remembers it for the next start.
 pub fn choose(p: &Path) -> Result<(), String> {
     check(p)?;
-    let bad = |e: std::io::Error| format!("{}: {e}", p.display());
+    let bad = |e: std::io::Error| format!("{}: {e}", p.shown());
     std::fs::create_dir_all(p).map_err(bad)?;
     if !is_clone(p) && !p.join(MARKER).is_file() {
         write_marker(p, "").map_err(bad)?;
     }
     prepare(p)?;
     let dir = settings_dir();
-    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("folder.txt"), p.to_string_lossy().as_bytes())).map_err(|e| format!("{}: {e}", dir.display()))
+    std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join("folder.txt"), p.to_string_lossy().as_bytes())).map_err(|e| format!("{}: {e}", dir.shown()))
 }
 
 fn write_marker(root: &Path, data: &str) -> std::io::Result<()> {
@@ -91,6 +92,10 @@ fn write_marker(root: &Path, data: &str) -> std::io::Result<()> {
 /// Brings the data files in the project folder to the ones this exe carries (first start and after an update).
 /// A clone has its own.
 pub fn prepare(root: &Path) -> Result<(), String> {
+    let main = dqxi_formats::projects::main_of(root);
+    if dqxi_formats::projects::is_linked(root) && main != root {
+        prepare(&main)?;
+    }
     let (packed, id) = embedded();
     if packed.is_empty() || is_clone(root) || !root.join(MARKER).is_file() {
         return Ok(());
@@ -123,6 +128,7 @@ fn unpack(packed: &[u8], root: &Path) -> Result<(), String> {
         Ok(a)
     };
     let total = all.len();
+    let linked = dqxi_formats::projects::is_linked(root);
     let mut at = 0;
     while at < total {
         let n = u32::from_le_bytes(take(4)?.try_into().unwrap_or_default()) as usize;
@@ -130,6 +136,10 @@ fn unpack(packed: &[u8], root: &Path) -> Result<(), String> {
         let size = u32::from_le_bytes(take(4)?.try_into().unwrap_or_default()) as usize;
         let data = take(size)?;
         at += 8 + n + size;
+        // the other projects read these in the main one
+        if linked && name.starts_with("orchestration/types/") {
+            continue;
+        }
         let dst = root.join(name);
         if std::fs::read(&dst).is_ok_and(|old| old == data) {
             continue;
@@ -138,7 +148,7 @@ fn unpack(packed: &[u8], root: &Path) -> Result<(), String> {
             std::fs::create_dir_all(dst.parent().unwrap_or(root))?;
             std::fs::write(&dst, data)
         };
-        write().map_err(|e| format!("{}: {e}", dst.display()))?;
+        write().map_err(|e| format!("{}: {e}", dst.shown()))?;
     }
     Ok(())
 }

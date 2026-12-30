@@ -2,8 +2,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::rel_string;
+use crate::data::code_c::CodeC;
+use crate::data::code_usages::{Catalogue, UsageIndex};
 use crate::data::versions::{CodeChanges, GameVersions};
 use crate::utils::{read_text, Dirs};
 
@@ -80,8 +83,14 @@ pub struct CodeIndex {
     /// globals.h / structs.h
     pub symbols: crate::data::symbols::CSymbols,
     /// Find Usages: where each function / global is named (built in the background)
-    pub usages: crate::data::code_usages::UsageIndex,
+    pub usages: UsageIndex,
     readable_dir: PathBuf,
+    /// makes the C, when there is a game
+    pub c: Option<CodeC>,
+    /// what `usages` and `c` look names up in
+    names: Arc<Catalogue>,
+    /// the name data, which does not change
+    shared: Option<dqxi_decomp::project::Shared>,
 }
 
 pub fn parse_addr(text: &str) -> Option<u32> {
@@ -161,25 +170,100 @@ impl CodeIndex {
         self.ready = true;
     }
 
+    /// Opens the program the C is made from, and takes over what it knows better: functions the list misses, those a
+    /// mod added, and where each one ends.
+    fn open_c(&mut self, dirs: &Dirs) {
+        self.c = CodeC::open(dirs, self.shared.clone());
+        let Some(c) = &self.c else { return };
+        self.shared = Some(c.project.names.clone());
+        let have: HashMap<u32, usize> = self.functions.iter().enumerate().map(|(i, f)| (f.address, i)).collect();
+        let mut new = Vec::new();
+        for f in c.engine.funcs().iter() {
+            if let Some(i) = have.get(&f.address) {
+                self.functions[*i].size = f.size;
+                continue;
+            }
+            let own = f.address >= dqxi_decomp::program::TEXT_END;
+            new.push(Function {
+                address: f.address,
+                name: dqxi_decomp::program::no_name(f.address),
+                size: f.size,
+                mode: if f.thumb { "thumb" } else { "arm" }.into(),
+                file: PathBuf::new(),
+                status: if own { "mod" } else { "found" }.into(),
+                signature: String::new(),
+                patch: None,
+            });
+        }
+        self.functions.append(&mut new);
+        self.functions.sort_by_key(|f| f.address);
+        self.addresses = self.functions.iter().map(|f| f.address).collect();
+        self.total_discovered = self.functions.len();
+    }
+
+    /// The mod's code was saved: read it again. True when it was; numbers of functions are others then.
+    pub fn renew(&mut self, dirs: &Dirs) -> bool {
+        if !self.ready || self.c.as_ref().is_none_or(|c| !c.project.is_old(dqxi_decomp::project::Which::Now)) {
+            return false;
+        }
+        self.functions.retain(|f| f.status != "mod");
+        self.finish(dirs);
+        true
+    }
+
+    /// Is there C for this function, or can it be made?
+    pub fn has_c(&self, index: usize) -> bool {
+        self.functions.get(index).is_some_and(|f| !f.file.as_os_str().is_empty() || self.c.as_ref().is_some_and(|c| c.engine.funcs().binary_search_by_key(&f.address, |f| f.address).is_ok()))
+    }
+
+    /// Reads all the C there is, for usages and searches.
+    pub fn read_all(&self) {
+        if let Some(c) = &self.c {
+            c.read_all(&self.names);
+        }
+    }
+
+    /// Where a name stands: in the C when all of it was read, otherwise the calls in the machine code.
+    pub fn usages_of(&self, name: &str) -> Option<&[crate::data::code_usages::Usage]> {
+        if let Some(w) = self.c.as_ref().filter(|c| c.has_everything()).and_then(|c| c.reading().get()) {
+            return w.usages.get(name).map(Vec::as_slice);
+        }
+        self.usages.get(name)
+    }
+
+    /// The number of usages, or of calls while only those are known.
+    pub fn count_usages(&self, name: &str) -> Option<usize> {
+        match (&self.c, self.by_name.get(name)) {
+            (Some(c), Some(i)) if c.reading().get().is_none() || !c.has_everything() => Some(c.calls.count(self.functions[*i].address)),
+            (Some(_), _) => Some(self.usages_of(name).map_or(0, <[_]>::len)),
+            _ => self.usages.count(name),
+        }
+    }
+
     /// Name index and header symbols for the code views.
     fn finish(&mut self, dirs: &Dirs) {
+        self.open_c(dirs);
         self.by_name = self.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i)).collect();
         self.symbols = crate::data::symbols::CSymbols::load(&dirs.root.join("include"));
         self.readable_dir = dirs.decomp.join("readable");
         let functions_dir = self.readable_dir.join("functions");
-        let cat = crate::data::code_usages::Catalogue {
+        let cat = Arc::new(Catalogue {
             files: self
                 .functions
                 .iter()
                 .enumerate()
-                .filter(|(_, f)| !f.file.as_os_str().is_empty())
+                .filter(|(_, f)| self.c.is_none() && !f.file.as_os_str().is_empty())
                 .map(|(i, f)| (i, functions_dir.join(f.readable_name()), f.file.clone(), f.name.clone()))
                 .collect(),
             names: self.by_name.keys().cloned().collect(),
             by_addr: self.functions.iter().map(|f| (f.address, f.name.clone())).collect(),
             globals: self.symbols.globals.keys().cloned().collect(),
+        });
+        self.names = cat.clone();
+        self.usages = match &self.c {
+            Some(c) => UsageIndex::of_calls(cat, c.calls.clone(), c.engine.funcs().clone()),
+            None => UsageIndex::start(cat),
         };
-        self.usages = crate::data::code_usages::UsageIndex::start(cat);
     }
 
     /// The function whose bytes contain `addr`.
@@ -209,6 +293,9 @@ impl CodeIndex {
     /// The leading comment of the function's readable source (what it does, evidence, signature).
     pub fn doc_comment(&self, index: usize) -> Option<String> {
         let f = self.functions.get(index)?;
+        if let Some(names) = self.c.as_ref().and_then(|c| c.project.names.get()) {
+            return crate::data::symbols::leading_comment(&dqxi_decomp::readable::comment(names, f.address, names.functions.get(&f.address)));
+        }
         let by_name = self.readable_dir.join("functions").join(f.readable_name());
         let by_file = self.readable_dir.join("functions").join(f.file.file_name()?);
         let path = [by_name, by_file].into_iter().find(|p| p.is_file()).unwrap_or_else(|| f.file.clone());

@@ -2,6 +2,20 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.4.0
+
+### Highlights
+
+- **Better C in Engine Code:** every function can now be read as C, including your mod's changes. This existed before, but the C was often missing and only showed the unmodded game.
+- **Search the whole game's code:** find any text in the C of all functions, after preparing them once.
+- **See code changes line by line:** "Show changes" compares functions and scripts before and after your mod. Before, you only saw their names.
+
+### Fixes
+
+- Folder buttons opened your documents instead of the right folder
+- About 5,000 of the game's functions were missing from the list in Engine Code
+- `.3ds` and CIA export failed with World Tree Translation and with some mods that change the game's code
+
 ## 0.3.0
 
 ### Highlights

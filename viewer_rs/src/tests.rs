@@ -1,6 +1,7 @@
 //! Unit tests for the pieces that are easy to regress:
 //! orbit-drag direction, corrupt-vertex salvage, area-id mapping and formatting.
 
+use dqxi_formats::paths::Shown;
 use crate::data::areas::area_of;
 use crate::render::camera::Camera;
 use crate::render::mesh::load_obj;
@@ -458,7 +459,7 @@ fn real_map_export_carries_its_blend_modes() {
     let obj = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../game_assets/models/packs/3d/bg/b001_101a/b001_101a/b001_101a.obj");
     if !obj.exists() {
-        eprintln!("skipped: {} not extracted", obj.display());
+        eprintln!("skipped: {} not extracted", obj.shown());
         return;
     }
     let mesh = load_obj(&obj).unwrap();

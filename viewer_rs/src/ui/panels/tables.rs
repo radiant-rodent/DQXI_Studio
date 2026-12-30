@@ -12,6 +12,7 @@
 //! virtualised), which is what makes the 2875-row item table and the 1043-row
 //! monster tables usable.
 
+use dqxi_formats::paths::Shown;
 use std::collections::HashMap;
 
 use eframe::egui;
@@ -703,7 +704,7 @@ fn detail_panel(app: &mut ViewerApp, ui: &mut egui::Ui) {
                         ("category", category.clone()),
                         ("table", stem.clone()),
                         ("game type", kind.clone()),
-                        ("file", path.to_string_lossy().into_owned()),
+                        ("file", path.shown()),
                         ("size", human_size(size)),
                         ("shape", summary),
                     ];
@@ -1161,7 +1162,7 @@ impl TablesPanel {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.save_job = Some(rx);
-        self.status = format!("wrote {} - rebuilding the pack\u{2026}", out.display());
+        self.status = format!("wrote {} - rebuilding the pack\u{2026}", out.shown());
         self.status_bad = false;
         std::thread::spawn(move || {
             // the pack rebuild runs in-process (dqxi_formats::modfs, the Rust port of `table_edit.py save-mod`)
@@ -1170,7 +1171,7 @@ impl TablesPanel {
                 Err(e) => Err(format!(
                     "pack rebuild failed: {e}. The patched BXON is at {}; rebuild it with: \
                      dqxi table save-mod {rel} --patched <file>",
-                    out.display()
+                    out.shown()
                 )),
             };
             let _ = tx.send(message);

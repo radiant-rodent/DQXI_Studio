@@ -7,6 +7,7 @@
 //! `game_assets/animations/compat.json` (`dqxi anim-compat`)
 //! says, per distinct skeleton, which sets and clips pose it correctly.
 
+use dqxi_formats::paths::Shown;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -353,7 +354,7 @@ pub(crate) fn load_rig(root: &Path, model: &str, motion_name: &str, model_bch: &
     if !cache_fresh(&out, model_bch, motion_bch) {
         std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         let tmp = out.with_extension("tmp");
-        let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
+        let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.shown()));
         std::fs::write(&tmp, dqxi_formats::rig::rig_file(&read(model_bch)?, Some(&read(motion_bch)?))?).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
     }
@@ -553,8 +554,8 @@ impl AnimPlayer {
             let opts = dqxi_formats::glb_export::Options { extra: set.into_iter().collect(), ..Default::default() };
             let msg = match dqxi_formats::glb_export::export(&root, &stem, &opts) {
                 Ok((path, _)) => match super::models::open_file_in_blender(&path) {
-                    Ok(()) => format!("exported {} and opened it in Blender", path.display()),
-                    Err(e) => format!("exported {} ({e})", path.display()),
+                    Ok(()) => format!("exported {} and opened it in Blender", path.shown()),
+                    Err(e) => format!("exported {} ({e})", path.shown()),
                 },
                 Err(e) => format!("export failed: {}", e.trim().lines().last().unwrap_or("")),
             };

@@ -1,6 +1,7 @@
 //! Audio library studio: searchable WAV stream & BCSAR archive browser,
 //! hardware playback transport, interactive scrubbable waveform, and WAV -> BCSTM replacement.
 
+use dqxi_formats::paths::Shown;
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
 
 use crate::app::ViewerApp;
@@ -773,7 +774,7 @@ fn show_right_dock(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                 crate::ui::widgets::open_file(&stream.path);
                             }
                             if crate::ui::widgets::btn(ui, "Copy WAV path").clicked() {
-                                ui.ctx().copy_text(stream.path.to_string_lossy().into_owned());
+                                ui.ctx().copy_text(stream.path.shown());
                                 app.status = "copied WAV path".into();
                             }
                             if crate::ui::widgets::btn(ui, "Export WAV…").clicked() {
@@ -995,7 +996,7 @@ fn show_center(app: &mut ViewerApp, ui: &mut egui::Ui) {
                 SIDE_DOCK.set_shown(right);
 
                 if icons::icon_button(ui, Icon::Copy, false, true, "Copy full WAV path").clicked() {
-                    ui.ctx().copy_text(path.to_string_lossy().into_owned());
+                    ui.ctx().copy_text(path.shown());
                     app.status = "copied WAV path".into();
                 }
                 if icons::icon_button(ui, Icon::External, false, true, "Open WAV externally").clicked() {
