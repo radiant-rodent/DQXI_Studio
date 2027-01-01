@@ -78,6 +78,7 @@ impl Run {
             crate::ui::panels::shopkeeper::show(app, &ctx);
             crate::ui::recovery::tick(app, &ctx);
             crate::ui::changes::tick(app, &ctx);
+            crate::ui::forged_items::show(app, &ctx);
             crate::ui::shell::show(app, ui);
             if let Some(page) = page {
                 page(app, ui);
@@ -432,4 +433,36 @@ fn an_undone_edit_is_not_unsaved_any_more() {
     r.key(egui::Key::Z, false);
     r.frame(vec![]);
     assert_eq!(r.app.unsaved().len(), 1, "the mod has the object at 60");
+}
+
+/// An item of an older version that is still a "+3": nothing changes before the answer, and "leave" is remembered.
+#[test]
+fn a_leftover_forge_level_is_asked_about() {
+    use dqxi_formats::repair;
+    for fix in [true, false] {
+        let Some(mut r) = Run::new(if fix { "forged_fix" } else { "forged_leave" }) else { return };
+        let mut doc = crate::data::tables::TableDoc::open(&r.app.dirs, ITEM).unwrap();
+        let row = doc.claim_row(300).unwrap();
+        r.app.panels.tables.doc = Some(doc);
+        r.app.section = Section::Tables;
+        r.app.boot_step.0 = usize::MAX;
+        r.settle();
+        assert!(r.app.forged.found.is_empty(), "not while something is unsaved");
+        r.key(egui::Key::S, false);
+        r.settle();
+        let until = Instant::now() + Duration::from_secs(30);
+        while r.app.forged.found.is_empty() {
+            assert!(Instant::now() < until, "it does not ask");
+            std::thread::sleep(Duration::from_millis(5));
+            r.frame(vec![]);
+        }
+        assert_eq!(r.app.forged.found.iter().map(|(f, on)| (f.row, f.level, *on)).collect::<Vec<_>>(), [(row, 3, true)]);
+        let pack = r.root().join("mod/romfs/syscmn.pack");
+        let before = std::fs::read(&pack).unwrap();
+        r.frame(vec![]);
+        assert!(std::fs::read(&pack).unwrap() == before);
+        r.app.answer_forged(fix);
+        assert_eq!(std::fs::read(&pack).unwrap() != before, fix);
+        assert!(r.app.forged.found.is_empty() && repair::forged_items(&r.root()).unwrap().is_empty());
+    }
 }

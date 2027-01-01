@@ -98,7 +98,7 @@ impl CodeC {
                 // a function that was changed takes the names of its variables from the untouched one
                 let other = names.locals.get(at).is_some_and(|l| l.text != dqxi_decomp::names::text_hash(&raw));
                 let retail = game.as_ref().filter(|_| other).and_then(|g| g.stored(*at));
-                let text = readable::write(names, &Source { at: *at, text: &raw, retail: retail.as_deref(), code: engine.code() });
+                let text = readable::write(names, &Source { at: *at, text: &raw, retail: retail.as_deref(), code: engine.code(), foreign: false });
                 let mut found = Usages::new();
                 scan_source(&cat, *i, &cat.by_addr[*i].1, &text, &mut found);
                 r.done.fetch_add(1, Relaxed);

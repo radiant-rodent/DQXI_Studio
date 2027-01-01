@@ -1132,7 +1132,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                         ui.set_width((card_w - 15.0).max(120.0));
                                         ui.set_height(card_h - 10.0);
                                         ui.horizontal_centered(|ui| {
-                                            draw_icon(ui, tex.as_ref(), 32.0);
+                                            draw_icon(ui, tex.as_ref(), 32.0, upg);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 1.0;
                                                 // lines as high as their text: at button height the card outgrows its row
@@ -1280,7 +1280,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
 
                 // -- Header with 48×48 live icon preview ---------------------
                 ui.horizontal(|ui| {
-                    draw_icon(ui, header_tex.as_ref(), 48.0);
+                    draw_icon(ui, header_tex.as_ref(), 48.0, cur_upg);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
@@ -1364,7 +1364,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     let heading = if cur_upg > 0 { format!("{cur_name} +{cur_upg}") } else { cur_name.clone() };
                     let crumb = if cat == sub || sub.is_empty() { cat.to_string() } else { format!("{cat} \u{203a} {sub}") };
                     card(p, "Preview", |ui| {
-                        item_preview(ui, header_tex.as_ref(), &heading, &crumb, show_prices.then_some((cur_buy, cur_sell)), &cur_desc, &summary);
+                        item_preview(ui, header_tex.as_ref(), cur_upg, &heading, &crumb, show_prices.then_some((cur_buy, cur_sell)), &cur_desc, &summary);
                     });
                 }
                 let fui: &mut egui::Ui = match form_child.as_mut() {
@@ -1866,7 +1866,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                                     let resp = ui
                                         .horizontal(|ui| {
                                             ui.set_height(28.0);
-                                            draw_icon(ui, tex.as_ref(), 24.0);
+                                            draw_icon(ui, tex.as_ref(), 24.0, 0);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 0.0;
                                                 ui.label(egui::RichText::new(name).size(12.5).color(if sel { theme::ACCENT } else { theme::TEXT }));
@@ -1923,7 +1923,7 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal_top(|ui| {
-                                    draw_icon(ui, tex.as_ref(), 40.0);
+                                    draw_icon(ui, tex.as_ref(), 40.0, 0);
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         let d = &panel.new_dialog;
@@ -2063,6 +2063,10 @@ pub fn show(app: &mut ViewerApp, ui: &mut egui::Ui) {
                     Ok(new_row) => {
                         if let Some(f) = field_by(doc, "name") {
                             let _ = doc.set(new_row, &f, &Value::Text(name.clone()));
+                        }
+                        // a copy of a "+2" is a plain item: the game takes the name from the entry two rows before it
+                        if let Some(f) = field_by(doc, "upgrade_level") {
+                            let _ = doc.set(new_row, &f, &Value::Int(0));
                         }
                         if let Some(f) = field_by(doc, "description") {
                             let _ = doc.set(new_row, &f, &Value::Text(desc));
@@ -2970,7 +2974,7 @@ fn icon_row(ui: &mut egui::Ui, panel: &mut ItemsPanel, ctx: &egui::Context, root
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             let tex = panel.icon_tex(ctx, root, &cur);
-            draw_icon(ui, tex.as_ref(), 32.0);
+            draw_icon(ui, tex.as_ref(), 32.0, 0);
             let shared = users.get(&cur).map(|v| v.len()).unwrap_or(0);
             let summary = match shared {
                 0 if cur.is_empty() => "No icon".to_string(),
@@ -3829,6 +3833,7 @@ const PREVIEW_GAP: f32 = 18.0;
 fn item_preview(
     ui: &mut egui::Ui,
     tex: Option<&egui::TextureHandle>,
+    upgrade: i64,
     name: &str,
     crumb: &str,
     prices: Option<(i64, i64)>,
@@ -3843,6 +3848,7 @@ fn item_preview(
         if let Some(t) = tex {
             let inner = rect.shrink(14.0);
             p.image(t.id(), inner, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+            crate::ui::widgets::upgrade_badge(ui, inner, upgrade);
         }
         ui.add_space(8.0);
         ui.vertical(|ui| {
@@ -3882,10 +3888,11 @@ fn item_preview(
     }
 }
 
-fn draw_icon(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32) {
+fn draw_icon(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32, upgrade: i64) {
     let dim = egui::vec2(size, size);
     if let Some(t) = tex {
-        ui.add(egui::Image::new((t.id(), dim)).fit_to_exact_size(dim));
+        let r = ui.add(egui::Image::new((t.id(), dim)).fit_to_exact_size(dim));
+        crate::ui::widgets::upgrade_badge(ui, r.rect, upgrade);
     } else {
         let (rect, _) = ui.allocate_exact_size(dim, egui::Sense::hover());
         ui.painter().rect_filled(rect, 4.0, theme::BG_INPUT);

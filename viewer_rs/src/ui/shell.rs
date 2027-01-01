@@ -1524,35 +1524,30 @@ fn output_dock(shell: &mut Shell, ui: &mut egui::Ui) {
             if crate::ui::widgets::btn(ui, "Clear").clicked() {
                 shell.output.clear();
             }
-            if crate::ui::widgets::btn(ui, "Copy").clicked() {
+            if crate::ui::widgets::btn(ui, "Copy all").clicked() {
                 let text: Vec<String> = shell.output.iter().map(|(t, m)| format!("[{}] {m}", clock(*t))).collect();
                 ui.ctx().copy_text(text.join("\n"));
             }
         });
     });
     ui.separator();
-    let lines = shell.output.len();
-    egui::ScrollArea::vertical()
-        .id_salt("output_dock")
-        .stick_to_bottom(true)
-        .auto_shrink([false, false])
-        .show_rows(ui, 16.0, lines, |ui, range| {
-            for i in range {
-                let (t, m) = &shell.output[i];
-                ui.horizontal(|ui| {
-                    ui.label(theme::mono(format!("[{}]", clock(*t))));
-                    let lower = m.to_lowercase();
-                    let color = if lower.contains("fail") || lower.contains("error") {
-                        theme::ERR
-                    } else if lower.contains("warn") {
-                        theme::WARN
-                    } else {
-                        theme::TEXT_DIM
-                    };
-                    ui.label(egui::RichText::new(m).color(color).size(12.0));
-                });
-            }
-        });
+    egui::ScrollArea::vertical().id_salt("output_dock").stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+        let line = |(t, m): &(f64, String)| {
+            let lower = m.to_lowercase();
+            let color = if lower.contains("fail") || lower.contains("error") {
+                theme::ERR
+            } else if lower.contains("warn") {
+                theme::WARN
+            } else {
+                theme::TEXT_DIM
+            };
+            (format!("[{}] {m}", clock(*t)), color)
+        };
+        let lines: Vec<(String, egui::Color32)> = shell.output.iter().skip(shell.output.len().saturating_sub(crate::ui::log_view::LAST)).map(line).collect();
+        if !lines.is_empty() {
+            crate::ui::log_view::show(ui, "output_dock_text", egui::FontId::proportional(12.0), &lines);
+        }
+    });
 }
 
 fn clock(seconds: f64) -> String {

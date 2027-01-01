@@ -60,6 +60,11 @@ const SITES: &[(u32, u32, &str, &str)] = &[
     (0x66B3C0, 0x66B3C8, "treasure", "party"),
 ];
 
+/// Every instruction that the save extension changes.
+pub(crate) fn places() -> Vec<u32> {
+    SITES.iter().flat_map(|s| [s.0, s.1]).chain(RESET_SITES.iter().map(|s| s.0)).chain([COPY_EPILOGUE]).collect()
+}
+
 const COPY_EPILOGUE: u32 = 0x614910;
 const COPY_EPILOGUE_WORD: u32 = 0xE8BD87F0;
 const RESET_SITES: &[(u32, u32, &str)] =

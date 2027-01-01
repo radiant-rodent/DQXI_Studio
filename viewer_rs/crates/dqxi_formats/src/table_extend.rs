@@ -137,6 +137,12 @@ const CHEST_COUNT_SITES: &[(u32, Kind, &str)] = &[
 ];
 const CHEST_SAVE_LIMIT: u32 = 800;
 
+/// Every instruction and value that new entries can change.
+pub(crate) fn places() -> Vec<u32> {
+    let of = [MAP_COUNT_SITES, ITEM_COUNT_SITES, MONSTER_COUNT_SITES, CHEST_COUNT_SITES].into_iter().flatten().map(|s| s.0);
+    of.chain(CAPPED_SITES.iter().map(|s| s.0)).chain([KILL_INCREMENT, KILL_CALLER]).collect()
+}
+
 fn space(name: &str) -> (u32, &'static [(u32, Kind, &'static str)]) {
     match name {
         "map" => (1454, MAP_COUNT_SITES),
@@ -417,7 +423,7 @@ fn clear_custom_base_row(mod_base: &[u8], retail_base: &[u8], row: usize) -> Res
 }
 
 /// `add_string`: a `&&&&`-marked string block; returns (data, offset of the string).
-fn add_string(data: &[u8], text: &str, utf16: bool) -> (Vec<u8>, usize) {
+pub(crate) fn add_string(data: &[u8], text: &str, utf16: bool) -> (Vec<u8>, usize) {
     let mut out = data.to_vec();
     while out.len() % 4 != 0 {
         out.push(b'@');
@@ -436,11 +442,11 @@ fn add_string(data: &[u8], text: &str, utf16: bool) -> (Vec<u8>, usize) {
     (out, at)
 }
 
-fn set_pointer(data: &mut [u8], field: usize, target: usize) {
+pub(crate) fn set_pointer(data: &mut [u8], field: usize, target: usize) {
     put32(data, field, (target as u32).wrapping_sub(field as u32));
 }
 
-fn row_of_name(level_map: &[u8], name: &str) -> Result<usize, String> {
+pub(crate) fn row_of_name(level_map: &[u8], name: &str) -> Result<usize, String> {
     let (count, size, root, _) = geometry(level_map)?;
     for r in 0..count {
         let p = root + r * size;
@@ -521,6 +527,24 @@ pub fn patch_count(code: &[u8], space_name: &str, new_count: u32) -> Result<(Vec
         }
     }
     Ok((out, log))
+}
+
+/// `code` for tables with these numbers of rows, with all that new rows need there.
+pub(crate) fn grown_code(code: &[u8], counts: &[(&str, u32)]) -> Result<Vec<u8>, String> {
+    let mut out = code.to_vec();
+    for &(name, count) in counts {
+        out = patch_count(&out, name, count)?.0;
+        let extra = match name {
+            "item" => item_extra(count),
+            "chest" => chest_extra(count),
+            "monster" => Some(install_kill_guard as Extra),
+            _ => None,
+        };
+        if let Some(f) = extra {
+            out = f(&out)?.0;
+        }
+    }
+    Ok(out)
 }
 
 fn branch(at: u32, target: u32, link: bool) -> u32 {
@@ -687,6 +711,11 @@ impl Ctx {
         let (mut l2, at) = add_string(lm, name, false);
         let (_, size, root, _) = geometry(&l2)?;
         set_pointer(&mut l2, root + new_id * size, at);
+        // it shows the 2D map of the level it is made from; without this it is black in 2D
+        let shown = root + new_id * size + 0x0E;
+        if l2[shown..shown + 2] == [0xFF, 0xFF] && self.root.join(format!("game_data/romfs/2d/bg/{donor}.pack")).is_file() {
+            l2[shown..shown + 2].copy_from_slice(&(donor_row as u16).to_le_bytes());
+        }
         *lm = l2;
         self.stage_all(&grown)?;
         let mut files = vec![];
@@ -736,6 +765,9 @@ impl Ctx {
         }
         fresh += 1;
         t.write(new_row, &fid, &crate::table::Val::Int(fresh))?;
+        // a forged "+2" takes its name from the entry two rows before it, which has nothing to do with the new one
+        let level = t.field("upgrade_level")?.clone();
+        t.write(new_row, &level, &crate::table::Val::Int(0))?;
         *item = t.raw;
         let mut order = self.member(ITEM_ORDER.0, ITEM_ORDER.1)?;
         if u32at(&order, 0x20) as usize != new_row {
@@ -824,7 +856,7 @@ pub fn registry(root: &Path) -> Py {
     doc
 }
 
-fn save_registry(root: &Path, doc: &Py) -> Result<(), String> {
+pub(crate) fn save_registry(root: &Path, doc: &Py) -> Result<(), String> {
     let p = registry_path(root);
     std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| e.to_string())?;
     crate::extract::write_text(&p, &dumps_utf8_with_indent(doc, 1)).map_err(|e| e.to_string())
@@ -843,6 +875,54 @@ fn remove_row_entry(doc: &mut Py, key: &str, row: usize) {
     {
         l.retain(|e| e.get("row").and_then(Py::as_int) != Some(row as i64));
     }
+}
+
+/// The new items and monsters of a mod that was put together: (space, row, name, made from).
+/// `levels`: entries of levels that came in, and the names of those that are gone.
+pub(crate) fn register(root: &Path, all: &[(&str, usize, String, usize)], levels: (Vec<Py>, &[String])) -> Result<(), String> {
+    let mut doc = registry(root);
+    let before = dumps_utf8_with_indent(&doc, 1);
+    for (space, key) in [("item", "items"), ("monster", "monsters")] {
+        let old: Vec<Py> = doc.get(key).and_then(Py::as_list).map(|l| l.to_vec()).unwrap_or_default();
+        let retail = space_count(space) as i64;
+        // rows of the game that were taken over stay in the list
+        let mut list: Vec<Py> = old.iter().filter(|e| e.get("row").and_then(Py::as_int).is_some_and(|r| r < retail)).cloned().collect();
+        for (_, row, name, from) in all.iter().filter(|a| a.0 == space) {
+            let same = old.iter().find(|e| e.get("row").and_then(Py::as_int) == Some(*row as i64) && (name.is_empty() || matches!(e.get("name"), Some(Py::Str(n)) if n == name)));
+            list.push(same.cloned().unwrap_or_else(|| {
+                let mut e = Py::dict();
+                e.set("row", *row).set("name", name.as_str()).set("donor_row", *from);
+                e
+            }));
+        }
+        doc.set(key, Py::List(list));
+    }
+    let old = |key: &str| doc.get(key).and_then(Py::as_list).map(|l| l.to_vec()).unwrap_or_default();
+    let mut maps = old("maps");
+    maps.retain(|e| !e.get("name").and_then(Py::as_str).is_some_and(|n| levels.1.iter().any(|g| g == n)));
+    maps.extend(levels.0);
+    let chest = Ctx::new(root, &root.join("mod"), None).member(CHEST_TABLES[0].0, CHEST_TABLES[0].1);
+    let (retail, mut chests) = (space_count("chest") as usize, old("chests"));
+    if let Ok((n, size, at, _)) = chest.as_ref().map_err(String::clone).and_then(|d| geometry(d)) {
+        let d = chest.unwrap_or_default();
+        chests.retain(|e| e.get("row").and_then(Py::as_int).is_some_and(|r| r < retail as i64));
+        for row in retail..n {
+            let v = |i: usize| u16::from_le_bytes([d[at + row * size + 2 * i], d[at + row * size + 2 * i + 1]]) as i64;
+            let mut e = Py::dict();
+            e.set("row", row).set("item_row", v(0)).set("count", v(1)).set("gold", v(2)).set("coins", v(3));
+            chests.push(e);
+        }
+    }
+    for (key, list) in [("maps", maps), ("chests", chests)] {
+        if !list.is_empty() || doc.get(key).is_some() {
+            doc.set(key, Py::List(list));
+        }
+    }
+    if dumps_utf8_with_indent(&doc, 1) == before { Ok(()) } else { save_registry(root, &doc) }
+}
+
+pub(crate) fn space_count(name: &str) -> u32 {
+    space(name).0
 }
 
 fn has_row_entry(doc: &Py, key: &str, row: usize) -> bool {
@@ -906,22 +986,27 @@ fn editor_patch(root: &Path, space_name: &str, count: u32, extra: Option<Extra>)
 /// `free_level_name`: `<area>_9NN<variant>`, a room number the game does not have.
 pub fn free_level_name(root: &Path, donor: &str) -> Result<String, String> {
     let romfs = root.join("game_data").join("romfs").join("level3d");
-    let reg = registry(root);
-    let taken: Vec<&str> = reg.get("maps").and_then(Py::as_list).unwrap_or(&[]).iter().filter_map(|m| m.get("name").and_then(Py::as_str)).collect();
-    let chars: Vec<char> = donor.chars().collect();
-    let head: String = chars.iter().take(5).collect();
-    let last = chars.last().copied().unwrap_or('a');
-    for n in 0..100 {
-        let name = format!("{head}9{n:02}{last}");
-        if !taken.contains(&name.as_str()) && !romfs.join(format!("{name}.pack")).exists() {
-            return Ok(name);
-        }
-    }
-    Err(format!("no free level name left in area {}", chars.iter().take(4).collect::<String>()))
+    let taken = new_levels(root);
+    free_name(donor, |name| taken.iter().any(|t| t == name) || romfs.join(format!("{name}.pack")).exists())
 }
 
-/// `_derive_level_files`: the donor's extracted files under the new level's name.
-fn derive_level_files(root: &Path, donor: &str, name: &str) -> Result<Vec<String>, String> {
+/// A name for a level in the area of `like`.
+pub(crate) fn free_name(like: &str, taken: impl Fn(&str) -> bool) -> Result<String, String> {
+    let chars: Vec<char> = like.chars().collect();
+    let head: String = chars.iter().take(5).collect();
+    let last = chars.last().copied().unwrap_or('a');
+    let free = (0..100).map(|n| format!("{head}9{n:02}{last}")).find(|name| !taken(name));
+    free.ok_or_else(|| format!("no free level name left in area {}", chars.iter().take(4).collect::<String>()))
+}
+
+/// Names of the levels this project added.
+pub(crate) fn new_levels(root: &Path) -> Vec<String> {
+    registry(root).get("maps").and_then(Py::as_list).unwrap_or(&[]).iter().filter_map(|m| m.get("name").and_then(Py::as_str).map(str::to_string)).collect()
+}
+
+/// `_derive_level_files`: the donor's extracted files under the new level's name. `own`: the level's files (path in the
+/// RomFS, content) when it does not look like its donor any more; only these are made.
+fn derive_level_files(root: &Path, donor: &str, name: &str, own: Option<&[(String, Vec<u8>)]>) -> Result<Vec<String>, String> {
     let io = |e: std::io::Error| e.to_string();
     let mut made = vec![];
     let gd = root.join("game_data");
@@ -933,22 +1018,24 @@ fn derive_level_files(root: &Path, donor: &str, name: &str) -> Result<Vec<String
         (format!("ui/map/{donor}_2d.pack"), true),
     ] {
         let src = gd.join("romfs").join(&rel);
-        if !src.is_file() {
-            continue;
-        }
-        let mut data = std::fs::read(&src).map_err(io)?;
-        if rename {
-            data = pack::rename_members(&data, donor, name)?;
-        }
         let t = gd.join("romfs").join(rel.replace(donor, name));
+        let given = own.map(|list| list.iter().find(|(f, _)| *f == rel.replace(donor, name)).map(|(_, d)| d));
+        let data = match given {
+            Some(None) => continue,
+            Some(Some(d)) => d.clone(),
+            None if !src.is_file() => continue,
+            None if rename => pack::rename_members(&std::fs::read(&src).map_err(io)?, donor, name)?,
+            None => std::fs::read(&src).map_err(io)?,
+        };
+        std::fs::create_dir_all(t.parent().unwrap_or(root)).map_err(io)?;
         std::fs::write(&t, &data).map_err(io)?;
         made.push(win(t.strip_prefix(root).unwrap_or(&t)));
         let stem = &rel[..rel.len() - 5];
         let d = gd.join("packs").join(stem);
-        if d.is_dir() {
+        if d.is_dir() || given.is_some() {
             let nd = gd.join("packs").join(stem.replace(donor, name));
             std::fs::create_dir_all(&nd).map_err(io)?;
-            for f in std::fs::read_dir(&d).map_err(io)?.flatten() {
+            for f in std::fs::read_dir(&d).into_iter().flatten().flatten() {
                 if !f.path().is_file() {
                     continue;
                 }
@@ -959,6 +1046,12 @@ fn derive_level_files(root: &Path, donor: &str, name: &str) -> Result<Vec<String
                     crate::extract::write_text(&tf, &text.replace("\r\n", "\n").replace(donor, name)).map_err(io)?;
                 } else {
                     std::fs::copy(f.path(), &tf).map_err(io)?;
+                }
+            }
+            if let Some(Some(data)) = given {
+                let p = pack::Pack::parse(data)?;
+                for e in p.entries.iter().filter(|e| !e.name.contains(['/', '\\', ':'])) {
+                    std::fs::write(nd.join(&e.name), p.data(e)).map_err(io)?;
                 }
             }
             made.push(win(nd.strip_prefix(root).unwrap_or(&nd)));
@@ -995,12 +1088,54 @@ fn derive_level_files(root: &Path, donor: &str, name: &str) -> Result<Vec<String
     Ok(made)
 }
 
+/// The files of a level from another mod, for the editor: what it is made from here is that level itself. The entry of
+/// the editor's list; [`register`] puts it there.
+pub(crate) fn derive_level(root: &Path, name: &str, row: usize, title: &str, donor: &str, files: &[(String, Vec<u8>)]) -> Result<Py, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let made = derive_level_files(root, donor, name, Some(files))?;
+    let dir = root.join("game_assets/maps").join(name);
+    let packs = root.join("game_data/packs");
+    if dir.join("scene.json").is_file() {
+        let data = std::fs::read(packs.join("level3d").join(name).join("level3d.bxon")).map_err(io)?;
+        let structure = crate::bxon::StructDecoder::new(&data)?.decode()?;
+        let mut doc = load_file(&dir.join("scene.json"))?;
+        doc.set("objects", Py::List(crate::maps::candidates(root, &structure, &data)?)).set("size", data.len());
+        crate::extract::write_text(&dir.join("scene.json"), &dumps_utf8_with_indent(&doc, 1)).map_err(io)?;
+        if dir.join("structure.json").is_file() {
+            crate::extract::write_text(&dir.join("structure.json"), &crate::json::dumps_indent2(&structure)).map_err(io)?;
+        }
+        std::fs::write(dir.join("level3d.source.bxon"), &data).map_err(io)?;
+    }
+    for m in ["level2d.bxon", "leveldmap.bxon"] {
+        let from = packs.join("level2d").join(name).join(m);
+        if from.is_file() && dir.join(m).is_file() {
+            std::fs::copy(from, dir.join(m)).map_err(io)?;
+        }
+    }
+    if dir.join("scene2d.json").is_file() {
+        crate::map2d_export::refresh_level(root, name)?;
+    }
+    let mut e = Py::dict();
+    e.set("id", row)
+        .set("name", name)
+        .set("title", title)
+        .set("donor", donor)
+        .set("derived", Py::List(made.into_iter().map(Py::Str).collect()))
+        .set("files", Py::List(files.iter().map(|(f, _)| Py::Str(win(Path::new(&format!("romfs/{f}"))))).collect()));
+    Ok(e)
+}
+
+/// The files that the editor made for a level of this project.
+pub(crate) fn derived_of(entry: &Py) -> Vec<String> {
+    entry.get("derived").and_then(Py::as_list).unwrap_or(&[]).iter().filter_map(Py::as_str).map(|p| p.replace('\\', "/")).collect()
+}
+
 pub fn editor_add_map(root: &Path, donor: &str, title: &str) -> Result<Py, String> {
     let name = free_level_name(root, donor)?;
     let mut rep = Ctx::new(root, &root.join("mod"), None).add_map(donor, &name, None)?;
     let map_id = rep.get("map_id").and_then(Py::as_int).unwrap_or(0);
     rep.set("code_sites", editor_patch(root, "map", map_id as u32 + 1, None)?);
-    let derived = Py::List(derive_level_files(root, donor, &name)?.into_iter().map(Py::Str).collect());
+    let derived = Py::List(derive_level_files(root, donor, &name, None)?.into_iter().map(Py::Str).collect());
     rep.set("derived", derived.clone());
     let mut doc = registry(root);
     let mut e = Py::dict();

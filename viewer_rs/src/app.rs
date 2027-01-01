@@ -578,6 +578,7 @@ pub struct ViewerApp {
     /// the copy of unsaved edits for after a crash
     pub recovery: crate::ui::recovery::Recovery,
     pub changes: crate::ui::changes::Changes,
+    pub forged: crate::ui::forged_items::ForgedItems,
     pub projects: crate::ui::projects::Projects,
     pub shots: Option<crate::shots::Shots>,
     pub updates: crate::updates::Updates,
@@ -701,6 +702,7 @@ impl ViewerApp {
             play_needs: None,
             recovery: Default::default(),
             changes: Default::default(),
+            forged: Default::default(),
             projects: Default::default(),
             shots: crate::shots::Shots::new(),
             updates: crate::updates::Updates::new(&root_for_versions),
@@ -1208,6 +1210,7 @@ impl eframe::App for ViewerApp {
         if !self.version_job.running() {
             crate::ui::recovery::tick(self, &ctx);
             crate::ui::changes::tick(self, &ctx);
+            crate::ui::forged_items::show(self, &ctx);
             crate::shots::tick(self, &ctx);
             match self.panels.playtest.poll(&ctx) {
                 Some(Ok(text)) => self.status = text,

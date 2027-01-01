@@ -231,6 +231,24 @@ project's heap probes, `AGENT_GUIDE.md` "Memory"); `sub/subs` count sites must s
 fixed_drop_param, npc_list, flags and skills are not scanned yet; the helper list in step 1 must be complete (find every
 reader with the decompiler, then emulator-test save / load of an extension id).
 
+## 2D map of a new level (emulator, 2027-01-01)
+
+A copied level has no `2d/bg/<name>.pack`, so it was black in 2D mode. `add_map` now writes the original level's id to
+`level_map` +0x0E, and the new level shows its 2D map. Checked with two merged mods (levels 1454 and 1455, chest rows 774 to 776):
+the doors, the way back and the chests work in 3D and 2D.
+
+## Forged items (emulator, 2027-01-01)
+
+`item` +0x10 (`upgrade_level`) is a distance: a "+3" takes its name from the row three before it, and getting it marks that row as
+owned too. A copy of a "+3" was called "My tonic+3". `add_item` writes 0, and so does "Keep both" unless all lower levels are copied
+along. Two merged mods with 7 new items together (past the save's 5) and 3 new monsters: chests, fights and gold are right.
+
+## Repairs of older projects
+
+`viewer_rs/crates/dqxi_formats/src/repair.rs`: `levels_2d` runs when a project opens and after a merge, and fills `level_map` +0x0E of
+new levels that are black in 2D. `forged_items` finds new items whose forge level does not fit the rows before them; the editor asks,
+and the ones to leave are kept as `forge_kept` in `editor_projects/new_ids.json`. Both put the old `syscmn.pack` into `build/mod_backup`.
+
 ## Not covered yet
 
 * New monster *models* still need a free model family (the copy uses the donor's).

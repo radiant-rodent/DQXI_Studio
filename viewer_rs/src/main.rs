@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod data;
 mod icon;
 mod math;
@@ -46,6 +47,10 @@ fn main() {
         fatal(&format!("The game files of this project could not be linked again.\n\n{e}"));
         return;
     }
+    // levels made by 0.4.0 and older
+    if let Err(e) = dqxi_formats::repair::levels_2d(&root) {
+        eprintln!("the 2D maps of the new levels could not be checked: {e}");
+    }
     run("DQXI Studio", [1560.0, 940.0], |cc| Box::new(app::ViewerApp::new(cc)));
 }
 
@@ -60,9 +65,13 @@ fn run(title: &str, size: [f32; 2], make: impl FnOnce(&eframe::CreationContext<'
             .with_inner_size(size)
             .with_min_inner_size([size[0].min(1120.0), size[1].min(700.0)])
             .with_icon(std::sync::Arc::new(icon)),
+        clipboard_shortcuts: !clipboard::OWN,
         ..Default::default()
     };
-    if let Err(e) = eframe::run_native("dqxi-explorer", options, Box::new(|cc| Ok(make(cc)))) {
+    if let Err(e) = eframe::run_native("dqxi-explorer", options, Box::new(|cc| {
+        clipboard::install(&cc.egui_ctx);
+        Ok(make(cc))
+    })) {
         fatal(&format!("The window could not be opened: {e}\n\nDQXI Studio needs a graphics driver with OpenGL. Updating the driver usually helps."));
     }
 }

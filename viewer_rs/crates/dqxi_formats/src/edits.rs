@@ -8,20 +8,27 @@
 use crate::paths::Shown;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::code_move::{Moved, Room};
 use crate::game_version as gv;
 use crate::json::Py;
 use crate::merge::{self, kind, places};
+use crate::merge_levels::{self, NewLevel};
+use crate::merge_code::OwnCode;
+use crate::merge_lines;
+use crate::merge_new;
+pub use crate::merge_lines::{Hunk, Line, Side};
 use crate::pack::{self, Pack};
 use crate::sarc::Sarc;
 use crate::table::{decode_string, width, Schema, Schemas};
 use crate::{table_extend as rows, text};
 
-const CODE: &str = "code.bin";
+pub(crate) const CODE: &str = "code.bin";
 
 /// One change. Which fields are there says what kind it is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,7 +94,7 @@ pub struct Loaded {
 }
 
 impl Record {
-    fn new(file: &str, part: Option<&str>, inner: Option<&str>) -> Record {
+    pub(crate) fn new(file: &str, part: Option<&str>, inner: Option<&str>) -> Record {
         Record { file: file.into(), part: part.map(Into::into), inner: inner.map(Into::into), ..Default::default() }
     }
 
@@ -97,7 +104,7 @@ impl Record {
         format!("{}.json", crate::paths::safe_parts(&parts.into_iter().flatten().collect::<Vec<_>>().join("/")).join("/"))
     }
 
-    fn same_part(&self, o: &Record) -> bool {
+    pub(crate) fn same_part(&self, o: &Record) -> bool {
         (&self.file, &self.part, &self.inner) == (&o.file, &o.part, &o.inner)
     }
 
@@ -152,7 +159,7 @@ impl Edit {
     }
 
     /// Levels hold some values twice (a position and its "shadow"). Both change together: what both are, in words.
-    fn pair(&self) -> Option<String> {
+    pub(crate) fn pair(&self) -> Option<String> {
         self.what.as_ref().filter(|_| self.kind.is_some()).map(|w| w.replace(" shadow ", " "))
     }
 
@@ -181,11 +188,9 @@ impl Edit {
     }
 
     /// Both change the same thing.
-    fn meets(&self, o: &Edit) -> bool {
+    pub(crate) fn meets(&self, o: &Edit) -> bool {
         if let (Some(a), Some(b)) = (self.range(), o.range()) {
-            // two halves of one changed function do not work together either
-            let function = |e: &Edit| e.what.clone().filter(|w| w.starts_with("function "));
-            return a.start < b.end && b.start < a.end || function(self).is_some() && function(self) == function(o);
+            return a.start < b.end && b.start < a.end;
         }
         if self.add_row.is_some() && o.add_row.is_some() {
             return true;
@@ -199,7 +204,13 @@ impl Edit {
         self.row.is_none() && self.character.is_none() && self.place.is_some() && self.place == o.place
     }
 
-    fn same(&self, o: &Edit) -> bool {
+    /// The bytes it writes.
+    pub(crate) fn new_bytes(&self) -> Option<Vec<u8>> {
+        let now = self.now.as_ref()?;
+        self.kind.as_deref().map_or_else(|| unhex(now), |k| bytes_of(now, k)).ok()
+    }
+
+    pub(crate) fn same(&self, o: &Edit) -> bool {
         self.meets(o) && self.now == o.now && self.range() == o.range() && (self.add_row, self.copy_of) == (o.add_row, o.copy_of)
     }
 }
@@ -249,14 +260,14 @@ fn bytes_of(v: &Value, kind: &str) -> Result<Vec<u8>, String> {
 // ------------------------------------------------------------------------------------------ writing the edits down
 
 /// What helps to name things.
-struct Names {
+pub(crate) struct Names {
     root: PathBuf,
     schemas: Option<Schemas>,
     functions: Vec<gv::FuncEntry>,
 }
 
 impl Names {
-    fn load(root: &Path) -> Names {
+    pub fn load(root: &Path) -> Names {
         Names { root: root.into(), schemas: Schemas::load(root).ok(), functions: Vec::new() }
     }
 
@@ -291,7 +302,7 @@ impl Names {
     }
 }
 
-fn shown_text(raw: &[u8]) -> Value {
+pub(crate) fn shown_text(raw: &[u8]) -> Value {
     text::game_string(&crate::bxon::decode_cps(raw)).into()
 }
 
@@ -439,6 +450,40 @@ fn describe_table(schema: Option<&Schema>, was: &[u8], edit: &[u8], now: &[u8]) 
     Ok(out)
 }
 
+/// The table of all levels. Its names are 8-bit texts, which no other table has.
+const LEVEL_MAP: &str = "level_map.bxon";
+
+fn describe_level_map(was: &[u8], now: &[u8]) -> Result<Vec<Edit>, String> {
+    use crate::level_write::level_map_row_name as name;
+    let (count, size, _, _) = rows::geometry(was)?;
+    let (total, _, root, _) = rows::geometry(now)?;
+    let (mut out, mut base) = (Vec::new(), was.to_vec());
+    for r in count..total {
+        // without the name, which is always another one
+        let from = (0..count).min_by_key(|from| (4..size).filter(|o| now[root + from * size + o] != now[root + r * size + o]).count()).unwrap_or(0);
+        base = rows::append_rows(&base, from, 1)?;
+        out.push(Edit { add_row: Some(r), copy_of: Some(from), ..Default::default() });
+    }
+    for r in 0..total {
+        let label = name(now, r);
+        let one = |field: String, was: Option<Value>, now: Option<Value>| Edit { row: Some(r), name: label.clone(), field: Some(field), was, now, ..Default::default() };
+        if name(&base, r) != label {
+            out.push(one("name".into(), name(&base, r).map(Value::from), Some(label.clone().unwrap_or_default().into())));
+        }
+        let at = root + r * size;
+        for o in (4..size).step_by(2).filter(|o| base[at + o..at + o + 2] != now[at + o..at + o + 2]) {
+            out.push(one(format!("+0x{o:X}.u16"), number(&base[at + o..], "u16"), number(&now[at + o..], "u16")));
+        }
+    }
+    Ok(out)
+}
+
+fn same_levels(a: &[u8], b: &[u8]) -> bool {
+    let (Ok((n, size, root, _)), Ok((m, _, other, _))) = (rows::geometry(a), rows::geometry(b)) else { return false };
+    let row = |d: &[u8], root: usize, r: usize| (d[root + r * size + 4..root + (r + 1) * size].to_vec(), crate::level_write::level_map_row_name(d, r));
+    n == m && (0..n).all(|r| row(a, root, r) == row(b, other, r))
+}
+
 /// "row[12].16" -> (12, 16)
 fn table_place(k: &str) -> Option<(usize, usize)> {
     let (r, off) = k.strip_prefix("row[")?.split_once("].")?;
@@ -501,8 +546,16 @@ fn describe_bytes(names: &BTreeMap<usize, (String, String)>, functions: &[gv::Fu
 }
 
 /// The changes of one part; its whole new content when they cannot be listed.
-fn describe_part(names: &Names, mut record: Record, was: &[u8], now: &[u8]) -> Loaded {
+pub(crate) fn describe_part(names: &Names, mut record: Record, was: &[u8], now: &[u8]) -> Loaded {
     let part = record.inner.clone().or_else(|| record.part.clone()).unwrap_or_default();
+    if part == LEVEL_MAP
+        && let Ok(edits) = describe_level_map(was, now)
+    {
+        record.edits = edits;
+        if apply(names, &record, was).is_ok_and(|made| same_levels(&made, now)) {
+            return Loaded { record, stored: None };
+        }
+    }
     // the mod's content, written in the one way `apply` writes it
     if was.starts_with(b"BXON") && now.starts_with(b"BXON") && kind(was) == kind(now) && kind(was) != "PlayerVisualParam"
         && let Ok(clean) = merge::member(&part, was, now, was, &mut Vec::new())
@@ -522,7 +575,9 @@ fn describe_part(names: &Names, mut record: Record, was: &[u8], now: &[u8]) -> L
     let level = if was.len() == now.len() { names.level(&record.file, &part) } else { BTreeMap::new() };
     let changed: usize = gv::runs(was, now, 0).iter().map(|(a, b)| b - a).sum::<usize>() + now.len().saturating_sub(was.len());
     if changed <= (now.len() / 4).clamp(4096, 256 << 10) {
-        record.edits = describe_bytes(&level, &names.functions, was, now);
+        // the functions are those of the code: a position in another file is none of them
+        let functions = if record.file == CODE { &names.functions[..] } else { &[] };
+        record.edits = describe_bytes(&level, functions, was, now);
         record.size = (was.len() != now.len()).then_some(now.len());
         if apply(names, &record, was).as_deref() == Ok(now) {
             return Loaded { record, stored: None };
@@ -588,7 +643,7 @@ fn describe_arc(names: &Names, file: &str, part: &str, was: &[u8], now: &[u8]) -
 // ------------------------------------------------------------------------------------------ making the files
 
 /// `was` with the edits of a part.
-fn apply(names: &Names, r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn apply(names: &Names, r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
     if r.size.is_some() || r.edits.iter().any(|e| e.at.is_some()) {
         return apply_bytes(r, was);
     }
@@ -611,6 +666,12 @@ fn apply(names: &Names, r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
         if let Some(row) = e.row {
             let (count, size, root, _) = rows::geometry(&out)?;
             let field = e.field.as_deref().unwrap_or("");
+            if part == LEVEL_MAP && field == "name" && row < count {
+                let (mut new, at) = rows::add_string(&out, now.as_str().ok_or("a text is missing")?, false);
+                rows::set_pointer(&mut new, root + row * size, at);
+                out = new;
+                continue;
+            }
             let known = schema.as_ref().and_then(|s| s.fields.iter().find(|f| f.name == field)).map(|f| (f.offset, f.kind.clone()));
             let (off, kind) = known
                 .or_else(|| field.strip_prefix('+')?.split_once('.').and_then(|(o, k)| Some((position(o)?, k.to_string()))))
@@ -663,7 +724,7 @@ fn apply(names: &Names, r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn apply_bytes(r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn apply_bytes(r: &Record, was: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = was.to_vec();
     if let Some(n) = r.size {
         let added: usize = r.edits.iter().filter_map(|e| e.range()).map(|r| r.len()).sum();
@@ -762,7 +823,7 @@ fn mod_path(root: &Path, file: &str) -> PathBuf {
     if file == CODE { root.join("mod/code/code.bin") } else { root.join("mod/romfs").join(file) }
 }
 
-fn game_path(root: &Path, file: &str) -> PathBuf {
+pub(crate) fn game_path(root: &Path, file: &str) -> PathBuf {
     if file == CODE { gv::code_path(root, None) } else { root.join("game_data/romfs").join(file) }
 }
 
@@ -1223,30 +1284,6 @@ pub fn revert_all(root: &Path, what: &[(Record, Option<Edit>)]) -> Result<Instal
 
 // ------------------------------------------------------------------------------------------ other people's mods
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Side {
-    #[default]
-    Mine,
-    Theirs,
-}
-
-/// Something both mods change.
-#[derive(Clone, Debug)]
-pub struct Conflict {
-    pub file: String,
-    pub what: String,
-    /// name of the table field, when it is one
-    pub field: Option<String>,
-    pub game: String,
-    pub mine: String,
-    pub theirs: String,
-    pub keep: Side,
-    /// (record, edit) of the other mod, `None` for all of the record
-    at: Vec<(usize, Option<usize>)>,
-    /// the same of this mod
-    against: Vec<(usize, Option<usize>)>,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct Plan {
     pub name: String,
@@ -1260,44 +1297,381 @@ pub struct Plan {
     pub same: usize,
     /// files of the mod it changes
     pub files: Vec<String>,
-    pub conflicts: Vec<Conflict>,
+    /// everything the other mod changes, and what this mod has at the same places
+    pub hunks: Vec<Hunk>,
     /// what cannot be added
     pub problems: Vec<String>,
     /// what to know about the rest
     pub notes: Vec<String>,
+    /// code of their own that the mods have, mine first
+    pub own_code: [OwnCode; 2],
+    /// all code of this mod goes, and all of the other mod's comes in
+    only_their_code: bool,
+    /// to move the other mod's code
+    room: Option<Arc<Room>>,
     mine: Vec<Loaded>,
+    /// `mine` with its code cut into instructions, and without the numbers of new entries in it; `theirs` is too
+    lines: Vec<Loaded>,
+    /// names of the other mod's new entries
+    names: BTreeMap<(&'static str, usize), String>,
     theirs: Vec<Loaded>,
+    /// levels that the other mod adds
+    levels: Vec<NewLevel>,
+    /// levels that this mod added
+    my_levels: Vec<String>,
+    /// kinds of new entries that are the same in both mods
+    same_new: Vec<&'static str>,
+}
+
+/// Everything that was chosen in a [`Plan`], to go back to it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices {
+    lines: Vec<(Option<Side>, Option<(String, Vec<u8>)>)>,
+    only_their_code: bool,
+}
+
+impl Plan {
+    pub fn choices(&self) -> Choices {
+        Choices { lines: self.hunks.iter().flat_map(|h| &h.lines).map(|l| (l.keep, l.own.clone())).collect(), only_their_code: self.only_their_code }
+    }
+
+    pub fn restore(&mut self, c: &Choices) {
+        for (l, (keep, own)) in self.hunks.iter_mut().flat_map(|h| &mut h.lines).zip(&c.lines) {
+            (l.keep, l.own) = (*keep, own.clone());
+        }
+        self.only_their_code = c.only_their_code;
+    }
+
+    /// Puts an instruction that was written by hand into this line of code. Nothing: back to what was chosen.
+    pub fn write_line(&mut self, hunk: usize, line: usize, text: &str) -> Result<(), String> {
+        let h = self.hunks.get_mut(hunk).filter(|h| h.code).ok_or("only code can be edited here")?;
+        if h.thumb {
+            return Err("this function uses short (Thumb) instructions. Edit it in Engine Code after the import".into());
+        }
+        let l = h.lines.get_mut(line).ok_or("the line is not there")?;
+        let text = text.split(';').next().unwrap_or("").trim();
+        if text.is_empty() {
+            l.own = None;
+            return Ok(());
+        }
+        let at = l.address.ok_or("the line has no address")?;
+        let bytes = crate::code_edit::assemble(text, at, "arm").map_err(|e| e.trim_start_matches("line 1: ").to_string())?;
+        if bytes.len() != 4 {
+            return Err("a line holds exactly one instruction".into());
+        }
+        l.own = Some((text.to_string(), bytes));
+        l.keep.get_or_insert(Side::Mine);
+        Ok(())
+    }
+
+    /// Functions that would jump into code which is left out: the game crashes there. What is not decided does not count.
+    pub fn broken_jumps(&self) -> Vec<String> {
+        let lines: HashMap<u32, &Line> = self.hunks.iter().filter(|h| h.code).flat_map(|h| &h.lines).filter_map(|l| Some((l.address?, l))).collect();
+        let mut out = BTreeSet::new();
+        for (side, own) in [Side::Mine, Side::Theirs].into_iter().zip(&self.own_code) {
+            // a line that is in no list is the same in both mods, or only mine has it
+            let here = |at: &u32| match lines.get(at) {
+                Some(l) => l.own.is_none() && (l.keep == Some(side) || l.keep == Some(Side::Both)),
+                None => side == Side::Theirs || !self.only_their_code,
+            };
+            let gone = |at: &u32| lines.get(at).is_some_and(|l| l.own.is_none() && l.keep.is_some_and(|k| k != side && k != Side::Both) && if side == Side::Mine { l.theirs.is_some() } else { true });
+            out.extend(own.jumps.iter().filter(|(from, to, _)| here(from) && gone(to)).map(|j| j.2.clone()));
+        }
+        out.into_iter().collect()
+    }
+
+    /// Lines that were written by hand.
+    pub fn edited(&self) -> usize {
+        self.hunks.iter().map(Hunk::edited).sum()
+    }
+
+    /// Lines that both mods change and that nobody decided about yet.
+    pub fn open(&self) -> usize {
+        self.hunks.iter().map(Hunk::open).sum()
+    }
+
+    pub fn clashes(&self) -> usize {
+        self.hunks.iter().map(Hunk::clashes).sum()
+    }
+
+    /// Places that both mods change, and those of them that are not decided.
+    pub fn conflicts(&self) -> (usize, usize) {
+        self.hunks.iter().map(Hunk::conflicts).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    /// Lines of the other mod, and how many of them are taken.
+    pub fn taken(&self) -> (usize, usize) {
+        self.hunks.iter().map(Hunk::taken).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    fn code_hunks(&self) -> impl Iterator<Item = &Hunk> {
+        self.hunks.iter().filter(|h| h.code)
+    }
+
+    /// The code of one mod as a whole. Parts of two programs that use the same place do not work together.
+    pub fn take_code(&mut self, side: Side) {
+        for h in self.hunks.iter_mut().filter(|h| h.code) {
+            if side == Side::Both && h.region.is_none() {
+                h.lines.iter_mut().for_each(|l| l.choose(if l.theirs.is_some() { Side::Theirs } else { Side::Mine }));
+            } else {
+                h.take(side);
+            }
+        }
+        self.only_their_code = side == Side::Theirs;
+    }
+
+    /// Whose code was taken as a whole.
+    pub fn whose_code(&self) -> Option<Side> {
+        if self.only_their_code {
+            return Some(Side::Theirs);
+        }
+        let both = |h: &Hunk| if h.region.is_some() { h.lines.iter().all(|l| l.keep == Some(Side::Both)) } else { h.lines.iter().all(|l| l.theirs.is_none() || l.keep == Some(Side::Theirs)) };
+        if self.code_hunks().any(Hunk::moves) && self.code_hunks().all(both) {
+            return Some(Side::Both);
+        }
+        let mine = self.code_hunks().flat_map(|h| &h.lines).all(|l| l.keep == Some(Side::Mine));
+        (mine && self.code_hunks().next().is_some()).then_some(Side::Mine)
+    }
+
+    /// The code of both mods can stay: where they collide, the other mod's moves to a free place.
+    pub fn can_move(&self) -> bool {
+        let regions: Vec<(u32, u32)> = self.code_hunks().filter(|h| h.both).filter_map(|h| h.region).collect();
+        !regions.is_empty() && self.code_hunks().all(|h| h.both || h.clashes() == 0 && h.region.is_none()) && self.room.as_ref().is_some_and(|r| r.take_out(&regions).is_ok())
+    }
+
+    /// The other mod's code at its new places.
+    fn moved(&self, hunks: &[Hunk]) -> Result<Option<Moved>, String> {
+        let regions: Vec<(u32, u32)> = hunks.iter().filter(|h| h.moves()).filter_map(|h| h.region).collect();
+        match &self.room {
+            Some(room) if !regions.is_empty() && !self.only_their_code => room.take_out(&regions).map(Some).map_err(|e| format!("The other mod's code cannot move: {e}")),
+            _ => Ok(None),
+        }
+    }
+
+    /// What the other mod's code is called in the result, where some of it has moved.
+    pub fn their_code_now(&self) -> OwnCode {
+        match self.moved(&self.hunks) {
+            Ok(Some(m)) => self.own_code[1].moved(&m.places, &self.hunks.iter().filter(|h| h.moves()).filter_map(|h| h.region).collect::<Vec<_>>()),
+            _ => self.own_code[1].clone(),
+        }
+    }
+
+    /// Single pieces are chosen from now on.
+    pub fn by_piece(&mut self) {
+        self.only_their_code = false;
+    }
+
+    /// Decides about a function or entry. What belongs to it in other tables goes along.
+    pub fn choose(&mut self, at: usize, side: Side) {
+        let Some(h) = self.hunks.get_mut(at) else { return };
+        let was_both = h.lines.iter().any(|l| l.keep == Some(Side::Both));
+        h.take(side);
+        let (space, row, new) = (h.space, h.row, h.new);
+        if space.is_some() && (new || was_both || side == Side::Both) {
+            self.hunks.iter_mut().filter(|h| (h.space, h.row, h.new) == (space, row, new)).for_each(|h| h.take(side));
+        }
+    }
+
+    /// The name of a new entry of the other mod, by the number it has there.
+    pub fn their_name(&self, space: &str, row: usize) -> Option<&str> {
+        self.names.iter().find(|((s, r), _)| *s == space && *r == row).map(|(_, n)| n.as_str())
+    }
+
+    /// Whose new levels the result has. Theirs replace mine only when that was asked.
+    fn levels_from(&self, hunks: &[Hunk]) -> Side {
+        let asked = hunks.iter().filter(|h| h.new && h.space == Some("map")).flat_map(|h| &h.lines).next();
+        match asked {
+            _ if self.levels.is_empty() => Side::Mine,
+            Some(l) if l.keep == Some(Side::Theirs) && !l.clash => Side::Both,
+            Some(l) => l.keep.unwrap_or(Side::Mine),
+            None => Side::Both,
+        }
+    }
+
+    fn joined(&self, root: &Path, hunks: &[Hunk]) -> Result<Vec<Loaded>, String> {
+        let (mut mine, mut theirs) = merge_lines::left(&self.lines, &self.theirs, hunks)?;
+        // also in tables where both added the same row, which are in no hunk
+        for h in hunks.iter().filter(|h| h.new) {
+            match (h.space, h.lines.first().map(|l| (l.keep, l.clash))) {
+                (Some(s), Some((Some(Side::Mine), _))) => merge_new::drop_new(&mut theirs, s),
+                (Some(s), Some((Some(Side::Theirs), true))) => merge_new::drop_new(&mut mine, s),
+                _ => {}
+            }
+        }
+        let level_files: Vec<String> = self.my_levels.iter().flat_map(|l| merge_levels::files_of(l)).map(|f| f.0).collect();
+        match self.levels_from(hunks) {
+            Side::Mine => {}
+            side => {
+                theirs.extend(self.levels.iter().flat_map(|l| &l.files).cloned());
+                if side == Side::Theirs {
+                    mine.retain(|l| !level_files.contains(&l.record.file));
+                }
+            }
+        }
+        // what leaves the mod is not changed any more
+        let stay = if self.levels_from(hunks) == Side::Theirs { &[][..] } else { &level_files[..] };
+        let grows = [&self.lines, &self.theirs].iter().any(|l| l.iter().any(|l| merge_new::space_of(&l.record).is_some() && (l.stored.is_some() || l.record.edits.iter().any(|e| e.add_row.is_some()))));
+        let both: BTreeSet<(&'static str, usize)> = hunks.iter().filter(|h| h.lines.iter().any(|l| l.keep == Some(Side::Both))).filter_map(|h| Some((h.space?, h.row?))).collect();
+        let mut game = (grows || !both.is_empty()).then(|| merge_new::Game::new(root));
+        if let Some(game) = &mut game {
+            merge_new::renumber(game, &merge_new::Before { mine: &self.lines, theirs: &self.theirs, same: &self.same_new, levels: stay }, &mut mine, &mut theirs, &both)?;
+        }
+        let mut all = merge_lines::union(mine, theirs);
+        if self.only_their_code {
+            all.retain(|l| l.record.file != CODE);
+            all.extend(self.theirs.iter().filter(|l| l.record.file == CODE).cloned());
+        }
+        let own: Vec<Edit> = hunks.iter().flat_map(|h| &h.lines).filter_map(|l| Some((l.address?, l.own.as_ref()?))).map(|(at, (_, bytes))| Edit { at: Some(format!("0x{:X}", at - gv::BASE)), now: Some(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>().into()), ..Default::default() }).collect();
+        if !own.is_empty() && !self.only_their_code {
+            if !all.iter().any(|l| l.record.file == CODE) {
+                all.push(Loaded { record: Record::new(CODE, None, None), stored: None });
+            }
+            let code = all.iter_mut().find(|l| l.record.file == CODE).ok_or("no code")?;
+            code.record.edits.extend(own);
+            code.record.edits.sort_by_key(|e| e.range().map(|r| r.start));
+        }
+        if let Some(m) = self.moved(hunks)? {
+            let now = code_of(root, &all)?;
+            if !all.iter().any(|l| l.record.file == CODE) {
+                all.push(Loaded { record: Record::new(CODE, None, None), stored: None });
+            }
+            let code = all.iter_mut().find(|l| l.record.file == CODE).ok_or("no code")?;
+            // a place where this mod's code was chosen does not lead there
+            let leads = m.patches.iter().filter(|(a, (was, _))| crate::program::word(&now, **a) == *was).map(|(a, (_, w))| (*a, *w));
+            let words: BTreeMap<u32, u32> = m.words.iter().map(|(a, w)| (*a, *w)).chain(leads).collect();
+            let at = |a: u32| (a - gv::BASE) as usize;
+            code.record.edits.retain(|e| e.range().is_none_or(|r| words.range(gv::BASE + (r.start as u32 & !3)..gv::BASE + r.end as u32).next().is_none()));
+            code.record.edits.extend(words.iter().map(|(a, w)| Edit { at: Some(format!("0x{:X}", at(*a))), now: Some(w.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>().into()), ..Default::default() }));
+            code.record.edits.sort_by_key(|e| e.range().map(|r| r.start));
+        }
+        if let Some(game) = &mut game {
+            merge_new::grow(game, &mut all)?;
+        }
+        Ok(all)
+    }
+
+    /// The game's code with the other mod alone.
+    pub fn their_code(&self, root: &Path) -> Result<Vec<u8>, String> {
+        code_of(root, &self.theirs)
+    }
+
+    /// The game's code as it would be now. What is not decided counts as mine.
+    pub fn merged_code(&self, root: &Path) -> Result<Vec<u8>, String> {
+        let mut hunks = self.hunks.clone();
+        hunks.iter_mut().flat_map(|h| &mut h.lines).for_each(|l| _ = l.keep.get_or_insert(Side::Mine));
+        code_of(root, &self.joined(root, &hunks)?)
+    }
+
+    /// Decides everything that conflicts; of a function both rewrote, all of it.
+    pub fn take_all(&mut self, side: Side) {
+        for i in (0..self.hunks.len()).filter(|i| self.hunks[*i].clashes() > 0).collect::<Vec<_>>() {
+            self.choose(i, side);
+        }
+    }
+
+    /// The line called `what`, to decide about it.
+    pub fn line(&mut self, what: &str) -> Option<&mut Line> {
+        self.hunks.iter_mut().flat_map(|h| &mut h.lines).find(|l| l.what.ends_with(what))
+    }
+}
+
+pub(crate) fn code_of(root: &Path, list: &[Loaded]) -> Result<Vec<u8>, String> {
+    let game = std::fs::read(game_path(root, CODE)).map_err(|e| e.to_string())?;
+    match list.iter().find(|l| l.record.file == CODE) {
+        Some(Loaded { stored: Some(d), .. }) => Ok(d.clone()),
+        Some(l) => apply_bytes(&l.record, &game),
+        None => Ok(game),
+    }
+}
+
+/// Puts this program into `list`.
+pub(crate) fn set_code(root: &Path, list: &mut Vec<Loaded>, code: &[u8]) -> Result<(), String> {
+    let game = std::fs::read(game_path(root, CODE)).map_err(|e| e.to_string())?;
+    let mut names = Names::load(root);
+    names.functions = gv::functions(root);
+    names.functions.sort_by_key(|f| f.address);
+    list.retain(|l| l.record.file != CODE);
+    list.extend(describe(&names, CODE, Some(&game), code));
+    Ok(())
 }
 
 /// Name and size of what is in a package.
 type Files = Vec<(String, Vec<u8>)>;
 
+/// Where the mod is in a package: `luma/titles/<id>/` or an emulator's `mods/<id>/`, a folder around everything, or none.
+fn top_of(names: &[String]) -> String {
+    let after = |n: &str, id: &dyn Fn(&str) -> bool| {
+        let mut at = 0;
+        n.split_inclusive('/').find_map(|p| {
+            at += p.len();
+            p.strip_suffix('/').filter(|p| id(p)).map(|_| n[..at].to_string())
+        })
+    };
+    let ours = |p: &str| p.eq_ignore_ascii_case(crate::azahar::TITLE);
+    let any = |p: &str| p.len() == 16 && p.chars().all(|c| c.is_ascii_hexdigit());
+    if let Some(p) = names.iter().find_map(|n| after(n, &ours)).or_else(|| names.iter().find_map(|n| after(n, &any))) {
+        return p;
+    }
+    let start = |n: &String| {
+        let mut at = 0;
+        n.split_inclusive('/').find_map(|p| {
+            let here = at;
+            at += p.len();
+            (["romfs/", "exefs/", "edits/", "code/"].contains(&p) || ["code.ips", "code.bin", "mod.json"].contains(&p)).then(|| n[..here].to_string())
+        })
+    };
+    names.iter().filter_map(start).min_by_key(String::len).unwrap_or_default()
+}
+
+/// The files of the mod in a folder or .zip, or a `code.ips` by itself. `exefs/code.ips` and `code.ips` are the same.
 fn read_package(path: &Path) -> Result<Files, String> {
-    let files = if path.is_dir() {
+    let wanted = |rel: &str| ["romfs/", "edits/", "code/", "exefs/"].iter().any(|p| rel.starts_with(p)) || ["code.ips", "code.bin", "mod.json"].contains(&rel);
+    let mut files: Files = if path.is_dir() {
         let mut all = Vec::new();
         gv::walk_files(path, &mut all);
+        let names: Vec<String> = all.iter().map(|p| p.strip_prefix(path).unwrap_or(p).to_string_lossy().replace('\\', "/")).collect();
+        let top = top_of(&names);
         // whatever else is in the folder does not belong to the mod
-        let wanted = |rel: &str| ["romfs/", "edits/", "code", "mod.json", "exefs/"].iter().any(|p| rel.starts_with(p)) || rel.contains("luma/titles/");
-        let named = all.into_iter().map(|p| (p.strip_prefix(path).unwrap_or(&p).to_string_lossy().replace('\\', "/"), p));
-        named.filter(|(rel, _)| wanted(rel)).map(|(rel, p)| std::fs::read(&p).map(|d| (rel, d)).map_err(|e| format!("{}: {e}", p.shown()))).collect::<Result<Vec<_>, _>>()?
+        let of_mod = names.iter().zip(&all).filter_map(|(n, p)| Some((n.strip_prefix(&top).filter(|n| wanted(n))?.to_string(), p)));
+        of_mod.map(|(n, p)| std::fs::read(p).map(|d| (n, d)).map_err(|e| format!("{}: {e}", p.shown()))).collect::<Result<_, _>>()?
     } else {
-        gv::read_zip_entries(&std::fs::read(path).map_err(|e| e.to_string())?)?
+        let data = std::fs::read(path).map_err(|e| e.to_string())?;
+        if is_ips(&data) {
+            return Ok(vec![("code.ips".into(), data)]);
+        }
+        if !data.starts_with(b"PK") {
+            return Err("it is not a mod: choose a .zip, a code.ips or a folder".into());
+        }
+        let all = gv::read_zip_entries(&data)?;
+        if let Some((bad, _)) = all.iter().find(|(n, _)| !safe(n)) {
+            return Err(format!("it has a file outside its folder: {bad:?}"));
+        }
+        let top = top_of(&all.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>());
+        all.into_iter().filter_map(|(n, d)| Some((n.strip_prefix(&top).filter(|n| wanted(n))?.to_string(), d))).collect()
     };
     if let Some((bad, _)) = files.iter().find(|(n, _)| !safe(n)) {
         return Err(format!("it has a file outside its folder: {bad:?}"));
     }
+    for (n, _) in &mut files {
+        if ["exefs/code.ips", "exefs/code.bin"].contains(&n.as_str()) {
+            *n = n["exefs/".len()..].to_string();
+        }
+    }
     Ok(files)
 }
 
-/// The folder in the package that holds the mod: `luma/titles/<id>/`, a single folder around everything, or none.
-fn inside(files: Files) -> Files {
-    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
-    let top = |n: &str| ["romfs/", "edits/", "mod.json", "code.ips", "code.bin", "code/"].iter().any(|p| n.starts_with(p));
-    let prefix = gv::find_layeredfs_prefix(&names).unwrap_or_else(|| {
-        let deep = names.iter().filter_map(|n| ["romfs/", "edits/"].iter().find_map(|p| Some(n[..n.find(&format!("/{p}"))? + 1].to_string()))).min_by_key(String::len);
-        deep.filter(|_| !names.iter().any(|n| top(n))).unwrap_or_default()
-    });
-    files.into_iter().filter_map(|(n, d)| Some((n.strip_prefix(&prefix)?.to_string(), d))).collect()
+fn is_ips(data: &[u8]) -> bool {
+    data.starts_with(b"PATCH")
+}
+
+/// The name of a mod that does not say it: the folder or file it came in, not the "exefs" or "0004…" inside of it.
+fn name_from(path: &Path) -> String {
+    let of_any_mod = |p: &str| ["luma", "titles", "exefs", "romfs", "mods", "load", "mod"].contains(&p) || p.len() == 16 && p.chars().all(|c| c.is_ascii_hexdigit());
+    // where files are put that have no folder of their own
+    let anywhere = |p: &str| ["downloads", "desktop", "documents"].contains(&p);
+    let names = path.ancestors().enumerate().filter_map(|(i, a)| if i == 0 && path.is_file() { a.file_stem() } else { a.file_name() });
+    let name = names.filter_map(|n| n.to_str()).find(|n| !of_any_mod(&n.to_lowercase()) && !(path.is_file() && n.eq_ignore_ascii_case("code"))).unwrap_or_default();
+    if path.is_file() && anywhere(&name.to_lowercase()) { path.file_name().unwrap_or_default().to_string_lossy().into_owned() } else { name.into() }
 }
 
 /// The game's files of each installed version.
@@ -1305,17 +1679,23 @@ struct Bases {
     root: PathBuf,
     active: String,
     manifests: HashMap<String, Value>,
+    /// files of the levels this project added: they look like the game's, but other people do not have them
+    own: BTreeSet<String>,
 }
 
 impl Bases {
     fn load(root: &Path) -> Bases {
         let manifests = gv::installed(root).into_iter().filter_map(|n| Some((n.clone(), gv::load_manifest(root, &n).ok()?))).collect();
-        Bases { root: root.into(), active: gv::active(root), manifests }
+        let own = rows::new_levels(root).iter().flat_map(|l| merge_levels::files_of(l)).map(|f| f.0).collect();
+        Bases { root: root.into(), active: gv::active(root), manifests, own }
     }
 
     fn file(&self, version: &str, file: &str) -> Option<Vec<u8>> {
         if file == CODE {
             return std::fs::read(gv::code_path(&self.root, Some(version))).ok();
+        }
+        if self.own.contains(file) {
+            return None;
         }
         if version != self.active && self.manifests.contains_key(version) {
             let key = format!("game_data/romfs/{file}");
@@ -1360,7 +1740,7 @@ fn plan_inner(root: &Path, path: &Path) -> Result<Plan, String> {
     if !waiting.is_empty() {
         return Err(format!("the edit files of {} were changed outside the editor: decide about them first (File > Changes in the mod)", waiting.join(", ")));
     }
-    let files = inside(read_package(path)?);
+    let files = read_package(path)?;
     let get = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d);
     let info: Value = get("mod.json").and_then(|d| serde_json::from_slice(d).ok()).unwrap_or_default();
     let said = |k: &str| info[k].as_str().unwrap_or("").to_string();
@@ -1371,12 +1751,13 @@ fn plan_inner(root: &Path, path: &Path) -> Result<Plan, String> {
     if whole.is_empty() && get("code.bin").or(get("code/code.bin")).or(get("code.ips")).is_none() {
         plan.theirs = load(below("edits/"))?;
     } else {
-        if let Some(d) = get("code.bin").or(get("code/code.bin")) {
+        let program = get("code.bin").or(get("code/code.bin"));
+        if let Some(ips) = get("code.ips") {
+            // made on the cartridge's code, or on the code.bin next to it
+            let code = program.cloned().map_or_else(|| std::fs::read(gv::retail_code_path(root)).map_err(|e| e.to_string()), Ok)?;
+            whole.push((CODE.into(), gv::apply_ips(&code, ips).map_err(|e| format!("code.ips: {e}"))?));
+        } else if let Some(d) = program {
             whole.push((CODE.into(), d.clone()));
-        } else if let Some(ips) = get("code.ips") {
-            // made on the cartridge's code
-            let code = std::fs::read(gv::retail_code_path(root)).map_err(|e| e.to_string())?;
-            whole.push((CODE.into(), gv::apply_ips(&code, ips)?));
         }
         plan.made_for = bases.closest(&whole);
         let mut names = Names::load(root);
@@ -1386,26 +1767,71 @@ fn plan_inner(root: &Path, path: &Path) -> Result<Plan, String> {
             plan.theirs.extend(describe(&names, f, bases.file(&plan.made_for, f).as_deref(), now));
         }
     }
+    if plan.name.is_empty() {
+        plan.name = name_from(path);
+    }
     if plan.theirs.is_empty() {
         return Err("it changes nothing in the game, or it is not a mod for this game".into());
     }
     if plan.made_for.is_empty() {
         plan.made_for = bases.active.clone();
     }
+    if path.is_file() && is_ips(files.first().map_or(&[], |(_, d)| d)) && path.parent().is_some_and(|p| p.join("romfs").is_dir()) {
+        plan.notes.push("Only the code.ips is added. There is a romfs folder next to it: to add that too, choose the folder that both are in".into());
+    }
     plan.mine = list(root)?;
-    compare(&mut plan);
+    plan.lines = merge_lines::split(&plan.mine);
+    plan.theirs = merge_lines::split(&plan.theirs);
+    let mut game = merge_new::Game::new(root);
+    for l in plan.theirs.iter().filter(|l| merge_new::is_first(&l.record)) {
+        let space = merge_new::space_of(&l.record).unwrap_or("");
+        plan.names.extend(l.record.edits.iter().filter_map(|e| Some(((space, e.row?), e.name.clone()?))));
+    }
+    let code = if plan.theirs.iter().any(|l| l.record.file == CODE) { std::fs::read(game_path(root, CODE)).ok() } else { None };
+    let code = code.map(|c| merge_lines::Code::load(root, c));
+    (plan.levels, _) = match merge_levels::take_out(root, &mut game, &plan.mine, &mut plan.theirs, &info["levels"])? {
+        (levels, true) => {
+            plan.same_new.push("map");
+            (levels, true)
+        }
+        other => other,
+    };
+    plan.my_levels = rows::new_levels(root);
+    for (n, l) in plan.levels.iter().enumerate() {
+        let row = game.count("map")? + n;
+        plan.names.insert(("map", row), l.title.clone());
+    }
     check(root, &mut plan);
-    let changed: BTreeSet<&String> = plan.theirs.iter().map(|l| &l.record.file).collect();
+    merge_new::strip(&mut game, &mut plan.lines)?;
+    if let Err(e) = merge_new::strip(&mut game, &mut plan.theirs) {
+        plan.notes.push(format!("Its new entries may not work: {e}"));
+    }
+    plan.same_new.extend(merge_new::same(&plan.lines, &plan.theirs));
+    let chests = |list: &[Loaded]| list.iter().any(|l| merge_new::space_of(&l.record) == Some("chest"));
+    if chests(&plan.lines) && chests(&plan.theirs) && let Some(used) = crate::editor_index::chest_users(root) {
+        merge_levels::part_chests(&mut game, &plan.lines, &mut plan.theirs, |row| !used.contains_key(&row.to_string()))?;
+    }
+    compare(&mut plan, code.as_ref());
+    merge_new::names(&mut game, &mut plan.hunks, &plan.theirs);
+    let titles = |m: &Py| Some(m.get("title").or(m.get("name"))?.as_str()?.to_string());
+    let my_titles = rows::registry(root).get("maps").and_then(Py::as_list).unwrap_or(&[]).iter().filter_map(titles).collect();
+    merge_new::tell(&mut game, &mut plan.hunks, [&plan.lines, &plan.theirs], [my_titles, plan.levels.iter().map(|l| l.title.clone()).collect()]);
+    if plan.hunks.iter().any(|h| h.new && h.both) {
+        let list = merge_new::unclear(&mut game, &plan.theirs);
+        if !list.is_empty() {
+            plan.notes.push(format!("Its new entries get new numbers. These parts may still use the old ones, so check them in the game: {}", list.join(", ")));
+        }
+    }
+    let changed: BTreeSet<&String> = plan.theirs.iter().chain(plan.levels.iter().flat_map(|l| &l.files)).map(|l| &l.record.file).collect();
     plan.files = changed.into_iter().cloned().collect();
     let levels: BTreeSet<&str> = plan.theirs.iter().filter(|l| !by_value(l)).filter_map(|l| level_of(&l.record.file)).collect();
     if !levels.is_empty() {
         let list = levels.into_iter().collect::<Vec<_>>().join(", ");
         plan.notes.push(format!("The Level Editor does not show everything this mod changes in {list}. Saving such a level here replaces the mod's version of it"));
     }
-    if plan.theirs.iter().any(|l| l.record.file == CODE) && plan.theirs.iter().any(|l| l.record.edits.iter().any(|e| e.add_row.is_some())) {
-        plan.notes.push("It adds new entries, and its code holds how many there are: choose the same side for both".into());
-    }
-    if version_differs(&bases, &plan.made_for) {
+    // a code.ips for the Japanese game is fine in a translation when all of it fits
+    let only_code = plan.theirs.iter().all(|l| l.record.file == CODE) && plan.problems.is_empty();
+    if version_differs(&bases, &plan.made_for) && !only_code {
         plan.notes.push(format!("It was made for another version of the game ({})", plan.made_for));
     }
     Ok(plan)
@@ -1415,117 +1841,23 @@ fn version_differs(b: &Bases, made_for: &str) -> bool {
     made_for != b.active
 }
 
-/// Finds what both mods change.
-fn compare(plan: &mut Plan) {
-    let (mut added, mut same) = (0, 0);
-    let mut out = Vec::new();
-    for (t, l) in plan.theirs.iter().enumerate() {
-        let r = &l.record;
-        let file = r.path().trim_end_matches(".json").to_string();
-        // one of the two replaces a file that the other one has edits in
-        let part_of = |a: &Record, b: &Record| a.file == b.file && (a.part.is_none() || a.part == b.part && (a.inner.is_none() || a.inner == b.inner));
-        let near: Vec<(usize, &Loaded)> = plan.mine.iter().enumerate().filter(|(_, m)| part_of(&m.record, r) || part_of(r, &m.record)).collect();
-        let bytes = |r: &Record| r.size.is_some() || r.edits.iter().any(|e| e.at.is_some());
-        let split = |m: &Loaded| m.record.same_part(r) && m.stored.is_none() && l.stored.is_none() && bytes(&m.record) == bytes(r) && m.record.size == r.size;
-        if near.iter().any(|(_, m)| m.record.same_part(r) && *m == l) {
-            same += r.edits.len().max(1);
-            continue;
-        }
-        if near.iter().any(|(_, m)| !split(m)) {
-            let whole = |r: &Record| if r.stored.is_some() { "a file of its own".to_string() } else { format!("{} edit(s)", r.edits.len()) };
-            out.push(Conflict {
-                file,
-                what: "The whole file".into(),
-                field: None,
-                game: String::new(),
-                mine: near.iter().map(|(_, m)| whole(&m.record)).collect::<Vec<_>>().join(", "),
-                theirs: whole(r),
-                keep: Side::Mine,
-                at: vec![(t, None)],
-                against: near.iter().map(|(i, _)| (*i, None)).collect(),
-            });
-            continue;
-        }
-        let Some((i, m)) = near.first() else {
-            added += r.edits.len().max(1);
-            continue;
-        };
-        // new entries of both: which row is which is not clear for any of their values
-        if r.edits.iter().any(|e| e.add_row.is_some()) && m.record.edits.iter().any(|e| e.add_row.is_some()) {
-            let new = |r: &Record| format!("{} new entries", r.edits.iter().filter(|e| e.add_row.is_some()).count());
-            out.push(Conflict { file, what: "New entries, and all other edits of this table".into(), field: None, game: String::new(), mine: new(&m.record), theirs: new(r), keep: Side::Mine, at: vec![(t, None)], against: vec![(*i, None)] });
-            continue;
-        }
-        for (k, e) in r.edits.iter().enumerate() {
-            let hit: Vec<(usize, &Edit)> = m.record.edits.iter().enumerate().filter(|(_, x)| x.meets(e)).collect();
-            if hit.is_empty() {
-                added += 1;
-            } else if hit.iter().any(|(_, x)| x.same(e)) {
-                same += 1;
-            } else if let Some(c) = out.iter_mut().find(|c| c.at[0].0 == t && e.pair().is_some_and(|p| p == c.what.replace(" shadow ", " "))) {
-                // decided together with the first copy of the value
-                c.at.push((t, Some(k)));
-                c.against.extend(hit.iter().map(|(j, _)| (*i, Some(*j))));
-            } else {
-                out.push(Conflict {
-                    file: file.clone(),
-                    what: e.pair().unwrap_or_else(|| e.title()),
-                    field: e.field.clone(),
-                    game: Edit::shown(&e.was),
-                    mine: hit.iter().map(|(_, x)| Edit::shown(&x.now)).collect::<Vec<_>>().join(", "),
-                    theirs: Edit::shown(&e.now),
-                    keep: Side::Mine,
-                    at: vec![(t, Some(k))],
-                    against: hit.iter().map(|(j, _)| (*i, Some(*j))).collect(),
-                });
-            }
+/// Puts what both mods change next to each other.
+fn compare(plan: &mut Plan, code: Option<&merge_lines::Code>) {
+    let c = merge_lines::compare(&plan.lines, &plan.theirs, code);
+    (plan.added, plan.same, plan.hunks, plan.own_code) = (c.added, c.same, c.hunks, c.own);
+    plan.room = c.room.map(Arc::new);
+    // both keep working, so there is nothing to ask
+    if plan.can_move() {
+        plan.hunks.iter_mut().filter(|h| h.region.is_some()).for_each(|h| h.take(Side::Both));
+    }
+    let (lines, theirs) = (&plan.lines, &plan.theirs);
+    for h in plan.hunks.iter_mut().filter(|h| !h.code && (h.new || h.row.is_some())) {
+        h.both = h.space.is_some_and(|s| merge_new::can_keep_both(s, h.new, [lines, theirs])) && (!h.new || h.clashes() > 0);
+        // nothing is lost, so there is nothing to ask
+        if h.new && h.both {
+            h.take(Side::Both);
         }
     }
-    (plan.added, plan.same, plan.conflicts) = (added, same, out);
-}
-
-/// The edits of both mods, with the user's choices.
-fn joined(plan: &Plan) -> Vec<Loaded> {
-    let mut drop_mine: BTreeSet<(usize, Option<usize>)> = BTreeSet::new();
-    let mut drop_theirs: BTreeSet<(usize, Option<usize>)> = BTreeSet::new();
-    for c in &plan.conflicts {
-        match c.keep {
-            Side::Mine => {
-                drop_theirs.extend(&c.at);
-            }
-            Side::Theirs => drop_mine.extend(&c.against),
-        }
-    }
-    let left = |list: &[Loaded], gone: &BTreeSet<(usize, Option<usize>)>| -> Vec<Loaded> {
-        let keep = list.iter().enumerate().filter(|(i, _)| !gone.contains(&(*i, None)));
-        keep.map(|(i, l)| {
-            let mut l = l.clone();
-            let mut k = 0;
-            l.record.edits.retain(|_| {
-                k += 1;
-                !gone.contains(&(i, Some(k - 1)))
-            });
-            l
-        })
-        .filter(|l| l.stored.is_some() || !l.record.edits.is_empty() || l.record.size.is_some())
-        .collect()
-    };
-    let mut out = left(&plan.mine, &drop_mine);
-    for t in left(&plan.theirs, &drop_theirs) {
-        match out.iter_mut().find(|m| m.record.same_part(&t.record)) {
-            Some(m) => {
-                for e in t.record.edits {
-                    if !m.record.edits.iter().any(|x| x.same(&e)) {
-                        m.record.edits.push(e);
-                    }
-                }
-                // new entries first, bytes in their order
-                m.record.edits.sort_by_key(|e| (e.add_row.is_none(), e.range().map(|r| r.start)));
-            }
-            None => out.push(t),
-        }
-    }
-    out
 }
 
 /// Leaves out what does not fit this version of the game, and says so.
@@ -1548,19 +1880,98 @@ fn check(root: &Path, plan: &mut Plan) {
         i += 1;
         !bad.contains(&(i - 1))
     });
-    compare(plan);
 }
 
-/// Adds the other mod with the choices made in `plan.conflicts`.
+/// Adds the other mod with the choices made in `plan.hunks`.
 pub fn install(root: &Path, plan: &Plan) -> Result<Installed, String> {
     if !refresh(root)?.outside.is_empty() || list(root)? != plan.mine {
         return Err("your mod changed since the comparison: compare again".into());
     }
-    let files: BTreeSet<String> = plan.theirs.iter().map(|l| l.record.file.clone()).collect();
-    let all = joined(plan);
-    let done = std::panic::catch_unwind(|| write_mod(root, &all.iter().collect::<Vec<_>>(), &files)).unwrap_or_else(|_| Err("a file of the other mod is damaged".into()))?;
+    let damaged = "a file of the other mod is damaged";
+    let mut all = std::panic::catch_unwind(|| plan.joined(root, &plan.hunks)).unwrap_or_else(|_| Err(damaged.into()))?;
+    let keep = plan.levels_from(&plan.hunks);
+    // the files of their levels do not go over the game's: there are none
+    let new_files: BTreeSet<String> = plan.levels.iter().filter(|_| keep != Side::Mine).flat_map(|l| &l.files).map(|l| l.record.file.clone()).collect();
+    let (level_files, rest) = all.into_iter().partition::<Vec<_>, _>(|l| new_files.contains(&l.record.file));
+    all = rest;
+    let of = |list: &[Loaded], f: &str| list.iter().filter(|l| l.record.file == f).cloned().collect::<Vec<_>>();
+    // new entries also change files that the other mod does not
+    let files: BTreeSet<String> = plan.theirs.iter().chain(&all).chain(&plan.lines).map(|l| l.record.file.clone()).filter(|f| of(&plan.lines, f) != of(&all, f)).collect();
+    if files.contains(CODE) && all.iter().any(|l| l.record.file == CODE && l.stored.is_none()) {
+        let code = code_of(root, &all)?;
+        set_code(root, &mut all, &code)?;
+    }
+    // what it does not touch stays word for word; `lines` has the code in pieces
+    all.retain(|l| files.contains(&l.record.file));
+    all.extend(plan.mine.iter().filter(|l| !files.contains(&l.record.file)).cloned());
+    let mut entries = Vec::new();
+    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Installed, String> {
+        let rows = if level_files.is_empty() { Vec::new() } else { merge_levels::names(&mut merge_new::Game::new(root), &all)? };
+        for l in plan.levels.iter().filter(|_| keep != Side::Mine) {
+            let of_level: BTreeSet<&String> = l.files.iter().map(|f| &f.record.file).collect();
+            let files: Vec<(String, Vec<u8>)> = level_files.iter().filter(|f| of_level.contains(&f.record.file)).filter_map(|f| Some((f.record.file.clone(), f.stored.clone()?))).collect();
+            let row = rows.iter().position(|n| *n == l.name).ok_or_else(|| format!("the new level {} has no entry", l.name))?;
+            let donor = merge_levels::donor_of(root, l).ok_or("the game's levels are not there")?;
+            entries.push(rows::derive_level(root, &l.name, merge_new::first_new("map") + row, &l.title, &donor, &files)?);
+        }
+        write_mod(root, &all.iter().collect::<Vec<_>>(), &files)
+    }))
+    .unwrap_or_else(|_| Err(damaged.into()));
+    let mut done = match made {
+        Ok(d) => d,
+        Err(e) => {
+            // the game's files have none of these names
+            for p in entries.iter().flat_map(rows::derived_of) {
+                let p = root.join(p);
+                let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            }
+            return Err(e);
+        }
+    };
+    for l in level_files {
+        if let Some(d) = l.stored {
+            write_file(&mod_path(root, &l.record.file), &d)?;
+            done.files.push(l.record.file);
+        }
+    }
+    let gone: &[String] = if keep == Side::Theirs { &plan.my_levels } else { &[] };
+    if !gone.is_empty() {
+        let backup = if done.backup.is_empty() { new_backup(root) } else { root.join(&done.backup) };
+        take_away(root, gone, &backup)?;
+        done.backup = backup.strip_prefix(root).unwrap_or(&backup).to_string_lossy().replace('\\', "/");
+    }
+    let new = merge_new::added(&all);
+    if !entries.is_empty() || !new.is_empty() || plan.mine.iter().any(|l| merge_new::space_of(&l.record).is_some_and(|_| l.record.edits.iter().any(|e| e.add_row.is_some()))) {
+        rows::register(root, &new, (entries, gone))?;
+    }
     refresh(root)?;
     Ok(done)
+}
+
+/// Moves all files of levels that this project added into the backup.
+fn take_away(root: &Path, levels: &[String], backup: &Path) -> Result<(), String> {
+    let list = rows::registry(root);
+    for level in levels {
+        let entry = list.get("maps").and_then(|m| m.as_list()?.iter().find(|m| m.get("name").and_then(Py::as_str) == Some(level)).cloned());
+        let own = merge_levels::files_of(level).map(|(f, _)| format!("mod/romfs/{f}"));
+        let all = entry.iter().flat_map(rows::derived_of).chain(own).chain([format!("editor_projects/{level}.json")]);
+        for p in all.filter(|p| p.contains(level.as_str())) {
+            let from = root.join(&p);
+            let mut files = Vec::new();
+            if from.is_dir() {
+                gv::walk_files(&from, &mut files);
+            } else if from.is_file() {
+                files.push(from.clone());
+            }
+            for f in files {
+                set_aside(&f, &backup.join(f.strip_prefix(root).unwrap_or(&f)))?;
+            }
+            if from.is_dir() {
+                std::fs::remove_dir_all(&from).map_err(|e| format!("{p}: {e}"))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Writes the mod as one file for others: its description and the edits, not the game's packs.
@@ -1568,12 +1979,27 @@ pub fn share(root: &Path, to: &Path) -> Result<usize, String> {
     if !refresh(root)?.outside.is_empty() {
         return Err("edit files were changed outside the editor: decide about them first".into());
     }
-    let list = list(root)?;
+    let mut list = list(root)?;
+    // nobody else has the files that the edits of a new level belong to
+    let mut titles = serde_json::Map::new();
+    for m in rows::registry(root).get("maps").and_then(Py::as_list).unwrap_or(&[]) {
+        let Some(level) = m.get("name").and_then(Py::as_str) else { continue };
+        titles.insert(level.into(), m.get("title").and_then(Py::as_str).unwrap_or(level).into());
+        for (f, _) in merge_levels::files_of(level) {
+            if let Ok(d) = std::fs::read(mod_path(root, &f)) {
+                list.retain(|l| l.record.file != f);
+                list.push(whole(Record::new(&f, None, None), &d));
+            }
+        }
+    }
     if list.is_empty() {
         return Err("the mod has no edits yet".into());
     }
     let mut info = gv::read_json(&root.join("mod/mod.json")).filter(Value::is_object).unwrap_or_else(|| json!({}));
     info["made_for"] = gv::active(root).into();
+    if !titles.is_empty() {
+        info["levels"] = titles.into();
+    }
     let mut files = vec![("mod.json".to_string(), serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?)];
     files.extend(list.iter().flat_map(files_of).map(|(p, d)| (format!("edits/{p}"), d)));
     write_file(to, &write_zip(&files)?)?;

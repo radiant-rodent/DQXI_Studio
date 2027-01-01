@@ -116,6 +116,8 @@ pub struct Source<'a> {
     /// its text for the unchanged game, when a mod changed the function
     pub retail: Option<&'a str>,
     pub code: &'a [u8],
+    /// a mod has something else here, so nothing that is known about the game's function is true
+    pub foreign: bool,
 }
 
 /// "void Foo(Thing* self, u32 id)" -> "void ", ["Thing* self", "u32 id"]
@@ -228,8 +230,8 @@ struct Pass<'a> {
 
 /// The whole text, ready to be shown.
 pub fn write(names: &Names, s: &Source) -> String {
-    let info = names.functions.get(&s.at);
-    let mut out = comment(names, s.at, info);
+    let info = names.functions.get(&s.at).filter(|_| !s.foreign);
+    let mut out = if s.foreign { format!("/* Code that the mod brought along, at 0x{:08X} */", s.at) } else { comment(names, s.at, info) };
     if s.text.contains("/* ERROR") || !s.text.contains('{') {
         out += &format!("\n/* This function could not be written as C: {} */\n", s.text.trim().trim_start_matches("/* ERROR").trim_end_matches("*/").trim());
         return out;
@@ -238,7 +240,7 @@ pub fn write(names: &Names, s: &Source) -> String {
     let mut w = Pass { names, at: s.at, info, code: s.code, p, vars: HashMap::new(), classes: HashMap::new() };
     // the names that people gave the variables of this very text, or of the text before the mod
     let mut locals: HashMap<String, String> = HashMap::new();
-    if let Some(l) = names.locals.get(&s.at) {
+    if let Some(l) = names.locals.get(&s.at).filter(|_| !s.foreign) {
         let of = |v: &str| l.names.iter().find(|(a, _)| a == v).map(|(_, b)| b.clone());
         if text_hash(s.text) == l.text {
             locals = l.names.iter().cloned().collect();

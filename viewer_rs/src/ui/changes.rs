@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use dqxi_formats::drafts::{self, Drafts};
-use dqxi_formats::edits::{self, Edit, Installed, Loaded, Plan, Record, Refreshed, Side};
+use dqxi_formats::edits::{self, Edit, Installed, Loaded, Plan, Record, Refreshed};
 use eframe::egui;
 
 use crate::app::ViewerApp;
@@ -15,6 +15,7 @@ use crate::theme;
 use crate::ui::change_words::{self, Card, GROUPS, Source};
 use crate::ui::code_changes::{self, CodeChanges, Of};
 use crate::ui::file_pick::{self, Pick};
+use crate::ui::merge_view::{self, MergeView};
 use crate::ui::widgets;
 use crate::ui::window::AppWindow;
 
@@ -35,6 +36,9 @@ pub struct Changes {
     /// the same list by what is changed
     pub cards: Vec<Card>,
     pub plan: Option<Plan>,
+    pub merge: MergeView,
+    /// a mod was just added: its name, and where the files from before are
+    pub added: Option<(String, String)>,
     job: Option<Job>,
     pub error: String,
     pub search: String,
@@ -54,7 +58,7 @@ struct Job {
 enum Done {
     Drafts(Result<Drafts, String>),
     Read(Result<(Refreshed, Vec<Loaded>, BTreeMap<String, String>, BTreeSet<String>, Vec<Card>), String>),
-    Compared(Box<Result<Plan, String>>),
+    Compared(Box<Result<Plan, String>>, BTreeMap<String, String>),
     Written(&'static str, Result<Installed, String>),
     Shared(Result<(usize, PathBuf), String>),
 }
@@ -67,7 +71,7 @@ impl Changes {
 
     pub fn close_windows(&mut self, really: bool) {
         if really {
-            (self.open, self.adding, self.sharing, self.carried) = (false, false, false, None);
+            (self.open, self.adding, self.sharing, self.carried, self.added) = (false, false, false, None, None);
             self.code.open = false;
         }
     }
@@ -75,6 +79,11 @@ impl Changes {
     /// The mod is being written, so no page may save.
     pub fn writing(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.writes)
+    }
+
+    /// One of its windows is open.
+    pub fn asking(&self) -> bool {
+        self.open || self.adding || self.sharing || self.carried.is_some() || self.added.is_some() || self.code.open
     }
 
     pub fn busy(&self) -> bool {
@@ -117,7 +126,13 @@ impl Changes {
     pub fn compare(&mut self, root: &Path, from: &Path) {
         let (root, from) = (root.to_path_buf(), from.to_path_buf());
         self.plan = None;
-        self.start(false, move || Done::Compared(Box::new(edits::plan(&root, &from))));
+        self.merge = MergeView::default();
+        self.start(false, move || {
+            let plan = edits::plan(&root, &from);
+            let names = plan.iter().flat_map(|p| &p.hunks).map(|h| h.path.clone()).collect::<BTreeSet<_>>();
+            let names = titles(&root, names.into_iter());
+            Done::Compared(Box::new(plan), names)
+        });
     }
 
     pub fn write(&mut self, root: &Path, said: &'static str, work: impl FnOnce(&Path) -> Result<Installed, String> + Send + 'static) {
@@ -134,7 +149,7 @@ fn titles(root: &Path, paths: impl Iterator<Item = String>) -> BTreeMap<String, 
 }
 
 /// What a file of the game is, in words. `path`: the path of its edit file without `.json`.
-fn readable(titles: &BTreeMap<String, String>, path: &str) -> String {
+pub(super) fn readable(titles: &BTreeMap<String, String>, path: &str) -> String {
     if let Some(t) = titles.get(path) {
         return t.clone();
     }
@@ -157,13 +172,14 @@ fn readable(titles: &BTreeMap<String, String>, path: &str) -> String {
 }
 
 /// A value with the name of the item or monster it stands for.
-fn value(field: Option<&str>, shown: &str) -> String {
+pub(super) fn value(field: Option<&str>, shown: &str) -> String {
     let number = shown.parse::<u32>().ok();
     if let (Some(f), Some(n)) = (field, number) {
         let base = f.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('_');
         let name = match base {
-            "item" | "reward_item" => crate::ui::panels::editor::item_name,
+            "item" | "reward_item" | "drop_common" | "drop_rare" => crate::ui::panels::editor::item_name,
             "monster" | "extra_monster" | "enemy" => crate::ui::panels::editor::monster_name,
+            "destination map" | "giver_map" | "target_map" => |n: u32| crate::ui::panels::editor::map_name(n.into()).map_or_else(|| format!("level {n}"), |l| crate::ui::panels::level_kind::readable_level(&l, false)),
             _ => return short(shown),
         };
         return if n == 0xFFFF { "none".into() } else { name(n) };
@@ -243,13 +259,20 @@ pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
             }
             // looked at again with the next start
             Some(Done::Drafts(Err(e))) => app.status = format!("The saved drafts could not be compared with the mod: {e}"),
-            Some(Done::Compared(plan)) => match *plan {
-                Ok(p) => app.changes.plan = Some(p),
+            Some(Done::Compared(plan, names)) => match *plan {
+                Ok(p) => {
+                    app.changes.titles.extend(names);
+                    app.changes.plan = Some(p);
+                }
                 Err(e) => app.changes.error = e,
             },
             Some(Done::Written(said, Ok(done))) => {
+                if std::mem::take(&mut app.changes.adding) {
+                    let name = app.changes.plan.as_ref().map(|p| p.name.clone()).filter(|n| !n.is_empty());
+                    app.changes.added = Some((name.unwrap_or_else(|| "The other mod".into()), done.backup.clone()));
+                    merge_view::clean(&root);
+                }
                 app.changes.plan = None;
-                app.changes.adding = false;
                 let kept = if done.backup.is_empty() { String::new() } else { format!(". The files from before are in {}", done.backup) };
                 app.reload_all();
                 app.status = format!("{said}{kept}");
@@ -287,6 +310,8 @@ pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
     code_changes::tick(app, ctx);
     if app.changes.carried.is_some() {
         carried_window(app, ctx);
+    } else if app.changes.added.is_some() {
+        added_window(app, ctx);
     } else if app.changes.adding {
         add_window(app, ctx);
     } else if app.changes.sharing {
@@ -296,12 +321,46 @@ pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
     }
 }
 
-fn text(ui: &mut egui::Ui, s: impl Into<String>, color: egui::Color32) {
+pub(super) fn text(ui: &mut egui::Ui, s: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(egui::RichText::new(s.into()).color(color)).wrap());
 }
 
-fn count(n: usize, one: &str) -> String {
+pub(super) fn count(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A function that is different: what it does and how much changed. A click shows the code before and after.
+fn function(ui: &mut egui::Ui, l: &change_words::Line, look: &mut Option<Of>) {
+    const HIGH: f32 = 46.0;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 10.0, HIGH), egui::Sense::click());
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Show changes of {}", l.what)));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let p = ui.painter();
+    p.rect_filled(rect.shrink2(egui::vec2(0.0, 1.0)), 4.0, if r.hovered() || r.has_focus() { theme::BG_HOVER } else { theme::BG_RAISED });
+    let line = |ui: &egui::Ui, t: &str, size: f32, color, wide: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(t.into(), egui::FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(wide);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let inner = rect.shrink2(egui::vec2(10.0, 5.0));
+    let go = line(ui, "Show changes", 12.5, if r.hovered() { theme::ACCENT } else { theme::TEXT_DIM }, 120.0);
+    let much = line(ui, &l.much, 12.5, theme::TEXT_DIM, 200.0);
+    let side = go.size().x.max(much.size().x) + 16.0;
+    let name = line(ui, &l.what, 14.0, theme::TEXT, inner.width() - side);
+    let about = line(ui, &l.about, 12.5, theme::TEXT_DIM, inner.width() - side);
+    let right = |g: &std::sync::Arc<egui::Galley>, y: f32| egui::pos2(inner.right() - g.size().x, y);
+    let low = inner.bottom() - about.size().y;
+    p.galley(right(&much, inner.top()), much, theme::TEXT_DIM);
+    p.galley(right(&go, low), go, theme::TEXT_DIM);
+    p.galley(inner.min, name, theme::TEXT);
+    p.galley(egui::pos2(inner.left(), low), about, theme::TEXT_DIM);
+    let full = format!("{}\n{}", l.what, l.about);
+    if r.on_hover_ui(|ui| { ui.set_max_width(460.0); ui.label(full); }).clicked() {
+        look.clone_from(&l.code);
+    }
 }
 
 /// One changed thing: its name, what is different, and Undo. Gives what to take back; `look`: the code to show.
@@ -331,7 +390,9 @@ fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool,
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs(4));
                 }
             }
-            if let Some(of) = k.lines.iter().find_map(|l| l.code.as_ref()) && widgets::btn_small(ui, "Show changes").on_hover_text("The code before and after, line by line").clicked() {
+            if k.group == change_words::PROGRAM {
+                ui.label(theme::faint_label(count(k.lines.len(), "place")));
+            } else if let Some(of) = k.lines.iter().find_map(|l| l.code.as_ref()) && widgets::btn_small(ui, "Show changes").on_hover_text("The code before and after, line by line").clicked() {
                 *look = Some(of.clone());
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -342,6 +403,10 @@ fn card(ui: &mut egui::Ui, k: &Card, can: bool, waits: Option<&str>, open: bool,
     });
     head.body(|ui| {
         for l in k.lines.iter().take(200) {
+            if k.group == change_words::PROGRAM {
+                function(ui, l, look);
+                continue;
+            }
             ui.horizontal(|ui| {
                 let shown = match (&l.was, &l.now) {
                     (Some(a), Some(b)) => format!("{}: {a} \u{2192} {b}", l.what),
@@ -426,7 +491,7 @@ fn list_window(app: &mut ViewerApp, ctx: &egui::Context) {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(*title).color(theme::ACCENT).strong());
                 for k in of {
-                    if let Some(undo) = card(ui, k, can, waits, !search.is_empty(), &mut look) {
+                    if let Some(undo) = card(ui, k, can, waits, !search.is_empty() || hits.len() <= 3, &mut look) {
                         act = Some(Act::Undo(undo));
                     }
                 }
@@ -484,7 +549,15 @@ impl ViewerApp {
         }
         let Some(plan) = self.changes.plan.clone() else { return };
         let root = self.dirs.root.clone();
-        self.changes.write(&root, "The mod was added", move |root| edits::install(root, &plan));
+        self.changes.write(&root, "The mod was added", move |root| {
+            let done = edits::install(root, &plan)?;
+            // the other mod may come from an older version
+            if let Err(e) = dqxi_formats::repair::levels_2d(root) {
+                eprintln!("the 2D maps of the new levels could not be checked: {e}");
+            }
+            Ok(done)
+        });
+        self.forged.look_again();
     }
 }
 
@@ -499,6 +572,29 @@ fn short(s: &str) -> String {
     }
 }
 
+fn added_window(app: &mut ViewerApp, ctx: &egui::Context) {
+    let Some((name, backup)) = app.changes.added.clone() else { return };
+    let (mut open, mut done, mut see) = (true, false, false);
+    AppWindow::modal("mod_added", "The mod was added").width(460.0).show(ctx, &mut open, |ui| {
+        text(ui, format!("{name} is part of your mod now. Press Play to try it."), theme::TEXT);
+        if !backup.is_empty() {
+            ui.add_space(4.0);
+            text(ui, format!("Your files from before are in {backup}."), theme::TEXT_DIM);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            done = ui.add(theme::filled_button("Done", theme::ACCENT)).clicked();
+            see = widgets::btn(ui, "See my changes").clicked();
+        });
+    });
+    if !open || done || see {
+        app.changes.added = None;
+    }
+    if see {
+        app.show_changes();
+    }
+}
+
 fn add_window(app: &mut ViewerApp, ctx: &egui::Context) {
     let waits = app.mod_waits();
     let root = app.dirs.root.clone();
@@ -507,19 +603,33 @@ fn add_window(app: &mut ViewerApp, ctx: &egui::Context) {
             app.changes.compare(&root, Path::new(&path));
         }
     }
-    let (mut open, mut add, mut save) = (true, false, false);
+    if !app.changes.busy() && let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|d| d.path().to_path_buf())) {
+        app.changes.compare(&root, &path);
+    }
+    let (mut open, mut act, mut save) = (true, None, false);
+    let readable = app.changes.plan.as_ref().is_some_and(|p| p.hunks.iter().any(|h| h.code)).then(|| code_changes::readable(app));
     let c = &mut app.changes;
-    AppWindow::modal("add_mod", "Add someone else's mod").width(680.0).show(ctx, &mut open, |ui| {
+    let window = AppWindow::modal("add_mod", "Add someone else's mod");
+    let window = if c.plan.is_some() && c.merge.details && waits.is_none() {
+        let all = ctx.content_rect().size();
+        // nearly all of the screen at first; the edges can be dragged
+        window.size(all.x, all.y).min_size(940.0, 620.0).resizable(true)
+    } else { window.width(680.0) };
+    window.show(ctx, &mut open, |ui| {
         if let Some(why) = waits {
             text(ui, format!("{why}, so that they can be compared."), theme::TEXT_DIM);
             save = ui.add(theme::filled_button("Save everything", theme::ACCENT)).clicked();
             return;
         }
-        text(ui, "Puts someone else's mod together with yours: a .zip, a mod folder, or a folder for a console (luma/titles). You see what happens before anything is written.", theme::TEXT_DIM);
-        ui.horizontal(|ui| {
+        if c.plan.is_none() {
+            text(ui, "Choose the other mod: its .zip, its code.ips, or the folder you would copy to a console or emulator (such as luma or exefs). You can also drop it on this window. Nothing is changed before you agree.", theme::TEXT_DIM);
+        }
+        let details = c.plan.is_some() && c.merge.details;
+        if !details {
+            ui.horizontal(|ui| {
             ui.add_enabled_ui(!c.busy(), |ui| {
-                if widgets::btn(ui, "Choose a .zip\u{2026}").clicked() {
-                    file_pick::open(ui.ctx(), "add_mod_file", "Choose a mod", Pick::File("Mods (*.zip)|*.zip"));
+                if widgets::btn(ui, "Choose a file\u{2026}").clicked() {
+                    file_pick::open(ui.ctx(), "add_mod_file", "Choose a mod", Pick::File("Mods (*.zip;*.ips)|*.zip;*.ips"));
                 }
                 if widgets::btn(ui, "Choose a folder\u{2026}").clicked() {
                     file_pick::open(ui.ctx(), "add_mod_folder", "Choose the folder of a mod", Pick::Folder);
@@ -529,74 +639,27 @@ fn add_window(app: &mut ViewerApp, ctx: &egui::Context) {
                 ui.spinner();
                 ui.label("Comparing\u{2026}");
             }
-        });
+            });
+        }
         if !c.error.is_empty() {
             text(ui, &c.error, theme::ERR);
         }
-        let titles = &c.titles;
         let Some(plan) = &mut c.plan else { return };
-        ui.separator();
-        let name = if plan.name.is_empty() { "This mod" } else { &plan.name };
-        ui.label(egui::RichText::new(format!("{name} {}", plan.version)).color(theme::TEXT).size(15.0).strong());
-        if !plan.author.is_empty() {
-            ui.label(theme::faint_label(format!("by {}", plan.author)));
+        if !details {
+            ui.separator();
         }
-        if !plan.description.is_empty() {
-            text(ui, &plan.description, theme::TEXT_DIM);
-        }
-        text(ui, format!("{} in {}.{}", count(plan.added, "new change"), count(plan.files.len(), "file"), if plan.same > 0 { format!(" {} you have already.", plan.same) } else { String::new() }), theme::TEXT);
-        egui::ScrollArea::vertical().id_salt("add_mod").max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-            for n in &plan.notes {
-                text(ui, n, theme::WARN);
-            }
-            if !plan.problems.is_empty() {
-                text(ui, "These cannot be added and are left out:", theme::ERR);
-                for p in &plan.problems {
-                    text(ui, p, theme::TEXT_DIM);
-                }
-            }
-            if plan.conflicts.is_empty() {
-                text(ui, "Nothing in it conflicts with your mod.", theme::OK);
-                return;
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                text(ui, format!("Both mods change {}. Which one counts?", count(plan.conflicts.len(), "thing")), theme::TEXT);
-                for (label, side) in [("All mine", Side::Mine), ("All theirs", Side::Theirs)] {
-                    if widgets::btn_small(ui, label).clicked() {
-                        plan.conflicts.iter_mut().for_each(|c| c.keep = side);
-                    }
-                }
-            });
-            let mut last = String::new();
-            for c in &mut plan.conflicts {
-                if c.file != last {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(readable(titles, &c.file)).color(theme::TEXT).strong()).on_hover_text(&c.file);
-                    last = c.file.clone();
-                }
-                egui::Frame::new().fill(theme::BG_INPUT).corner_radius(4.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    text(ui, &c.what, theme::TEXT);
-                    if !c.game.is_empty() {
-                        ui.label(theme::faint_label(format!("Game: {}", value(c.field.as_deref(), &c.game))));
-                    }
-                    ui.radio_value(&mut c.keep, Side::Mine, format!("Mine: {}", value(c.field.as_deref(), &c.mine)));
-                    ui.radio_value(&mut c.keep, Side::Theirs, format!("Theirs: {}", value(c.field.as_deref(), &c.theirs)));
-                });
-            }
-        });
-        ui.add_space(8.0);
-        add = ui.add_enabled(!plan.files.is_empty(), theme::filled_button("Add to my mod", theme::ACCENT)).on_hover_text("The files it changes are kept in build/mod_backup").clicked();
+        act = merge_view::show(ui, plan, &c.titles, &mut c.merge, readable.as_ref(), &root);
     });
-    if !open {
+    if act == Some(merge_view::Act::Cancel) || (!open && (app.changes.plan.is_none() || app.changes.merge.may_leave())) {
         app.changes.adding = false;
         app.changes.plan = None;
+        app.changes.merge = MergeView::default();
+        merge_view::clean(&app.dirs.root);
     }
     if save {
         app.save_all();
     }
-    if add {
+    if act == Some(merge_view::Act::Add) {
         app.add_planned_mod();
     }
 }

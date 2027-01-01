@@ -601,6 +601,7 @@ fn run(items: Vec<String>) -> Result<(), String> {
                 mod_dir.as_deref(),
                 save.as_deref(),
                 &gpu,
+                false,
                 &|l| println!("{l}"),
             )?;
             println!("Azahar launched (pid {pid})");

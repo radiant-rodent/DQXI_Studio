@@ -138,6 +138,58 @@ fn words(code: &[u8], from: usize, to: usize) -> BTreeMap<u32, (String, String)>
     }).collect()
 }
 
+/// The functions of the game, to show single instructions of them.
+pub struct Places(Vec<Func>);
+
+impl Places {
+    pub fn load(root: &Path) -> Places {
+        let mut all: Vec<Func> = gv::functions(root)
+            .into_iter()
+            .map(|f| Func { address: f.address, size: f.size.max(4) as usize, name: f.name, mode: f.mode, new: false, instead_of: None })
+            .collect();
+        all.sort_by_key(|f| f.address);
+        Places(all)
+    }
+
+    /// The function at this address.
+    pub fn at(&self, address: u32) -> Option<usize> {
+        let i = self.0.partition_point(|f| f.address <= address).checked_sub(1)?;
+        (address < self.0[i].address + self.0[i].size as u32).then_some(i)
+    }
+
+    pub fn name(&self, i: usize) -> &str {
+        &self.0[i].name
+    }
+
+    /// First address, size and whether the instructions are short, in order.
+    pub(crate) fn all(&self) -> impl Iterator<Item = (u32, u32, bool)> + '_ {
+        self.0.iter().map(|f| (f.address, f.size as u32, f.mode == "thumb"))
+    }
+
+    /// First address and size.
+    pub fn place(&self, i: usize) -> (u32, u32) {
+        (self.0[i].address, self.0[i].size as u32)
+    }
+
+    pub fn is_thumb(&self, i: usize) -> bool {
+        self.0[i].mode == "thumb"
+    }
+
+    /// Address of a word -> what it says, for a function, or for `from..to` (positions in the code) outside of one.
+    pub fn text(&self, code: &[u8], function: Option<usize>, from: usize, to: usize) -> BTreeMap<u32, String> {
+        let list = match function.map(|i| &self.0[i]) {
+            Some(f) => gv::disasm_range(code, f.address, f.size, &f.mode).map(|l| by_address(l, &self.0, f.address)).unwrap_or_default(),
+            None => words(code, from.min(code.len()), to.min(code.len())),
+        };
+        let mut out: BTreeMap<u32, String> = BTreeMap::new();
+        for (at, (_, text)) in list {
+            // two short instructions fit into one word
+            out.entry(at & !3).and_modify(|t| *t = format!("{t}; {text}")).or_insert(text);
+        }
+        out
+    }
+}
+
 /// Code does not move when it is changed, so lines belong together by their address.
 fn compare(name: String, place: (u32, usize), was: BTreeMap<u32, (String, String)>, now: BTreeMap<u32, (String, String)>) -> Diff {
     let mut all: Vec<u32> = was.keys().chain(now.keys()).copied().collect();

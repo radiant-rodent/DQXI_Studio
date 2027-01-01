@@ -270,9 +270,13 @@ impl<'a> AppWindow<'a> {
     fn show_modal<R>(self, ctx: &egui::Context, close: &mut bool, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
         let screen = ctx.content_rect();
         let max = screen.size() - Vec2::new(48.0, 48.0);
-        let w = self.size.x.min(max.x);
         let auto_height = self.auto_height;
-        let h = self.size.y.min(max.y);
+        let sized = self.resizable && !auto_height;
+        let size_id = self.id.with("size");
+        // what the user made of it
+        let size = ctx.data(|d| d.get_temp::<Vec2>(size_id)).filter(|_| sized).unwrap_or(self.size);
+        let size = size.max(self.min_size).min(max);
+        let (w, h) = (size.x, size.y);
         let title = self.title;
         let subtitle = self.subtitle;
         let header = self.header;
@@ -301,11 +305,51 @@ impl<'a> AppWindow<'a> {
                     content_ui(ui, add_contents)
                 }
             });
+        if sized {
+            let (rect, layer) = (resp.response.rect, resp.response.layer_id);
+            if let Some(new) = modal_edges(ctx, self.id, layer, rect, size) {
+                ctx.data_mut(|d| d.insert_temp(size_id, new.max(self.min_size).min(max)));
+            }
+        }
         if self.dismiss_outside && resp.backdrop_response.clicked() {
             *close = true;
         }
         Some(resp.inner)
     }
+}
+
+/// The edges and corners of a modal that can be dragged, and the size that gives. It stays in the middle, so both sides
+/// move; the mouse stays on the edge it took.
+fn modal_edges(ctx: &egui::Context, id: Id, layer: egui::LayerId, rect: Rect, size: Vec2) -> Option<Vec2> {
+    const GRAB: f32 = 6.0;
+    let mut ui = egui::Ui::new(ctx.clone(), id.with("edges"), egui::UiBuilder::new().layer_id(layer).max_rect(rect));
+    ui.set_clip_rect(rect.expand(GRAB));
+    let mut new = None;
+    for (k, [x, y]) in [[-1.0f32, 0.0f32], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0], [-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]].into_iter().enumerate() {
+        let corner = x != 0.0 && y != 0.0;
+        let half = if corner { Vec2::splat(GRAB * 1.5) } else { Vec2::new(if x != 0.0 { GRAB / 2.0 } else { rect.width() / 2.0 - GRAB * 2.0 }, if y != 0.0 { GRAB / 2.0 } else { rect.height() / 2.0 - GRAB * 2.0 }) };
+        let at = rect.center() + Vec2::new(x * rect.width() / 2.0, y * rect.height() / 2.0);
+        let r = ui.interact(Rect::from_center_size(at, half * 2.0), id.with(("edge", k)), egui::Sense::drag());
+        let cursor = match (corner, x != 0.0, x == y) {
+            (true, _, true) => egui::CursorIcon::ResizeNwSe,
+            (true, ..) => egui::CursorIcon::ResizeNeSw,
+            (_, true, _) => egui::CursorIcon::ResizeHorizontal,
+            _ => egui::CursorIcon::ResizeVertical,
+        };
+        if r.hovered() || r.dragged() {
+            ctx.set_cursor_icon(cursor);
+        }
+        if r.dragged() && let Some(p) = r.interact_pointer_pos() {
+            // the middle of the screen: the window itself is a frame late
+            let to = (p - ctx.content_rect().center()).abs() * 2.0;
+            new = Some(Vec2::new(if x != 0.0 { to.x } else { size.x }, if y != 0.0 { to.y } else { size.y }));
+        }
+    }
+    let end = rect.max - Vec2::splat(4.0);
+    for d in [4.0, 8.0, 12.0] {
+        ui.painter().line_segment([end - Vec2::new(d, 0.0), end - Vec2::new(0.0, d)], egui::Stroke::new(1.0, theme::TEXT_FAINT));
+    }
+    new
 }
 
 /// The window/popover/modal frame: panel fill, light hairline, soft shadow.

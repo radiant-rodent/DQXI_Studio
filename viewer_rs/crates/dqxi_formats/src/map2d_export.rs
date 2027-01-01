@@ -1164,6 +1164,15 @@ pub fn export(root: &Path, log: &dyn Fn(String)) -> R<()> {
     Ok(())
 }
 
+/// `scene2d.json` of a level of the project after its files changed.
+pub(crate) fn refresh_level(root: &Path, level: &str) -> R<()> {
+    let p = Paths::new(root);
+    let path = p.scenes.join(level).join("scene2d.json");
+    let mut doc = load_file(&path)?;
+    doc.set("objects", Py::List(objects(&p, &tables(&p)?, level)?)).set("collision", Py::List(collision(&p, level)));
+    write_text(&path, &dumps_with_indent(&doc, 1)).map_err(|e| e.to_string())
+}
+
 /// `map2d.py only2d`: levels with a real level2d but no 3D room of their own or through `level_map` +0x10.
 pub fn only2d(root: &Path) -> R<String> {
     let p = Paths::new(root);

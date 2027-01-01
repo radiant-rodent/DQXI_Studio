@@ -53,6 +53,8 @@ pub struct Settings {
     /// `vulkan`, `opengl` or `software`; Vulkan is fastest but has known
     /// Azahar-side bugs in this game, so OpenGL is offered as a fallback.
     pub gpu: String,
+    /// Play on an Old 3DS or 2DS, which has no C-stick, ZL and ZR.
+    pub old_3ds: bool,
     /// Also run the slow whole-tree asset validators (~85 s on this machine).
     pub deep_assets: bool,
     /// Play always starts at the title screen instead of in the open level.
@@ -73,6 +75,7 @@ impl Default for Settings {
             save: String::new(),
             seconds: 120.0,
             gpu: "opengl".into(), // Vulkan crashes Azahar at boot on some drivers
+            old_3ds: false,
             deep_assets: false,
             no_rom: false,
             title: false,
@@ -852,7 +855,7 @@ impl PlaytestPanel {
                 ui.label(theme::dock_title("Build & Emulator Log"));
                 if !busy {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if crate::ui::widgets::button(ui, crate::ui::widgets::BtnKind::Secondary, "Copy", Some(crate::ui::icons::Icon::Copy), None, false, true, true).clicked() {
+                        if crate::ui::widgets::button(ui, crate::ui::widgets::BtnKind::Secondary, "Copy all", Some(crate::ui::icons::Icon::Copy), None, false, true, true).clicked() {
                             ui.ctx().copy_text(self.log.join("\n"));
                         }
                     });
@@ -877,9 +880,9 @@ impl PlaytestPanel {
                         .show(ui, |ui| {
                             if self.log.is_empty() {
                                 ui.label(theme::faint_label("(nothing yet)"));
-                            }
-                            for line in self.log.iter().rev().take(600).rev() {
-                                ui.vertical(|ui| ui.label(egui::RichText::new(line).monospace().size(11.5).color(log_color(line))));
+                            } else {
+                                let lines: Vec<(String, egui::Color32)> = self.log.iter().skip(self.log.len().saturating_sub(crate::ui::log_view::LAST)).map(|l| (l.clone(), log_color(l))).collect();
+                                crate::ui::log_view::show(ui, "playtest_log_text", egui::FontId::monospace(11.5), &lines);
                             }
                         });
                 });
@@ -1122,6 +1125,20 @@ impl PlaytestPanel {
                             })
                             .response
                             .on_hover_text("Use OpenGL if Vulkan crashes or glitches in battles/shops.");
+                        ui.end_row();
+
+                        ui.label(theme::dim_label("Console"));
+                        let console = |old: bool| if old { "Old 3DS or 2DS" } else { "New 3DS" };
+                        egui::ComboBox::from_id_salt("playtest_console")
+                            .selected_text(console(self.settings.old_3ds))
+                            .width(280.0)
+                            .show_ui(ui, |ui| {
+                                for old in [false, true] {
+                                    ui.selectable_value(&mut self.settings.old_3ds, old, console(old));
+                                }
+                            })
+                            .response
+                            .on_hover_text("Only the New 3DS has the C-stick and the ZL and ZR buttons, which some mods use. On the keyboard they are I, J, K, L and 1, 2, unless you changed them in the emulator.");
                         ui.end_row();
 
                         ui.label(theme::dim_label("Boot timeout"));
@@ -1462,6 +1479,7 @@ fn run_export_job(root: PathBuf, mod_dir: PathBuf, settings: Settings, target: S
             Some(&out.join("luma")),
             save.as_deref(),
             &settings.gpu,
+            settings.old_3ds,
             &|line| {
                 let _ = tx.send(JobMsg::Line(line));
             },
@@ -1541,7 +1559,7 @@ fn play_here(root: &Path, rom: &Path, export: &Path, settings: &Settings, here: 
     let ready = start_here::prepare(root, Some(export), &here.spot, &save)?;
     let mut rpc = emu::Rpc::new(Duration::from_secs(1), 1)?;
     let other = rpc.process_list().is_ok_and(|l| !l.is_empty());
-    let mut game = dqxi_formats::azahar::start_project_azahar(root, rom, Some(&ready.dir), Some(start_here::NAME), &settings.gpu, log)?;
+    let mut game = dqxi_formats::azahar::start_project_azahar(root, rom, Some(&ready.dir), Some(start_here::NAME), &settings.gpu, settings.old_3ds, log)?;
     let by_hand = |why: &str| Ok(format!("The game is starting. {why}: choose Continue and the first save to get to {}.", here.label));
     if other {
         return by_hand("Another emulator is open, so the keys are yours to press");
@@ -1709,11 +1727,11 @@ fn validate_workspace_dir(root: &Path, mod_dir: &Path, settings: &Settings, tx: 
     collect_files(&romfs, &mut files);
     files.sort();
     if files.is_empty() {
-        add(
-            CheckLevel::Warn,
-            "romfs overrides",
-            "none; the export is the retail game".into(),
-        );
+        if mod_dir.join("code/code.bin").is_file() {
+            add(CheckLevel::Ok, "romfs overrides", "none; the mod changes only the game's code".into());
+        } else {
+            add(CheckLevel::Warn, "romfs overrides", "none; the export is the retail game".into());
+        }
     }
     let mut pack_files: Vec<PathBuf> = Vec::new();
     let mut changed = 0usize;
@@ -1811,12 +1829,16 @@ fn validate_workspace_dir(root: &Path, mod_dir: &Path, settings: &Settings, tx: 
             if o.code == 0 {
                 add(CheckLevel::Ok, "ARMv6K/VFPv2", last_line(&combined));
             } else if o.code == 1 {
+                let places = forbidden(root, &combined);
+                let more = places.len().saturating_sub(5);
                 add(
                     CheckLevel::Error,
                     "ARMv6K/VFPv2",
                     format!(
-                        "{} \u{2014} a real 3DS/2DS would fault (Azahar would not)",
-                        last_line(&combined)
+                        "the changed code has {} instruction(s) that a real 3DS/2DS cannot run (Azahar can): {}{}",
+                        places.len(),
+                        places.iter().take(5).cloned().collect::<Vec<_>>().join("; "),
+                        if more > 0 { format!(" and {more} more") } else { String::new() }
                     ),
                 );
             } else {
@@ -2034,6 +2056,19 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// "0x006F3220 movt (ARMv6T2) in Gfx_Draw" for each instruction that `check_armv6k` refuses.
+fn forbidden(root: &Path, report: &str) -> Vec<String> {
+    let functions = dqxi_formats::mod_diff::Places::load(root);
+    let one = |l: &str| {
+        let mut words = l.strip_suffix("(FORBIDDEN)")?.split_whitespace();
+        let (at, _word) = (words.next()?, words.next()?);
+        let what = words.collect::<Vec<_>>().join(" ");
+        let function = u32::from_str_radix(at.trim_start_matches("0x"), 16).ok().and_then(|a| functions.at(a));
+        Some(format!("{at} {what}{}", function.map_or(String::new(), |f| format!(" in {}", functions.name(f)))))
+    };
+    report.lines().filter_map(|l| one(l.trim())).collect()
+}
+
 fn last_line(text: &str) -> String {
     text.lines()
         .rev()
@@ -2062,6 +2097,17 @@ fn log_color(line: &str) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_instruction_is_named() {
+        let root = std::env::temp_dir().join(format!("dqxi_forbidden_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("decomp/ghidra")).unwrap();
+        std::fs::write(root.join("decomp/ghidra/functions_merged.jsonl"), "{\"address\": \"0x00100000\", \"size\": 32, \"name\": \"First\", \"mode\": \"arm\"}\n").unwrap();
+        let got = forbidden(&root, "check\n  0x00100008  43480000  movt (ARMv6T2)  (FORBIDDEN)\n  0x0010000C  43480000  literal pool (data)  (data, skipped)\n");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(got, ["0x00100008 movt (ARMv6T2) in First"]);
+    }
+
 
     fn scratch(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

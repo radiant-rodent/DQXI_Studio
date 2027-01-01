@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime};
 
+use dqxi_formats::merge_code::is_replaced;
 use dqxi_formats::{codebin, code_edit, game_version};
 
 use crate::engine::{Engine, Look};
@@ -21,6 +22,10 @@ pub enum Which {
     Before,
     /// with the mod
     Now,
+    /// the mod that is being added, alone
+    Theirs,
+    /// both mods, with what was chosen so far
+    Merged,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +60,8 @@ pub fn code_path(root: &Path, which: Which) -> PathBuf {
     match which {
         Which::Game => game_version::retail_code_path(root),
         Which::Now if own.is_file() => own,
+        Which::Theirs => root.join("build/merge/theirs.bin"),
+        Which::Merged => root.join("build/merge/merged.bin"),
         _ => codebin::version_code_path(root),
     }
 }
@@ -155,6 +162,11 @@ impl Project {
     }
 
     pub fn text(&self, which: Which, at: u32) -> Text {
+        self.text_of(which, at, false)
+    }
+
+    /// `foreign`: the program has something else there than the game.
+    fn text_of(&self, which: Which, at: u32, foreign: bool) -> Text {
         let raw = match self.raw(which, at) {
             Text::Ready(t) => t,
             other => return other,
@@ -162,7 +174,7 @@ impl Project {
         let Some(names) = self.names.get() else { return Text::Working(Instant::now()) };
         // the names of the variables belong to the text of the untouched game
         let mut game = None;
-        if which != Which::Game && names.locals.get(&at).is_some_and(|l| l.text != text_hash(&raw)) {
+        if which != Which::Game && !foreign && names.locals.get(&at).is_some_and(|l| l.text != text_hash(&raw)) {
             match self.raw(Which::Game, at) {
                 Text::Ready(t) => game = Some(t),
                 Text::Working(t) => return Text::Working(t),
@@ -170,15 +182,50 @@ impl Project {
             }
         }
         match self.engine(which) {
-            Ok(e) => Text::Ready(readable::write(names, &Source { at, text: &raw, retail: game.as_deref(), code: e.code() }).into()),
+            Ok(e) => Text::Ready(readable::write(names, &Source { at, text: &raw, retail: game.as_deref(), code: e.code(), foreign }).into()),
             Err(e) => Text::Failed(e),
         }
     }
 
+    /// Every function that has one of these addresses in it, one after the other. A mod can put several into the place
+    /// of one.
+    pub fn around(&self, which: Which, addresses: &[u32]) -> Result<String, String> {
+        const MOST: usize = 12;
+        let engine = self.engine(which)?;
+        let funcs = engine.funcs();
+        let game = self.engine(Which::Before)?;
+        let inside = |list: &[Func], a: u32| list.partition_point(|f| f.address <= a).checked_sub(1).filter(|i| a < list[*i].address + list[*i].size);
+        let of = |a: &u32| {
+            // a jump into the middle of a function looks like a new one there; it still is the same function while
+            // it begins as before. Otherwise a mod uses its space for something else
+            let old = inside(game.funcs(), *a).map(|i| game.funcs()[i].address);
+            let old = old.filter(|o| program::word(game.code(), *o) == program::word(engine.code(), *o));
+            old.and_then(|o| funcs.binary_search_by_key(&o, |f| f.address).ok()).or_else(|| inside(funcs, *a))
+        };
+        let mut found: Vec<usize> = addresses.iter().filter_map(of).collect();
+        found.sort_unstable();
+        found.dedup();
+        if found.is_empty() {
+            return Err("there is no function here, only data".into());
+        }
+        let texts: Vec<String> = found.iter().take(MOST).map(|i| {
+            let at = funcs[*i].address;
+            let old = inside(game.funcs(), at).map(|i| &game.funcs()[i]);
+            let foreign = old.is_none_or(|f| is_replaced(game.code(), engine.code(), f.address, f.size));
+            self.wait_for(which, at, foreign).map_or_else(|e| format!("// {at:08X}: no C ({e})\n"), |t| t.trim_end().to_string() + "\n")
+        }).collect();
+        let more = if found.len() > MOST { format!("\n// and {} more functions\n", found.len() - MOST) } else { String::new() };
+        Ok(texts.join("\n") + &more)
+    }
+
     pub fn wait(&self, which: Which, at: u32) -> Result<Arc<str>, String> {
+        self.wait_for(which, at, false)
+    }
+
+    fn wait_for(&self, which: Which, at: u32, foreign: bool) -> Result<Arc<str>, String> {
         self.names.wait();
         loop {
-            match self.text(which, at) {
+            match self.text_of(which, at, foreign) {
                 Text::Ready(t) => return Ok(t),
                 Text::Failed(e) => return Err(e),
                 Text::Working(_) => std::thread::sleep(std::time::Duration::from_millis(5)),

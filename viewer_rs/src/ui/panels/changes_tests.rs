@@ -90,9 +90,23 @@ fn a_shared_mod_is_added_to_another() {
     mine.work();
     let plan = mine.app.changes.plan.as_mut().unwrap_or_else(|| panic!("{}", mine.app.changes.error));
     assert_eq!(plan.name, "Their mod: 1");
-    let c = plan.conflicts.iter_mut().find(|c| c.what.ends_with("position x")).unwrap();
-    assert!(c.mine.starts_with("50") && c.theirs.starts_with("100"), "{c:?}");
-    c.keep = Side::Theirs;
+    let c = plan.line("position x").unwrap();
+    assert!(c.clash && c.keep.is_none() && c.mine.as_ref().unwrap().starts_with("50") && c.theirs.as_ref().unwrap().starts_with("100"), "{c:?}");
+    // a choice can be taken back and made again, and the window asks before it loses one
+    let mut view = crate::ui::merge_view::MergeView::default();
+    view.remember(plan);
+    assert!(view.may_leave());
+    let (c, mut view) = (plan.line("position x").unwrap(), crate::ui::merge_view::MergeView::default());
+    c.keep = None;
+    view.remember(plan);
+    plan.line("position x").unwrap().choose(Side::Theirs);
+    view.remember(plan);
+    assert!(!view.may_leave() && view.may_leave(), "the second time it was meant");
+    view.step(plan, true);
+    assert_eq!(plan.line("position x").unwrap().keep, None);
+    view.step(plan, true);
+    view.step(plan, false);
+    assert_eq!(plan.line("position x").unwrap().keep, Some(Side::Theirs));
     let waits = (mine.app.saving(), mine.app.unsaved(), mine.app.panels.editor.only_drafts());
     mine.app.add_planned_mod();
     mine.work();
@@ -162,7 +176,7 @@ fn my_changes_names_the_level() {
 
 #[test]
 fn changed_code_is_shown_line_by_line() {
-    use crate::ui::change_words::{self, STORY};
+    use crate::ui::change_words::{self, PROGRAM};
     use crate::ui::code_changes::Of;
     use dqxi_formats::{codebin::BASE, game_version, mod_diff::{Mark, Row}};
     let Some(mut r) = Run::new("code_changes") else { return };
@@ -180,9 +194,10 @@ fn changed_code_is_shown_line_by_line() {
     }
     r.app.show_changes();
     r.work();
-    let card = r.app.changes.cards.iter().find(|c| c.group == STORY).unwrap_or_else(|| panic!("{:?} {}", r.app.changes.cards, r.app.changes.error));
-    assert_eq!(card.lines.iter().map(|l| (l.what.as_str(), l.code.clone())).collect::<Vec<_>>(), [("Function Second", Some(Of::Program(Some(BASE + 48))))]);
-    assert_eq!(change_words::counted(&r.app.changes.cards), "1 text or script");
+    let card = r.app.changes.cards.iter().find(|c| c.group == PROGRAM).unwrap_or_else(|| panic!("{:?} {}", r.app.changes.cards, r.app.changes.error));
+    assert_eq!(card.lines.iter().map(|l| (l.what.as_str(), l.code.clone())).collect::<Vec<_>>(), [("Second", Some(Of::Program(Some(BASE + 48))))]);
+    assert_eq!(card.lines[0].much, "1 of 8 instructions");
+    assert_eq!(change_words::counted(&r.app.changes.cards), "1 place in the game's code");
 
     let of = card.lines[0].code.clone().unwrap();
     r.app.changes.code.show(&root, of);

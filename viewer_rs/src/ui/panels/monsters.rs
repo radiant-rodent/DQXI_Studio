@@ -806,7 +806,7 @@ impl MonstersPanel {
                                 ui.horizontal(|ui| {
                                     ui.label(theme::faint_label(format!("{kind_lbl}:")));
                                     if let Some(d) = &info.drops[idx] {
-                                        draw_thumb(ui, drop_texs[idx].as_ref(), 20.0);
+                                        draw_item_thumb(ui, drop_texs[idx].as_ref(), 20.0, d.upg);
                                         ui.label(format!("{} #{}", d.label, d.row));
                                         ui.label(theme::faint_label(format!("\u{b7}  {}", d.rate)));
                                     } else {
@@ -911,14 +911,15 @@ impl MonstersPanel {
                 let item_id = field_by(battle, ikey).map(|f| int_val(battle, row, &f).clamp(0, 65535) as u16).unwrap_or(ITEM_NONE);
                 if item_id != ITEM_NONE {
                     let rate_idx = field_by(battle, rkey).map(|f| int_val(battle, row, &f).clamp(0, 7) as usize).unwrap_or(7);
-                    let (label, icon) = match self.drop_item(item_id) {
-                        Some(it) => (it.label.clone(), it.icon.clone()),
-                        None => (format!("Item #{item_id}"), String::new()),
+                    let (label, icon, upg) = match self.drop_item(item_id) {
+                        Some(it) => (it.label.clone(), it.icon.clone(), it.upg),
+                        None => (format!("Item #{item_id}"), String::new(), 0),
                     };
                     drops[slot_idx] = Some(InfoDrop {
                         row: item_id,
                         label,
                         icon,
+                        upg,
                         rate: DROP_RATE_LABELS[rate_idx],
                     });
                 }
@@ -3333,6 +3334,7 @@ fn drop_row_ui(ui: &mut egui::Ui, ctx: &egui::Context, root: &Path, panel: &mut 
     let Some(f_item) = f_item else { return };
 
     let cur_id = panel.battle.as_ref().map(|b| int_val(b, row, &f_item)).unwrap_or(ITEM_NONE as i64).clamp(0, 65535) as u16;
+    let upg = panel.drop_item(cur_id).map_or(0, |it| it.upg);
     let item_meta = panel.drop_item(cur_id).map(|it| (it.label.clone(), it.icon.clone()));
     let (selected_text, icon_stem) = match item_meta {
         Some((lbl, icon)) => (lbl, icon),
@@ -3345,7 +3347,7 @@ fn drop_row_ui(ui: &mut egui::Ui, ctx: &egui::Context, root: &Path, panel: &mut 
     // Item icon + searchable item picker
     ui.horizontal(|ui| {
         let tex = panel.item_icon_tex(ctx, root, &icon_stem);
-        draw_thumb(ui, tex.as_ref(), 24.0);
+        draw_item_thumb(ui, tex.as_ref(), 24.0, upg);
 
         let mut search = if is_rare {
             panel.drop_rare_search.clone()
@@ -3400,7 +3402,7 @@ fn drop_row_ui(ui: &mut egui::Ui, ctx: &egui::Context, root: &Path, panel: &mut 
                         let it = panel.drop_items[hits[idx]].clone();
                         let row_tex = panel.item_icon_tex(ctx, root, &it.icon);
                         ui.horizontal(|ui| {
-                            draw_thumb(ui, row_tex.as_ref(), 18.0);
+                            draw_item_thumb(ui, row_tex.as_ref(), 18.0, it.upg);
                             if ui.selectable_label(cur_id == it.row, &it.label).on_hover_text(format!("Item #{}", it.row)).clicked() {
                                 chosen_item = Some(it.row);
                                 ui.close();
@@ -4555,6 +4557,7 @@ struct InfoDrop {
     row: u16,
     label: String,
     icon: String,
+    upg: u8,
     rate: &'static str,
 }
 
@@ -4643,6 +4646,14 @@ fn draw_thumb_in(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32
 
 pub fn draw_thumb(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32) {
     draw_thumb_in(ui, tex, size, egui::Sense::hover());
+}
+
+/// An item's picture with its "+1" to "+3".
+fn draw_item_thumb(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32, upgrade: u8) {
+    let r = draw_thumb_in(ui, tex, size, egui::Sense::hover());
+    if tex.is_some() {
+        crate::ui::widgets::upgrade_badge(ui, r.rect, upgrade.into());
+    }
 }
 
 pub fn draw_thumb_clickable(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32) -> egui::Response {

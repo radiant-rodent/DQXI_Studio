@@ -1,5 +1,5 @@
 //! Debug builds only: pictures of the app without showing it. `DQXI_SHOTS=<folder>` starts the window off the screen and
-//! without focus, goes through `DQXI_SHOT_STEPS` (`now;close;changes;code[=<address>];script=<pack>/<part>;share;add=<mod>;save;open=<level>;select=<n>;2d;page=<name>;shop=<row>/<act>;keeper;keeper=go;lines;item=<row>;sell=<item>;own;board=<who>/<tile|levels>;skillpick;skilltest;skillfight;skillmoment;levels=<who>;newrecipe[=book];newmonster[=delete];importmodel=<file>;backdrops=<filter>;newquest;newtitle;newitem;newlevel[=over];menu=<id>;play;tap=<x>/<y>;type=<text>;wheel=<x>/<y>/<dy>`; the last three are real mouse and keyboard events, `tap=<x>/<y>/now` does not wait for the work to end, and what stands behind a `|` is for the app the folder window starts), saves a picture after each and
+//! without focus, goes through `DQXI_SHOT_STEPS` (`now;close;changes;code[=<address>];script=<pack>/<part>;share;add=<mod>;pieces;save;open=<level>;select=<n>;2d;page=<name>;shop=<row>/<act>;keeper;keeper=go;lines;item=<row>;sell=<item>;own;board=<who>/<tile|levels>;skillpick;skilltest;skillfight;skillmoment;levels=<who>;newrecipe[=book];newmonster[=delete];importmodel=<file>;backdrops=<filter>;newquest;newtitle;newitem;newlevel[=over];menu=<id>;play;tap=<x>/<y>;type=<text>;drag=<x>/<y>/<x>/<y>;key=<with Ctrl>;wheel=<x>/<y>/<dy>`; the last five are real mouse and keyboard events, `tap=<x>/<y>/now` does not wait for the work to end, and what stands behind a `|` is for the app the folder window starts), saves a picture after each and
 //! quits.
 
 use dqxi_formats::paths::Shown;
@@ -80,6 +80,21 @@ impl Shots {
                         vec![egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Default::default() }],
                     ]);
                 }
+                // "drag=<x>/<y>/<x>/<y>"
+                ("drag", at) => {
+                    let (from, to) = (point(at), point(at.splitn(3, '/').nth(2).unwrap_or("")));
+                    let press = |pos, pressed| vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }];
+                    self.input.extend([vec![egui::Event::PointerMoved(from)], vec![], press(from, true)]);
+                    self.input.extend((1..=6).map(|k| vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 6.0))]));
+                    self.input.extend([vec![], press(to, false)]);
+                }
+                // with Ctrl: "key=Z"
+                ("key", name) => {
+                    if let Some(key) = egui::Key::from_name(name) {
+                        let press = |pressed| vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND }];
+                        self.input.extend([press(true), press(false)]);
+                    }
+                }
                 // in place of what the field holds
                 ("type", text) => {
                     let all = |pressed| egui::Event::Key { key: egui::Key::A, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::COMMAND };
@@ -119,11 +134,12 @@ pub fn hand_on(cmd: &mut std::process::Command) {
 
 pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
     let Some(mut s) = app.shots.take() else { return };
-    let busy = if app.setup.open { app.setup.busy() } else { !app.booted() || app.changes.busy() || app.changes.code.busy() || app.changes.code.making_c() || app.panels.code.finding() || app.panels.code.prepare.running() || app.saving() || app.projects.making() || app.panels.editor.opening() || app.making_shopkeeper() || app.panels.playtest.running() };
+    let busy = if app.setup.open { app.setup.busy() } else { !app.booted() || app.changes.busy() || app.changes.code.busy() || app.changes.code.making_c() || app.changes.merge.making_c() || app.panels.code.finding() || app.panels.code.prepare.running() || app.saving() || app.projects.making() || app.panels.editor.opening() || app.making_shopkeeper() || app.panels.playtest.running() };
     if let Some(step) = s.advance(ctx, busy) {
-        let real_input = ["tap=", "type=", "wheel="].iter().any(|s| step.starts_with(s));
+        let real_input = ["tap=", "type=", "wheel=", "drag=", "key=", "pieces"].iter().any(|s| step.starts_with(s));
         app.changes.close_windows(step != "now" && !real_input);
         match step.split_once('=').unwrap_or((&step, "")) {
+            ("pieces", _) => app.changes.merge.details = true,
             ("changes", search) => {
                 app.show_changes();
                 app.changes.search = search.to_string();

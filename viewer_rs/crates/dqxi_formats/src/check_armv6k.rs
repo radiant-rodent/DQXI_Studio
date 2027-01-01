@@ -53,7 +53,7 @@ struct JsonOutput<'a> {
     patched: &'a str,
 }
 
-/// Guest addresses that a PC-relative `ldr` loads from (ARM literal pools).
+/// Guest addresses that a PC-relative `ldr` or `vldr` loads from (ARM literal pools).
 pub fn literal_words(code: &[u8]) -> HashSet<u32> {
     let mut out = HashSet::new();
     let end = code.len().min((TEXT_END - BASE) as usize);
@@ -70,6 +70,13 @@ pub fn literal_words(code: &[u8]) -> HashSet<u32> {
                     out.insert(addr as u32);
                 }
             }
+        }
+        // vldr s0/d0, [pc, #n]: a decimal number, and 200.0 reads like a movt
+        if (w & 0x0F3F_0E00) == 0x0D1F_0A00 && (w >> 28) != 0xF {
+            let imm = ((w & 0xFF) * 4) as i64;
+            let addr = BASE as i64 + off as i64 + 8 + if (w & 0x0080_0000) != 0 { imm } else { -imm };
+            let words = if (w & 0x100) != 0 { 2 } else { 1 };
+            out.extend((0..words).filter_map(|i| u32::try_from(addr + i * 4).ok()));
         }
         off += 4;
     }
@@ -253,6 +260,23 @@ mod tests {
         assert!(!r.hits[0].data);
         assert_eq!(r.hits[1].address, 0x10000C);
         assert!(r.hits[1].data);
+    }
+
+    /// 200.0 and -200.0 next to the code that loads them are no movt.
+    #[test]
+    fn decimal_numbers_are_no_instructions() {
+        let orig = vec![0u8; 32];
+        let mut patched = orig.clone();
+        let mut put = |at: usize, w: u32| patched[at..at + 4].copy_from_slice(&w.to_le_bytes());
+        put(0, 0xED9F_0A02); // vldr s0, [pc, #8]
+        put(4, 0xEDDF_1A02); // vldr s3, [pc, #8]
+        put(16, 200f32.to_bits());
+        put(20, (-200f32).to_bits());
+        assert!(check_code(&orig, &patched, false).unwrap().ok);
+        // the same word that nothing loads is still refused
+        patched[24..28].copy_from_slice(&200f32.to_bits().to_le_bytes());
+        let r = check_code(&orig, &patched, false).unwrap();
+        assert_eq!(r.hits.iter().filter(|h| !h.data).map(|h| h.address).collect::<Vec<_>>(), [BASE + 24]);
     }
 
     #[test]

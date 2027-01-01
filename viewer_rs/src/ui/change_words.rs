@@ -7,13 +7,14 @@ use std::path::Path;
 
 use dqxi_formats::change_rows::{self, Names, Row, Value};
 use dqxi_formats::edits::{self, Edit, Loaded};
+use dqxi_formats::merge_code::{self, CodePart};
 use dqxi_formats::table::Schemas;
 
 use crate::ui::code_changes::Of;
 use crate::ui::panels::level_kind::readable_level;
 
 /// Kinds of things, in the order they are listed.
-pub const GROUPS: [(&str, &str); 9] = [
+pub const GROUPS: [(&str, &str); 10] = [
     ("Levels", "level"),
     ("Monsters", "monster"),
     ("Monster groups and battles", "group"),
@@ -21,7 +22,8 @@ pub const GROUPS: [(&str, &str); 9] = [
     ("Characters", "character"),
     ("Chests and finds", "chest or find"),
     ("Quests, skills and other lists", "entry"),
-    ("Texts, stories and game code", "text or script"),
+    ("Texts and stories", "text or script"),
+    ("The game's code", "function"),
     ("Other pictures, models and sounds", "file"),
 ];
 const LEVELS: usize = 0;
@@ -32,7 +34,9 @@ const PEOPLE: usize = 4;
 const FINDS: usize = 5;
 const LISTS: usize = 6;
 pub const STORY: usize = 7;
-const FILES: usize = 8;
+/// every function is a line here
+pub const PROGRAM: usize = 8;
+const FILES: usize = 9;
 
 /// (index of the record, index of its edit or the whole record)
 pub type Source = (usize, Option<usize>);
@@ -46,6 +50,10 @@ pub struct Line {
     pub undo: Vec<Source>,
     /// it can be shown line by line
     pub code: Option<Of>,
+    /// what this is, in a sentence
+    pub about: String,
+    /// how much of it is different
+    pub much: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -69,6 +77,9 @@ impl Card {
         if self.group == BATTLES && self.lines.iter().any(|l| l.what.starts_with("Monster")) {
             return "Who appears, how many and how often".into();
         }
+        if self.group == PROGRAM {
+            return String::new();
+        }
         for l in &self.lines {
             if !names.contains(&l.what) {
                 names.push(l.what.clone());
@@ -88,7 +99,7 @@ impl Card {
 
     pub fn matches(&self, search: &str) -> bool {
         let has = |s: &str| s.to_lowercase().contains(search);
-        has(&self.name) || self.files.iter().any(|f| has(f)) || self.lines.iter().any(|l| has(&l.what) || l.was.as_deref().is_some_and(has) || l.now.as_deref().is_some_and(has))
+        has(&self.name) || self.files.iter().any(|f| has(f)) || self.lines.iter().any(|l| has(&l.what) || has(&l.about) || l.was.as_deref().is_some_and(has) || l.now.as_deref().is_some_and(has))
     }
 }
 
@@ -114,7 +125,7 @@ impl Words {
             names: schemas.as_ref().map(|s| change_rows::names(root, s)).unwrap_or_default(),
             schemas,
             areas: serde_json::from_value(json("maps/area_names.json")).unwrap_or_default(),
-            chests: json("maps/drop_row_users.json")["rows"].take(),
+            chests: dqxi_formats::editor_index::chest_users(root).map(Into::into).unwrap_or_default(),
             people: json("maps/npc_usage.json"),
             looks: json("maps/entity_models.json")["npc_tables"].take(),
             models: serde_json::from_value(json("models/model_names.json")).unwrap_or_default(),
@@ -568,22 +579,53 @@ impl Deck<'_> {
         }
     }
 
-    fn code(&mut self, i: usize) {
-        let list = self.list;
-        for (k, e) in list[i].record.edits.iter().enumerate() {
-            if e.range().is_some_and(|r| dqxi_formats::shop_talk::in_reader(r.start + dqxi_formats::codebin::BASE as usize)) {
-                self.say(LISTS, SHOP_LINES, i, "Lines of your own");
-                self.card(LISTS, SHOP_LINES, i).stuck = Some("Delete your own lines on the Shops page");
-                continue;
-            }
-            let what = e.what.as_deref().map_or("Data of the program".to_string(), |w| w.replacen("function ", "Function ", 1));
-            let code = Some(Of::Program(e.range().map(|r| r.start as u32 + dqxi_formats::codebin::BASE)));
-            self.put(STORY, "Game code", &[(i, Some(k))], Line { what, code, ..Default::default() });
+    fn code(&mut self, root: &Path, i: usize) {
+        let l = &self.list[i];
+        if l.record.edits.is_empty() {
+            return self.put(PROGRAM, "The whole program", &[(i, None)], Line { what: "Shows every difference".into(), code: Some(Of::Program(None)), ..Default::default() });
         }
-        if list[i].record.edits.is_empty() {
-            self.put(STORY, "Game code", &[(i, None)], Line { what: "The whole program".into(), code: Some(Of::Program(None)), ..Default::default() });
+        let shop = |k: usize| l.record.edits[k].range().is_some_and(|r| dqxi_formats::shop_talk::in_reader(r.start + dqxi_formats::codebin::BASE as usize));
+        if (0..l.record.edits.len()).any(shop) {
+            self.say(LISTS, SHOP_LINES, i, "Lines of your own");
+            self.card(LISTS, SHOP_LINES, i).stuck = Some("Delete your own lines on the Shops page");
+        }
+        let parts = match merge_code::parts(root, l) {
+            Ok(p) => p,
+            Err(e) => return self.put(PROGRAM, CHANGED, &[(i, None)], Line { what: "Shows every difference".into(), about: e, code: Some(Of::Program(None)), ..Default::default() }),
+        };
+        for p in parts.iter().filter(|p| !p.edits.iter().all(|k| shop(*k))) {
+            let sources: Vec<Source> = p.edits.iter().map(|k| (i, Some(*k))).collect();
+            let (card, line) = part(p);
+            self.put(PROGRAM, card, &sources, line);
         }
     }
+}
+
+const CHANGED: &str = "Functions of the game that work differently";
+const OWN: &str = "New code that the mod brings along";
+const VALUES: &str = "Values of the program";
+
+/// One function in words, and the card it belongs on.
+fn part(p: &CodePart) -> (&'static str, Line) {
+    let code = Some(Of::Program(Some(p.at)));
+    let n = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    if p.own {
+        let users = match &p.used_by[..] {
+            [] => "other code of the mod".to_string(),
+            [a] => a.clone(),
+            [all @ .., last] => format!("{} and {last}", all.join(", ")),
+        };
+        let about = if p.name.is_empty() { "It is behind the game's own code.".to_string() } else { format!("It uses the space of {}, a function the game has twice or does not need.", p.name) };
+        return (OWN, Line { what: format!("Used by {users}"), about, much: n(p.changed, "instruction"), code, ..Default::default() });
+    }
+    if p.name.is_empty() {
+        return (VALUES, Line { what: format!("At 0x{:08X}", p.at), much: n(p.changed, "value"), code, ..Default::default() });
+    }
+    let mut about = if p.about.is_empty() { "Nobody has written down yet what it does.".to_string() } else { p.about.clone() };
+    if p.leads {
+        about = format!("Goes on in the mod's own code. {about}");
+    }
+    (CHANGED, Line { what: p.name.clone(), about, much: format!("{} of {} instructions", p.changed, p.size.max(p.changed)), code, ..Default::default() })
 }
 
 /// The row of a text in a file that only holds texts: "row[12].0 text".
@@ -634,7 +676,7 @@ pub fn cards(root: &Path, list: &[Loaded]) -> Vec<Card> {
         let r = &l.record;
         let talks = r.part.as_deref().is_some_and(|p| p.ends_with("_ie.bxon")) && !r.edits.is_empty();
         if r.file == "code.bin" {
-            d.code(i);
+            d.code(root, i);
         } else if let Some(level) = edits::level_of(&r.file).map(str::to_string) {
             d.level(i, &level);
         } else if talks {
@@ -675,13 +717,15 @@ pub fn cards(root: &Path, list: &[Loaded]) -> Vec<Card> {
 pub fn counted(cards: &[Card]) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (g, (_, one)) in GROUPS.iter().enumerate() {
-        let n = cards.iter().filter(|c| c.group == g).count();
+        let of = cards.iter().filter(|c| c.group == g);
+        let n = if g == PROGRAM { of.map(|c| c.lines.len()).sum() } else { of.count() };
         let (one, many) = match *one {
             "entry" => ("other entry", "other entries".to_string()),
             "text or script" => ("text or script", "texts and scripts".into()),
             "group" => ("monster group", "monster groups".into()),
             "chest or find" => ("chest", "chests".into()),
             "file" => ("other file", "other files".into()),
+            "function" => ("place in the game's code", "places in the game's code".into()),
             o => (o, format!("{o}s")),
         };
         if n > 0 {
@@ -711,7 +755,7 @@ mod tests {
         for c in list {
             println!("[{}] {} -- {}{}", GROUPS[c.group].0, c.name, c.summary(), c.stuck.map_or(String::new(), |s| format!("  !! {s}")));
             for l in c.lines.iter().take(9) {
-                println!("      {} : {:?} -> {:?} {}", l.what, l.was, l.now, l.undo.len());
+                println!("      {} : {:?} -> {:?} {} | {} | {}", l.what, l.was, l.now, l.undo.len(), l.much, l.about);
             }
         }
     }

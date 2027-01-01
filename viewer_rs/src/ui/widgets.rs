@@ -288,7 +288,20 @@ pub fn btn_primary(ui: &mut egui::Ui, label: &str, icon: Option<Icon>, badge: Op
     button(ui, BtnKind::Primary, label, icon, badge, false, enabled, false)
 }
 
-/// The plain button of the app (replaces `ui.button`): secondary style, standard height.
+/// "+1" to "+3" in the corner of an item's picture. Forged items share the picture of the plain one.
+pub fn upgrade_badge(ui: &egui::Ui, icon: Rect, level: i64) {
+    if level <= 0 {
+        return;
+    }
+    let size = (icon.height() * 0.36).clamp(10.0, 22.0);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(format!("+{level}"), egui::FontId::proportional(size), egui::Color32::WHITE));
+    let at = icon.max - g.size() + egui::vec2(1.0, 2.0);
+    for d in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0], [1.0, -1.0]] {
+        ui.painter().galley_with_override_text_color(at + egui::vec2(d[0], d[1]), g.clone(), egui::Color32::from_black_alpha(230));
+    }
+    ui.painter().galley(at, g, egui::Color32::WHITE);
+}
+
 /// Opens a file with the program Windows uses for it. One that is not there: the closest folder above it.
 pub fn open_file(path: &std::path::Path) {
     show_path(there(path), false);
@@ -349,6 +362,7 @@ fn start(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }
 
+/// The plain button of the app (replaces `ui.button`): secondary style, standard height.
 pub fn btn(ui: &mut egui::Ui, label: &str) -> egui::Response {
     // inside a context or drop-down menu the entry stays a menu row
     if egui::containers::menu::is_in_menu(ui) {

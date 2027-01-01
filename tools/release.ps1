@@ -15,6 +15,8 @@ function Invoke-Program([scriptblock]$run) { $ErrorActionPreference = 'Continue'
 $repo = Split-Path $PSScriptRoot -Parent
 $rust = Join-Path $repo 'viewer_rs'
 if (-not $OutDir) { $OutDir = Join-Path $repo 'out\release' }
+# Defender does not find a file by a relative path
+$OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 function Stop-Release($why) { Write-Host "STOPPED: $why" -ForegroundColor Red; exit 1 }
 
 # --- version and notes

@@ -130,14 +130,38 @@ the game version is switched and updated in the main project. The drive has to u
 - **File > See my changes** lists what the mod changes by what it is: levels, monsters, items, characters, chests. Open an entry
   to see the old and the new values. **Show changes** opens changed game code and scripts line by line, before and after:
   functions as C or as assembly, scripts as readable source. **Play > Changes** has the same button for every file, and a function
-  the mod changes has **My changes** in Scripting > Engine Code. Undo takes back a value or the whole entry, and needs everything saved first. New table rows and single code changes can only be removed on their own pages.
+  the mod changes has **My changes** in Scripting > Engine Code. For the game's code it lists each changed function with what it does, how many instructions are different and, for code of the mod's own, what uses it; a click shows the code before and after. Undo takes back a value or the whole entry, and needs everything saved first. New table rows and single code changes can only be removed on their own pages.
 - The same list is kept as text in `mod/edits/`, one change per line, for version control. The packs in `mod/romfs/` stay the
   mod that is played and exported. When edit files change outside Studio (a Git pull, by hand) or a pack is gone, Studio
   asks: make the packs from the edit files, or keep the mod and write the edit files again.
 - Changes that cannot be named are listed as bytes. Files that cannot be compared are kept whole next to their `.json`; those
   hold game data, so do not publish them carelessly.
-- **File > Add someone else's mod** takes a .zip or folder: a package from Share, a `mod/` folder, or `luma/titles/<id>/`. It shows what is
-  new, asks "mine or theirs" for what both mods change, and writes after you agree.
+- **File > Add someone else's mod** takes a .zip, a `code.ips` or a folder; you can also drop it on the window. A folder can be a
+  package from Share, a `mod/` folder, `luma/titles/<id>/`, or an emulator's folder with `exefs/` or `romfs/`. It asks "keep mine" or "use theirs" where
+  both change the same thing and lists the rest, which you can untick. The code of a mod is one decision here, because half of it does not work.
+- **Keep both** is there for items and monsters: yours stays, and theirs becomes a new one ("Medicinal herb 2"). New items, monsters,
+  chests and levels of both mods are kept unless you choose otherwise. Theirs get the next free numbers, and shops, drops, chests,
+  exits, quests, recipes and battles of their mod follow. In scripts only level numbers are followed, and only where it is certain
+  that a number is a level. Where it is not, the window says so.
+- **Keep both** for code: when both mods put code of their own in the same place, theirs moves to a free place and everything that
+  leads to it is changed. The room comes from functions the game has twice. Code in the place where Luma writes moves too. When it
+  cannot be moved safely, "Choose piece by piece" says why. Test the game afterwards: two mods can still get in each other's way.
+  Add an updated version of that mod to a copy of your mod without the old one: Studio does not recognise code it has moved.
+- A shared mod with new levels needs their files. Packages made before 0.5.0 do not have them, so they have to be shared again.
+- **Choose piece by piece** in that window is for modders. The list on the left has every function and entry, those that both mods
+  change first. The table shows your mod, their mod and the result next to each other. The buttons above a block choose all of its
+  lines, the circle in front of a line only that one. Lines only one mod changes are kept, lines both change have to be decided.
+- In the code you can drag to select text (Shift+click extends, Ctrl+A takes all) and copy it with Ctrl+C. The buttons above the table
+  then count for the selected lines. **Edit** or a double click on the result lets you write the instructions yourself, one for
+  each line: code cannot move here, so the number of lines stays the same. Functions in Thumb code cannot be edited here.
+- Ctrl+Z and Ctrl+Y undo and redo every choice and edit. **Cancel import** leaves your mod as it was.
+- The same function is shown in C below the table, to read only: yours next to theirs, or the original next to the result. The edges
+  of the window and the line above the C can be dragged.
+- Mods often put code of their own where the game had another function. It is called after what uses it then
+  (`theirCode_Camera_Update`), and the game's name and description of that function are not shown for it.
+  When such code is left out but something still jumps to it, the window says so in red: the game would crash.
+- Two mods can also get in each other's way without changing the same line, for example when both use the same free memory.
+  Studio cannot see that, so test the game after adding a code mod.
 - **File > Share with other modders** writes `build/share/<name>.zip` with the edits instead of the game's packs.
 - Files that Undo or Add replace are kept in `build/mod_backup/<time>/`.
 - The Level Editor only shows object values from another mod. The window warns when a level has more; saving such a level

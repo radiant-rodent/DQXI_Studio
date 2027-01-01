@@ -10,6 +10,7 @@ use eframe::egui;
 
 use crate::app::ViewerApp;
 use crate::theme;
+use crate::ui::text_select::{List, Selection};
 use crate::ui::window::AppWindow;
 use crate::ui::{Lang, syntax, widgets};
 
@@ -57,7 +58,7 @@ pub fn in_c(project: &Project, at: u32, name: &str, new: bool) -> Result<Diff, S
 }
 
 /// `now` with its variables declared in the order `was` has them: the decompiler's order means nothing.
-fn same_order(was: &str, now: &str) -> String {
+pub(super) fn same_order(was: &str, now: &str) -> String {
     let part = |t: &str| {
         let from = t.find("\n{\n")? + 3;
         let mut to = from;
@@ -81,13 +82,13 @@ const AROUND: usize = 3;
 
 /// What stands in one row when before and after are next to each other: numbers of lines.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Pair {
+pub(super) enum Pair {
     Lines(Option<usize>, Option<usize>),
     Gap(usize),
 }
 
 /// The lines that are gone next to the new ones in their place.
-fn pairs(d: &Diff, rows: &[Row]) -> Vec<Pair> {
+pub(super) fn pairs(d: &Diff, rows: &[Row]) -> Vec<Pair> {
     let mut out: Vec<Pair> = Vec::new();
     let (mut gone, mut new): (Vec<usize>, Vec<usize>) = Default::default();
     for row in rows {
@@ -153,7 +154,7 @@ fn block(d: &Diff, gone: &mut Vec<usize>, new: &mut Vec<usize>, out: &mut Vec<Pa
 }
 
 /// For each line the parts that its partner does not have.
-fn parts(d: &Diff, pairs: &[Pair]) -> Vec<Parts> {
+pub(super) fn parts(d: &Diff, pairs: &[Pair]) -> Vec<Parts> {
     let mut out = vec![Parts::new(); d.lines.len()];
     for p in pairs {
         if let Pair::Lines(Some(i), Some(j)) = p && i != j && let Some((a, b)) = mod_diff::changed_parts(&d.lines[*i].text, &d.lines[*j].text) {
@@ -307,15 +308,18 @@ fn counts(ui: &mut egui::Ui, d: &Diff) {
     ui.label(theme::mono(format!("+{}", d.new)).color(theme::OK));
 }
 
+/// What makes the C: the one of Engine Code when that is open.
+pub(super) fn readable(app: &mut ViewerApp) -> Arc<Project> {
+    if let Some(p) = app.data.as_deref().and_then(|d| d.code.c.as_ref()).map(|c| c.project.clone()) {
+        app.changes.code.project = Some(p);
+    }
+    let root = &app.dirs.root;
+    app.changes.code.project.get_or_insert_with(|| Arc::new(Project::new(root, Shared::load(root), crate::data::code_c::start))).clone()
+}
+
 pub fn tick(app: &mut ViewerApp, ctx: &egui::Context) {
     if app.changes.code.open && matches!(app.changes.code.of, Some(Of::Program(_))) {
-        let engine_code = app.data.as_deref().and_then(|d| d.code.c.as_ref()).map(|c| c.project.clone());
-        let own = &mut app.changes.code.project;
-        if engine_code.is_some() {
-            *own = engine_code;
-        } else if own.is_none() {
-            *own = Some(Arc::new(Project::new(&app.dirs.root, Shared::load(&app.dirs.root), crate::data::code_c::start)));
-        }
+        readable(app);
     }
     app.changes.code.poll();
     app.changes.code.poll_c();
@@ -513,7 +517,7 @@ impl Paper {
 }
 
 /// One list, like `git diff` shows it.
-fn lines(ui: &mut egui::Ui, d: &Diff, rows: &[Row], parts: &[Parts], lang: Lang, widest: usize, top: bool) {
+pub(super) fn lines(ui: &mut egui::Ui, d: &Diff, rows: &[Row], parts: &[Parts], lang: Lang, widest: usize, top: bool) {
     let paper = Paper::new(ui, d, lang);
     Paper::area(ui, |ui| {
         let mut area = egui::ScrollArea::both().id_salt("code_changes").auto_shrink([false, false]);
@@ -544,13 +548,19 @@ fn first_part(d: &Diff, pairs: &[Pair], parts: &[Parts]) -> Option<usize> {
 
 /// Before on the left, after on the right.
 fn beside(ui: &mut egui::Ui, d: &Diff, pairs: &[Pair], parts: &[Parts], lang: Lang, widest: usize, top: bool) {
+    beside_named(ui, d, pairs, parts, lang, widest, top, ["Before", "With the mod"], &mut None);
+}
+
+/// With names for both sides, and text that can be selected (as list 1).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn beside_named(ui: &mut egui::Ui, d: &Diff, pairs: &[Pair], parts: &[Parts], lang: Lang, widest: usize, top: bool, names: [&str; 2], sel: &mut Option<Selection>) {
     let paper = Paper::new(ui, d, lang);
     Paper::area(ui, |ui| {
         let halves = |rect: egui::Rect| rect.split_left_right_at_fraction(0.5);
         let (head, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), paper.high + 2.0), egui::Sense::hover());
         let (a, b) = halves(head);
-        paper.put(ui.painter(), a, paper.wide * 0.5, "Before", theme::TEXT_DIM);
-        paper.put(ui.painter(), b, paper.wide * 1.5, "With the mod", theme::TEXT_DIM);
+        paper.put(ui.painter(), a, paper.wide * 0.5, names[0], theme::TEXT_DIM);
+        paper.put(ui.painter(), b, paper.wide * 1.5, names[1], theme::TEXT_DIM);
         // one bar at the bottom moves the code of both sides
         let half = ui.available_width() / 2.0;
         let over = (paper.code_x() + (widest as f32 + 3.0) * paper.wide - half).max(0.0);
@@ -568,7 +578,16 @@ fn beside(ui: &mut egui::Ui, d: &Diff, pairs: &[Pair], parts: &[Parts], lang: La
             area = area.vertical_scroll_offset(0.0);
         }
         area.show_rows(ui, paper.high, pairs.len(), |ui, range| {
-            for row in &pairs[range] {
+            let (a, mut b) = halves(ui.max_rect());
+            b.min.x += paper.wide;
+            let columns = [a, b].map(|r| (r.left() + paper.code_x() - x, egui::Rangef::new(r.left() + paper.code_x(), r.right())));
+            let list = List { id: 1, rows: pairs.len(), high: paper.high, top: ui.max_rect().top() - range.start as f32 * paper.high, font: paper.font.clone(), columns: &columns };
+            let touch = ui.interact(ui.clip_rect(), egui::Id::unique("merge_c_select"), egui::Sense::click_and_drag());
+            list.input(ui, &touch, sel, |c, row| match pairs.get(row)? {
+                Pair::Lines(l, r) => (if c == 0 { *l } else { *r }).map(|i| d.lines[i].text.as_str().into()),
+                Pair::Gap(_) => None,
+            });
+            for (nr, row) in range.clone().zip(&pairs[range]) {
                 let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), paper.high), egui::Sense::hover());
                 let (a, mut b) = halves(rect);
                 b.min.x += paper.wide;
@@ -587,6 +606,10 @@ fn beside(ui: &mut egui::Ui, d: &Diff, pairs: &[Pair], parts: &[Parts], lang: La
                         }
                         Some(_) => {}
                         None => _ = ui.painter().rect_filled(side, 0.0, theme::BG_PANEL),
+                    }
+                    if let Some(i) = i {
+                        let seen = egui::Rect::from_x_y_ranges(side.left() + paper.code_x()..=side.right(), side.y_range());
+                        list.paint(ui, sel.as_ref(), u8::from(!old), nr, seen, &d.lines[*i].text);
                     }
                 }
             }

@@ -2,6 +2,30 @@
 
 Each version's section becomes the text of its GitHub release and the "what's new" list in the app.
 
+## 0.5.0
+
+### Highlights
+
+- **Combine mods:** keep the items, monsters, chests and levels of both. Studio only asks where they clash.
+- **Compare two mods side by side:** pick what you want, down to single lines of code.
+- **Code from both mods:** if they use the same space, Studio moves one of them.
+- **Import a single `code.ips`** or an `exefs` folder.
+- **"My changes"** now says what each changed function does.
+- **Play runs as a New 3DS** by default, so the C-stick, ZL and ZR work.
+
+### Fixes
+
+- New levels were missing from shared mods. Share such mods again
+- New levels were black in 2D
+- Items made from a "+1", "+2" or "+3" item had the wrong name
+- Lists now show which items are "+1", "+2" or "+3"
+- Play and Export refused some working mods
+- Text copied in Studio could not be pasted anywhere else, and the other way round
+- You could not select parts of a log
+
+![Combining two mods](docs/images/0.5.0_combine.png)
+![Comparing two mods piece by piece](docs/images/0.5.0_piece_by_piece.png)
+
 ## 0.4.0
 
 ### Highlights

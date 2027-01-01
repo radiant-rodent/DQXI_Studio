@@ -484,10 +484,11 @@ fn icon_texture(
     handle
 }
 
-fn draw_icon_or_placeholder(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32) {
+fn draw_icon_or_placeholder(ui: &mut egui::Ui, tex: Option<&egui::TextureHandle>, size: f32, upgrade: i64) {
     let dim = egui::vec2(size, size);
     if let Some(t) = tex {
-        ui.add(egui::Image::new((t.id(), dim)).fit_to_exact_size(dim));
+        let r = ui.add(egui::Image::new((t.id(), dim)).fit_to_exact_size(dim));
+        crate::ui::widgets::upgrade_badge(ui, r.rect, upgrade);
     } else {
         let (rect, _) = ui.allocate_exact_size(dim, egui::Sense::hover());
         ui.painter().rect_filled(rect, 4.0, theme::BG_INPUT);
@@ -501,14 +502,14 @@ pub(crate) fn paint_item_icon(ui: &mut egui::Ui, root: &Path, item_id: u16, size
     let ctx = ui.ctx().clone();
     let tex = STORE.get().and_then(|s| {
         let mut g = s.lock().ok()?;
-        let icon = g
+        let (icon, upgrade) = g
             .catalog_by_id
             .get(&item_id)
             .and_then(|&idx| g.catalog.get(idx))
-            .map(|m| m.icon.clone())?;
-        icon_texture(&ctx, root, &mut g.icons, &icon)
+            .map(|m| (m.icon.clone(), m.upg))?;
+        Some((icon_texture(&ctx, root, &mut g.icons, &icon)?, upgrade))
     });
-    draw_icon_or_placeholder(ui, tex.as_ref(), size);
+    draw_icon_or_placeholder(ui, tex.as_ref().map(|t| &t.0), size, tex.as_ref().map_or(0, |t| t.1.into()));
 }
 
 /// The item and its +1, +2 and +3. One without them, like a herb, stays the same item.
@@ -633,7 +634,7 @@ fn item_picker_modal_button(
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                draw_icon_or_placeholder(ui, cur_tex.as_ref(), 28.0);
+                draw_icon_or_placeholder(ui, cur_tex.as_ref(), 28.0, cur_meta.as_ref().map_or(0, |m| m.upg.into()));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     if let Some(ref m) = cur_meta {
@@ -852,7 +853,7 @@ fn item_picker_window(ctx: &egui::Context, root: &Path, store: &mut LootStore, i
                                                         ui.set_width((card_w - 14.0).max(120.0));
                                                         ui.set_height(card_h - 10.0);
                                                         ui.horizontal_centered(|ui| {
-                                                            draw_icon_or_placeholder(ui, tex.as_ref(), 32.0);
+                                                            draw_icon_or_placeholder(ui, tex.as_ref(), 32.0, meta.upg.into());
                                                             ui.vertical(|ui| {
                                                                 ui.spacing_mut().item_spacing.y = 1.0;
                                                                 // lines as high as their text: at button height the card outgrows its row
@@ -930,7 +931,7 @@ fn item_picker_window(ctx: &egui::Context, root: &Path, store: &mut LootStore, i
                                     .corner_radius(8.0)
                                     .inner_margin(egui::Margin::same(10))
                                     .show(ui, |ui| {
-                                        draw_icon_or_placeholder(ui, big_tex.as_ref(), 56.0);
+                                        draw_icon_or_placeholder(ui, big_tex.as_ref(), 56.0, m.upg.into());
                                     });
                                 ui.add_space(6.0);
                                 ui.label(egui::RichText::new(display_name_with_upg(&m)).color(theme::TEXT).strong().size(15.0));

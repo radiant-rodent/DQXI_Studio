@@ -6,6 +6,7 @@
 //! the chosen path lands in the field on the next frame.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use eframe::egui;
@@ -24,9 +25,24 @@ static CHOSEN: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 /// Fields whose dialog is open right now.
 static OPEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
+/// The folder a dialog begins in for what stands in the field: that folder, or the closest one that exists. A short path
+/// like "out" is in the project `root`.
+fn start_in(value: &str, root: &Path) -> Option<PathBuf> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let found = root.join(value).ancestors().find(|p| p.is_dir())?.to_path_buf();
+    // Windows wants its own slashes here
+    Some(found.components().collect())
+}
+
 /// Shows the dialog and waits for the answer.
-fn ask(title: &str, pick: Pick) -> Option<String> {
+fn ask(title: &str, pick: Pick, at: Option<PathBuf>) -> Option<String> {
     let mut d = rfd::FileDialog::new().set_title(title);
+    if let Some(at) = at {
+        d = d.set_directory(at);
+    }
     let chosen = match pick {
         Pick::Folder => d.pick_folder(),
         Pick::File(filter) => {
@@ -44,6 +60,11 @@ fn ask(title: &str, pick: Pick) -> Option<String> {
 
 /// Opens the dialog for `key` (ignored while one is already open for it).
 pub fn open(ctx: &egui::Context, key: &str, title: &str, pick: Pick) {
+    open_at(ctx, key, title, pick, None);
+}
+
+/// [`open`] that begins in the folder `at`.
+fn open_at(ctx: &egui::Context, key: &str, title: &str, pick: Pick, at: Option<PathBuf>) {
     {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
         if !open.get_or_insert_with(HashSet::new).insert(key.to_string()) {
@@ -54,7 +75,7 @@ pub fn open(ctx: &egui::Context, key: &str, title: &str, pick: Pick) {
     let title = title.to_string();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        if let Some(chosen) = ask(&title, pick) {
+        if let Some(chosen) = ask(&title, pick, at) {
             CHOSEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(key.clone(), chosen);
         }
         if let Some(open) = OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -97,7 +118,7 @@ pub fn path_field(ui: &mut egui::Ui, key: &str, value: &mut String, hint: &str, 
             Pick::Folder => "Choose the folder in a window",
         };
         if ui.add_enabled(!busy, egui::Button::new(label)).on_hover_text(tip).clicked() {
-            open(ui.ctx(), key, title, pick);
+            open_at(ui.ctx(), key, title, pick, start_in(value, &crate::utils::project_root()));
         }
     });
     changed
@@ -110,3 +131,24 @@ pub const WAV: &str = "WAV sound (*.wav)|*.wav";
 pub const OBJ: &str = "OBJ models (*.obj)|*.obj";
 pub const GLTF: &str = "glTF models (*.glb;*.gltf)|*.glb;*.gltf";
 pub const BCH: &str = "3DS models (*.bch)|*.bch";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_begins_where_the_field_points() {
+        let root = std::env::temp_dir().join(format!("dqxi_pick_{}", std::process::id()));
+        std::fs::create_dir_all(root.join("out/luma")).unwrap();
+        std::fs::write(root.join("out/a.png"), "").unwrap();
+        let at = |v: &str| start_in(v, &root);
+        assert_eq!(at("out"), Some(root.join("out")));
+        assert_eq!(at(" out/luma "), Some(root.join("out").join("luma")));
+        // a file, and a folder that is not there yet
+        assert_eq!(at("out/a.png"), Some(root.join("out")));
+        assert_eq!(at("new/one"), Some(root.clone()));
+        assert_eq!(at(&root.join("out").to_string_lossy()), Some(root.join("out")));
+        assert_eq!(at(""), None);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

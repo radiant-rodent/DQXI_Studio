@@ -45,7 +45,7 @@ fn read_level_map_bytes(root: &Path) -> Option<Vec<u8>> {
     std::fs::read(root.join("game_data").join("packs").join("syscmn").join("level_map.bxon")).ok()
 }
 
-fn level_map_row_name(lm: &[u8], row: usize) -> Option<String> {
+pub(crate) fn level_map_row_name(lm: &[u8], row: usize) -> Option<String> {
     let b = 0x2C + row * 28;
     if b + 4 > lm.len() {
         return None;

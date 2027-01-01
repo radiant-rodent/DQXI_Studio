@@ -198,13 +198,27 @@ fn scene_files(dir: &Path, prefix: &str, exact: bool) -> Vec<PathBuf> {
     out
 }
 
+/// The levels of the game that use each chest row: row -> names. The list is made when it is not there yet.
+pub fn chest_users(root: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let path = maps(root).join("drop_row_users.json");
+    if !path.is_file() {
+        drop_row_users(root).ok()?;
+    }
+    let mut doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if let serde_json::Value::Object(rows) = doc["rows"].take() { Some(rows) } else { None }
+}
+
 /// `drop_row_users.py`: which retail levels use each fixed_drop_param row.
 pub fn drop_row_users(root: &Path) -> Result<String, String> {
     let dir = maps(root);
     let mut users: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
     let files = scene_files(&dir, "scene", false);
+    let new = crate::table_extend::new_levels(root);
     load_each(&files, |i, doc| {
         let level = files[i].parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+        if new.contains(&level) {
+            return Ok(());
+        }
         walk_drop_rows(&doc?, &level, &mut users);
         Ok(())
     })?;

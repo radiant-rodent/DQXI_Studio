@@ -248,9 +248,30 @@ pub fn launch_project_azahar(
     mod_dir: Option<&Path>,
     save_name: Option<&str>,
     gpu: &str,
+    old_3ds: bool,
     log: &dyn Fn(String),
 ) -> Result<u32, String> {
-    start_project_azahar(root, rom, mod_dir, save_name, gpu, log).map(|c| c.id())
+    start_project_azahar(root, rom, mod_dir, save_name, gpu, old_3ds, log).map(|c| c.id())
+}
+
+/// What Play changes in the emulator's settings `now`, which the automatic tests may have left.
+fn to_play(now: &str, gpu: &str, old_3ds: bool) -> Vec<(String, String)> {
+    // the Old 3DS of the tests has no C-stick, ZL and ZR, and mods use them
+    let mut set = vec![("enable_rpc_server".to_string(), "true".to_string()), ("is_new_3ds".into(), (!old_3ds).to_string())];
+    set.extend(crate::emu::gpu_value(gpu).map(|api| ("graphics_api".to_string(), api.to_string())));
+    // the boot check runs the game as fast as it goes; nobody can play that
+    if now.lines().any(|l| l.trim() == "frame_limit=0") {
+        set.push(("frame_limit".into(), "100".into()));
+    }
+    set
+}
+
+#[cfg(test)]
+#[test]
+fn play_has_the_buttons_of_a_new_3ds() {
+    let has = |old: bool, k: &str, v: &str| to_play("frame_limit=0\nis_new_3ds=false", "opengl", old).contains(&(k.to_string(), v.to_string()));
+    assert!(has(false, "is_new_3ds", "true") && has(true, "is_new_3ds", "false"));
+    assert!(has(false, "frame_limit", "100") && has(false, "graphics_api", "1"));
 }
 
 /// [`launch_project_azahar`] with the process.
@@ -260,6 +281,7 @@ pub fn start_project_azahar(
     mod_dir: Option<&Path>,
     save_name: Option<&str>,
     gpu: &str,
+    old_3ds: bool,
     log: &dyn Fn(String),
 ) -> Result<std::process::Child, String> {
     let paths = crate::emu::Paths::new(root);
@@ -282,13 +304,8 @@ pub fn start_project_azahar(
         log(format!("Installed save '{save}' -> {}", paths.save_dir.shown()));
     }
     if paths.ini.is_file() {
-        let mut set = vec![("enable_rpc_server".to_string(), "true".to_string())];
-        set.extend(crate::emu::gpu_value(gpu).map(|api| ("graphics_api".to_string(), api.to_string())));
-        // the boot check runs the game as fast as it goes; nobody can play that
-        if std::fs::read_to_string(&paths.ini).is_ok_and(|t| t.lines().any(|l| l.trim() == "frame_limit=0")) {
-            set.push(("frame_limit".into(), "100".into()));
-        }
-        crate::emu::configure(&paths.ini, &set)?;
+        let now = std::fs::read_to_string(&paths.ini).map_err(|e| format!("{}: {e}", paths.ini.shown()))?;
+        crate::emu::configure(&paths.ini, &to_play(&now, gpu, old_3ds))?;
     }
 
     log(format!("Launching {} {}", paths.exe.shown(), rom.shown()));
